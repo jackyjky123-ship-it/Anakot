@@ -1,13 +1,17 @@
 import {
   useCallback,
+  useEffect,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { FileCode2, Sparkles, Terminal as TerminalIcon } from "lucide-react";
 import { useEditorStore } from "../../store/useEditorStore";
+import { useAgentActivityStore } from "../../store/useAgentActivityStore";
 import type { AiProviderId } from "../../types/agent";
 import type { MotionFileEntry } from "../../types/project";
+import { AgentTerminal } from "./AgentTerminal";
 import {
   LiveTerminal,
   type TerminalProviderOption,
@@ -62,12 +66,30 @@ export function LeftWorkbenchPanel({
   const resolvedDefaultTab: WorkbenchTab =
     defaultTab === "assistant" && !hasAssistant ? "terminal" : defaultTab;
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(resolvedDefaultTab);
+  const [terminalSession, setTerminalSession] = useState<"agent" | "shell">(
+    () => (useAgentActivityStore.getState().runNonce > 0 ? "agent" : "shell")
+  );
   const [uncontrolledFiles, setUncontrolledFiles] = useState<MotionFileEntry[]>(
     () => motionFiles ?? [],
   );
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [compileStatus, setCompileStatus] =
     useState<MotionCompileStatus | null>(null);
+
+  const agentRunNonce = useAgentActivityStore((state) => state.runNonce);
+  const agentRunning = useAgentActivityStore(
+    (state) => state.activeRunIds.length > 0
+  );
+  const handledRunNonceRef = useRef(agentRunNonce);
+
+  // When the assistant starts a new run, bring the terminal forward so the
+  // user can watch tool calls and file edits live.
+  useEffect(() => {
+    if (agentRunNonce === handledRunNonceRef.current) return;
+    handledRunNonceRef.current = agentRunNonce;
+    setActiveTab("terminal");
+    setTerminalSession("agent");
+  }, [agentRunNonce]);
 
   const files = motionFiles ?? uncontrolledFiles;
   const isControlled = motionFiles !== undefined;
@@ -84,7 +106,7 @@ export function LeftWorkbenchPanel({
     setTerminalRunning(running);
   }, []);
 
-  const isLive = aiActive || terminalRunning;
+  const isLive = aiActive || agentRunning || terminalRunning;
   const compileOk = compileStatus?.ok === true;
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -258,15 +280,108 @@ export function LeftWorkbenchPanel({
             flexDirection: "column",
           }}
         >
-          <LiveTerminal
-            projectRoot={resolvedProjectRoot}
-            providerId={providerId}
-            providers={providers}
-            onProviderChange={onProviderChange}
-            activeProviderName={activeProviderName}
-            onRunningChange={handleRunningChange}
-            visible={activeTab === "terminal"}
-          />
+          <div
+            role="tablist"
+            aria-label="Terminal sessions"
+            className="flex shrink-0 items-center gap-1 border-b px-1.5 py-1"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--bg-surface)",
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              id="terminal-session-tab-agent"
+              aria-label="Agent Process"
+              aria-selected={terminalSession === "agent"}
+              aria-controls="terminal-session-agent"
+              tabIndex={terminalSession === "agent" ? 0 : -1}
+              title="Live agent process, tool calls, and edited files"
+              onClick={() => setTerminalSession("agent")}
+              className={[
+                "flex h-6 min-w-0 flex-1 basis-0 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]",
+                terminalSession === "agent"
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+              ].join(" ")}
+            >
+              <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">Agent</span>
+              {agentRunning ? (
+                <span
+                  data-testid="agent-terminal-running-dot"
+                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full"
+                  style={{ backgroundColor: "var(--accent-success)" }}
+                  aria-hidden="true"
+                />
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="terminal-session-tab-shell"
+              aria-label="Shell"
+              aria-selected={terminalSession === "shell"}
+              aria-controls="terminal-session-shell"
+              tabIndex={terminalSession === "shell" ? 0 : -1}
+              title="Interactive CLI / system shell"
+              onClick={() => setTerminalSession("shell")}
+              className={[
+                "flex h-6 min-w-0 flex-1 basis-0 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]",
+                terminalSession === "shell"
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+              ].join(" ")}
+            >
+              <TerminalIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">Shell</span>
+            </button>
+          </div>
+
+          <div className="relative min-h-0 flex-1">
+            <div
+              role="tabpanel"
+              id="terminal-session-agent"
+              aria-labelledby="terminal-session-tab-agent"
+              data-testid="terminal-session-agent"
+              hidden={terminalSession !== "agent"}
+              className="absolute inset-0 min-h-0"
+              style={{
+                display: terminalSession === "agent" ? "flex" : "none",
+                flexDirection: "column",
+              }}
+            >
+              <AgentTerminal
+                visible={activeTab === "terminal" && terminalSession === "agent"}
+              />
+            </div>
+
+            <div
+              role="tabpanel"
+              id="terminal-session-shell"
+              aria-labelledby="terminal-session-tab-shell"
+              data-testid="terminal-session-shell"
+              hidden={terminalSession !== "shell"}
+              className="absolute inset-0 min-h-0"
+              style={{
+                display: terminalSession === "shell" ? "flex" : "none",
+                flexDirection: "column",
+              }}
+            >
+              <LiveTerminal
+                projectRoot={resolvedProjectRoot}
+                providerId={providerId}
+                providers={providers}
+                onProviderChange={onProviderChange}
+                activeProviderName={activeProviderName}
+                onRunningChange={handleRunningChange}
+                visible={
+                  activeTab === "terminal" && terminalSession === "shell"
+                }
+              />
+            </div>
+          </div>
         </div>
 
         <div

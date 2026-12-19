@@ -12,6 +12,7 @@ import {
   openFileDialog,
 } from "../../../lib/tauriBridge";
 import { useEditorStore } from "../../../store/useEditorStore";
+import { useAgentActivityStore } from "../../../store/useAgentActivityStore";
 import type {
   AgentChatEvent,
   AgentPromptRequest,
@@ -144,6 +145,7 @@ beforeEach(() => {
   }
   chatEventHandler = null;
   unlistenSpy = vi.fn();
+  useAgentActivityStore.getState().reset();
 
   const manifest = createManifest();
   useEditorStore.getState().reset();
@@ -181,7 +183,7 @@ describe("AiChatPane", () => {
     });
 
     const modelSelector = await screen.findByRole("combobox", {
-      name: /AI model/i,
+      name: /AI provider/i,
     });
     await waitFor(() => {
       expect(modelSelector).toHaveTextContent("Claude Code");
@@ -214,6 +216,9 @@ describe("AiChatPane", () => {
     expect(modelSelector).toHaveTextContent("Codex");
     expect(modelSelector).toHaveAttribute("aria-expanded", "false");
 
+    const modelSelect = screen.getByRole("combobox", { name: /AI model/i });
+    await user.selectOptions(modelSelect, "gpt-5-codex");
+
     await user.type(screen.getByLabelText("Prompt"), "Trim the intro");
     await user.click(screen.getByRole("button", { name: /send prompt/i }));
 
@@ -223,6 +228,7 @@ describe("AiChatPane", () => {
 
     const request = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
     expect(request.providerId).toBe("codex");
+    expect(request.model).toBe("gpt-5-codex");
     expect(request.prompt).toBe("Trim the intro");
     expect(request.projectRoot).toBe("/tmp/proj");
     expect(request.runId).toBeTruthy();
@@ -256,7 +262,7 @@ describe("AiChatPane", () => {
     render(<AiChatPane />);
 
     const modelSelector = await screen.findByRole("combobox", {
-      name: /AI model/i,
+      name: /AI provider/i,
     });
     await waitFor(() => {
       expect(modelSelector).toHaveTextContent("Antigravity");
@@ -289,7 +295,7 @@ describe("AiChatPane", () => {
     render(<AiChatPane />);
 
     const modelSelector = await screen.findByRole("combobox", {
-      name: /AI model/i,
+      name: /AI provider/i,
     });
     await waitFor(() => expect(modelSelector).toHaveTextContent("Claude Code"));
 
@@ -306,6 +312,34 @@ describe("AiChatPane", () => {
     expect(modelSelector).toHaveAttribute("aria-expanded", "true");
     await user.keyboard("{Escape}");
     expect(modelSelector).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("passes a custom model id to the provider request", async () => {
+    const user = userEvent.setup();
+    render(<AiChatPane />);
+
+    const provider = await screen.findByRole("combobox", {
+      name: /AI provider/i,
+    });
+    await waitFor(() => expect(provider).toHaveTextContent("Claude Code"));
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: /AI model/i }),
+      "__custom__"
+    );
+    await user.type(
+      screen.getByLabelText("Custom model id"),
+      "claude-opus-4-1-20250805"
+    );
+    await user.type(screen.getByLabelText("Prompt"), "Grade the scene");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const request = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
+    expect(request.providerId).toBe("claude");
+    expect(request.model).toBe("claude-opus-4-1-20250805");
   });
 
   it("attaches a reference video, renders 8 storyboard thumbnails, and removes it", async () => {
@@ -405,7 +439,7 @@ describe("AiChatPane", () => {
       });
     });
 
-    await user.click(screen.getByRole("combobox", { name: /AI model/i }));
+    await user.click(screen.getByRole("combobox", { name: /AI provider/i }));
     await user.click(
       screen.getByRole("option", { name: /Codex \(available\)/i })
     );

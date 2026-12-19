@@ -27,6 +27,7 @@ import {
 } from "../../lib/tauriBridge";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { useProjectSync } from "../../hooks/useProjectSync";
+import { useAgentActivitySync } from "../../hooks/useAgentActivitySync";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
   createDemoManifest,
@@ -129,6 +130,7 @@ export function AppShell() {
   const loadProject = useEditorStore((state) => state.loadProject);
 
   useKeyboardShortcuts({ enabled: true });
+  useAgentActivitySync();
   const sync = useProjectSync();
   const { motionFiles: syncedMotionFiles, refreshMotionFiles } = sync;
 

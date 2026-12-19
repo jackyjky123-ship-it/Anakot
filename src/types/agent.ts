@@ -34,6 +34,8 @@ export interface AgentPromptRequest {
   includeTemplatesContext: boolean;
   referenceVideo?: ReferenceVideoInfo;
   customBinaryPath?: string;
+  /** Provider-specific model id; omitted or empty uses the CLI default. */
+  model?: string;
   ptySessionId?: string;
 }
 

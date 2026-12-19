@@ -159,7 +159,6 @@ fn track_kind_label(kind: TrackKind) -> &'static str {
         TrackKind::BCut => "b_cut",
         TrackKind::ACut => "a_cut",
         TrackKind::Voice => "voice",
-        TrackKind::Channel => "channel",
     }
 }
 
@@ -486,7 +485,6 @@ mod tests {
                     hidden: false,
                     locked: false,
                     order: 0,
-                    channel: None,
                 },
                 Track {
                     id: "t-voice".to_string(),
@@ -496,7 +494,6 @@ mod tests {
                     hidden: false,
                     locked: false,
                     order: 3,
-                    channel: None,
                 },
             ],
             clips: vec![
@@ -521,19 +518,6 @@ mod tests {
                     keyframes: Some(keyframes),
                     color: Some("#38BDF8".to_string()),
                     notes: Some("Keep the title readable".to_string()),
-                    strip_type: None,
-                    blend_mode: None,
-                    locked: None,
-                    color_tag: None,
-                    effect: None,
-                    text: None,
-                    modifiers: None,
-                    filter: None,
-                    flip_x: None,
-                    flip_y: None,
-                    crop: None,
-                    saturation: None,
-                    multiply: None,
                 },
                 Clip {
                     id: "clip-2".to_string(),
@@ -556,19 +540,6 @@ mod tests {
                     keyframes: None,
                     color: None,
                     notes: None,
-                    strip_type: None,
-                    blend_mode: None,
-                    locked: None,
-                    color_tag: None,
-                    effect: None,
-                    text: None,
-                    modifiers: None,
-                    filter: None,
-                    flip_x: None,
-                    flip_y: None,
-                    crop: None,
-                    saturation: None,
-                    multiply: None,
                 },
             ],
             templates: vec![TemplateMeta {
@@ -592,7 +563,6 @@ mod tests {
                 }],
                 tags: Some(vec!["lower-third".to_string()]),
             }],
-            markers: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         }
@@ -624,6 +594,7 @@ mod tests {
                 ],
             }),
             custom_binary_path: None,
+            model: None,
             pty_session_id: None,
         }
     }

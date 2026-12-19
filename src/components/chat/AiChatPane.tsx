@@ -37,6 +37,13 @@ import {
   type UnlistenFn,
 } from "../../lib/tauriBridge";
 import { useEditorStore } from "../../store/useEditorStore";
+import { useAgentActivityStore } from "../../store/useAgentActivityStore";
+import {
+  AI_MODEL_OPTIONS,
+  CUSTOM_MODEL_VALUE,
+  aiModelLabel,
+  isKnownAiModel,
+} from "../../lib/aiModels";
 import {
   AI_PROVIDER_IDS,
   type AgentChatEvent,
@@ -115,6 +122,7 @@ function providerSubtitle(provider: AiProviderInfo): string {
 }
 
 const STORAGE_KEY = "cutcode.aiProviderCustomPaths";
+const MODEL_STORAGE_KEY = "cutcode.aiModelSelections";
 
 const PROVIDER_FALLBACKS: Record<
   AiProviderId,
@@ -230,6 +238,36 @@ function writeStoredPaths(paths: Partial<Record<AiProviderId, string>>): void {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(paths));
   } catch {
     // Storage is best-effort; component state still holds the paths.
+  }
+}
+
+function readStoredModels(): Partial<Record<AiProviderId, string>> {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(MODEL_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const record = parsed as Record<string, unknown>;
+    const models: Partial<Record<AiProviderId, string>> = {};
+    for (const id of AI_PROVIDER_IDS) {
+      const value = record[id];
+      if (typeof value === "string" && value.trim().length > 0) {
+        models[id] = value.trim();
+      }
+    }
+    return models;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredModels(models: Partial<Record<AiProviderId, string>>): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(MODEL_STORAGE_KEY, JSON.stringify(models));
+  } catch {
+    // Storage is best-effort; component state still holds the selection.
   }
 }
 
@@ -517,6 +555,18 @@ export function AiChatPane({
     Partial<Record<AiProviderId, string>>
   >(customPaths);
 
+  // --- Model selection (per provider, persisted) ---
+  const [modelSelections, setModelSelections] = useState<
+    Partial<Record<AiProviderId, string>>
+  >(() => readStoredModels());
+  useEffect(() => {
+    writeStoredModels(modelSelections);
+  }, [modelSelections]);
+
+  const [customModelProviders, setCustomModelProviders] = useState<
+    Partial<Record<AiProviderId, boolean>>
+  >({});
+
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [activeModelIndex, setActiveModelIndex] = useState(0);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
@@ -576,6 +626,50 @@ export function AiChatPane({
     providerItems.find((provider) => provider.id === selectedProviderId) ??
     providerItems[0];
   const selectedStatus = providerStatus(selectedProvider);
+
+  const selectedModelId = modelSelections[selectedProviderId] ?? "";
+  const customModelActive =
+    customModelProviders[selectedProviderId] ??
+    !isKnownAiModel(selectedProviderId, selectedModelId);
+  const modelSelectValue = customModelActive
+    ? CUSTOM_MODEL_VALUE
+    : selectedModelId;
+  const selectedModelLabel = aiModelLabel(selectedProviderId, selectedModelId);
+
+  const handleModelChange = useCallback(
+    (value: string) => {
+      if (value === CUSTOM_MODEL_VALUE) {
+        setCustomModelProviders((previous) => ({
+          ...previous,
+          [selectedProviderId]: true,
+        }));
+        setModelSelections((previous) => ({
+          ...previous,
+          [selectedProviderId]: "",
+        }));
+        return;
+      }
+      setCustomModelProviders((previous) => ({
+        ...previous,
+        [selectedProviderId]: false,
+      }));
+      setModelSelections((previous) => ({
+        ...previous,
+        [selectedProviderId]: value,
+      }));
+    },
+    [selectedProviderId]
+  );
+
+  const handleCustomModelInput = useCallback(
+    (value: string) => {
+      setModelSelections((previous) => ({
+        ...previous,
+        [selectedProviderId]: value,
+      }));
+    },
+    [selectedProviderId]
+  );
 
   const selectProvider = useCallback(
     (nextId: AiProviderId) => {
@@ -690,7 +784,7 @@ export function AiChatPane({
     const highlightedId = providerItems[activeModelIndex]?.id;
     if (!highlightedId) return;
     const option = document.getElementById(
-      `ai-model-option-${highlightedId}`
+      `ai-provider-option-${highlightedId}`
     );
     if (option && typeof option.scrollIntoView === "function") {
       option.scrollIntoView({ block: "nearest" });
@@ -964,6 +1058,7 @@ export function AiChatPane({
       includeTemplatesContext,
       ...(referenceSnapshot ? { referenceVideo: referenceSnapshot } : {}),
       ...(customPath ? { customBinaryPath: customPath } : {}),
+      ...(selectedModelId.trim() ? { model: selectedModelId.trim() } : {}),
     };
 
     setComposerError(null);
@@ -973,6 +1068,7 @@ export function AiChatPane({
     activeRunIdRef.current = runId;
     setActiveRunId(runId);
     setSending(true);
+    useAgentActivityStore.getState().beginRun({ runId, providerId, prompt: text });
     setEntries((previous) => [
       ...previous,
       {
@@ -994,6 +1090,9 @@ export function AiChatPane({
           ? resolvedRunId
           : runId;
       allowedRunIdsRef.current.add(responseRunId);
+      if (responseRunId !== runId) {
+        useAgentActivityStore.getState().remapRunId(runId, responseRunId);
+      }
 
       if (stoppedRunIdsRef.current.has(runId)) {
         stoppedRunIdsRef.current.add(responseRunId);
@@ -1012,6 +1111,7 @@ export function AiChatPane({
     } catch (error) {
       if (!mountedRef.current) return;
       const message = toErrorMessage(error);
+      useAgentActivityStore.getState().failRun(runId, providerId, message);
       setComposerError(`Could not start agent: ${message}`);
       setEntries((previous) => [
         ...previous,
@@ -1050,6 +1150,7 @@ export function AiChatPane({
       }
     } finally {
       finishedRunIdsRef.current.add(runId);
+      useAgentActivityStore.getState().markStopped(runId);
       if (mountedRef.current) {
         setEntries((previous) => {
           const index = previous.findIndex(
@@ -1143,7 +1244,7 @@ export function AiChatPane({
             className="text-[10px] font-semibold uppercase tracking-[0.08em]"
             style={{ color: "var(--text-muted)" }}
           >
-            Model
+            Provider
           </span>
           <div className="flex items-center gap-0.5">
             <button
@@ -1181,19 +1282,19 @@ export function AiChatPane({
             ref={modelTriggerRef}
             type="button"
             role="combobox"
-            aria-label="AI model"
+            aria-label="AI provider"
             aria-haspopup="listbox"
             aria-expanded={modelMenuOpen}
-            aria-controls={modelMenuOpen ? "ai-model-listbox" : undefined}
+            aria-controls={modelMenuOpen ? "ai-provider-listbox" : undefined}
             aria-activedescendant={
               modelMenuOpen
-                ? `ai-model-option-${
+                ? `ai-provider-option-${
                     providerItems[activeModelIndex]?.id ?? selectedProviderId
                   }`
                 : undefined
             }
             aria-busy={detecting}
-            title={`Selected model: ${selectedProvider.displayName}`}
+            title={`Selected provider: ${selectedProvider.displayName}`}
             onClick={() => {
               if (modelMenuOpen) setModelMenuOpen(false);
               else openModelMenu();
@@ -1254,9 +1355,9 @@ export function AiChatPane({
 
           {modelMenuOpen ? (
             <ul
-              id="ai-model-listbox"
+              id="ai-provider-listbox"
               role="listbox"
-              aria-label="AI models"
+              aria-label="AI providers"
               className="absolute left-0 right-0 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-[6px] border p-1 shadow-xl"
               style={{
                 backgroundColor: "var(--bg-elevated)",
@@ -1274,7 +1375,7 @@ export function AiChatPane({
                 return (
                   <li
                     key={provider.id}
-                    id={`ai-model-option-${provider.id}`}
+                    id={`ai-provider-option-${provider.id}`}
                     role="option"
                     aria-selected={selected}
                     aria-label={`${provider.displayName} (${status.ariaLabel})`}
@@ -1326,6 +1427,54 @@ export function AiChatPane({
                 );
               })}
             </ul>
+          ) : null}
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="ai-model-select"
+              className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Model
+            </label>
+            <select
+              id="ai-model-select"
+              aria-label="AI model"
+              value={modelSelectValue}
+              disabled={detecting}
+              title={`Selected model: ${selectedModelLabel}`}
+              onChange={(event) => handleModelChange(event.target.value)}
+              className="h-7 min-w-0 flex-1 rounded-[4px] border px-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              style={{
+                backgroundColor: "var(--bg-sunken)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {AI_MODEL_OPTIONS[selectedProviderId].map((option) => (
+                <option key={option.id || "default"} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+              <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>
+            </select>
+          </div>
+          {customModelActive ? (
+            <input
+              type="text"
+              aria-label="Custom model id"
+              value={selectedModelId}
+              onChange={(event) => handleCustomModelInput(event.target.value)}
+              placeholder="Enter a model id (e.g. claude-sonnet-4-5)"
+              className="h-7 w-full rounded-[4px] border px-1.5 font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-primary)",
+              }}
+            />
           ) : null}
         </div>
 

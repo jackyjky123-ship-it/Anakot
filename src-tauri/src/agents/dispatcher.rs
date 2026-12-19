@@ -1088,7 +1088,11 @@ where
     })?;
 
     let prompt = skill::build_agent_prompt(&request.prompt);
-    let args = providers::build_prompt_args(request.provider_id, &prompt);
+    let args = providers::build_prompt_args_with_model(
+        request.provider_id,
+        &prompt,
+        request.model.as_deref(),
+    );
     let mut command = Command::new(&binary);
     command
         .args(&args)
@@ -1299,7 +1303,6 @@ mod tests {
             tracks: Vec::new(),
             clips: Vec::new(),
             templates: Vec::new(),
-            markers: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         }
@@ -1319,6 +1322,7 @@ mod tests {
             include_templates_context: false,
             reference_video: None::<ReferenceVideoInfo>,
             custom_binary_path,
+            model: None,
             pty_session_id: None,
         }
     }

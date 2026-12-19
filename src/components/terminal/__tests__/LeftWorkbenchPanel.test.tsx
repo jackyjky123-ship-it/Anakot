@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MotionFileEntry } from "../../../types/project";
 import { useEditorStore } from "../../../store/useEditorStore";
+import { useAgentActivityStore } from "../../../store/useAgentActivityStore";
 import {
   onMotionFileChanged,
   onPtyExit,
@@ -126,6 +127,7 @@ beforeEach(() => {
   MockResizeObserver.instances = [];
   vi.stubGlobal("ResizeObserver", MockResizeObserver);
   useEditorStore.getState().reset();
+  useAgentActivityStore.getState().reset();
   vi.mocked(readMotionFiles).mockResolvedValue([]);
   vi.mocked(writeMotionFile).mockResolvedValue(undefined);
   vi.mocked(ptySpawn).mockResolvedValue(undefined);
@@ -173,6 +175,130 @@ describe("LeftWorkbenchPanel", () => {
     expect(terminalTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("terminal-tabpanel")).not.toHaveAttribute("hidden");
     expect(screen.getByTestId("motion-tabpanel")).toHaveAttribute("hidden");
+  });
+
+  it("streams agent activity in the Agent Process session and auto-switches on a new run", async () => {
+    const user = userEvent.setup();
+    render(
+      <LeftWorkbenchPanel
+        projectRoot="/projects/demo"
+        defaultTab="assistant"
+        assistant={<div>Assistant body</div>}
+      />,
+    );
+
+    expect(screen.getByTestId("assistant-tabpanel")).not.toHaveAttribute(
+      "hidden",
+    );
+
+    const timestamp = "2026-12-19T10:00:00.000Z";
+    act(() => {
+      const store = useAgentActivityStore.getState();
+      store.beginRun({
+        runId: "run-9",
+        providerId: "codex",
+        prompt: "Tighten the B-roll",
+      });
+    });
+
+    expect(screen.getByTestId("assistant-tabpanel")).toHaveAttribute("hidden");
+    expect(screen.getByTestId("terminal-tabpanel")).not.toHaveAttribute(
+      "hidden",
+    );
+    expect(
+      screen.getAllByText("Tighten the B-roll").length
+    ).toBeGreaterThan(0);
+    expect(screen.getByTestId("agent-terminal-status")).toHaveTextContent(
+      "Running",
+    );
+
+    act(() => {
+      const store = useAgentActivityStore.getState();
+      store.handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "started",
+        timestamp,
+      });
+      store.handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "delta",
+        text: "Applying ",
+        timestamp,
+      });
+      store.handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "delta",
+        text: "lower third.",
+        timestamp,
+      });
+      store.handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "tool_use",
+        toolName: "Edit",
+        text: "motion/lower_third.ts",
+        timestamp,
+      });
+      store.handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "file_changed",
+        toolName: "Edit",
+        filePath: "motion/lower_third.ts",
+        timestamp,
+      });
+    });
+
+    expect(screen.getByText("Applying lower third.")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-activity-tool")).toHaveTextContent("Edit");
+    expect(screen.getByTestId("agent-activity-file")).toHaveTextContent(
+      "motion/lower_third.ts",
+    );
+    expect(screen.getByTestId("agent-file-count")).toHaveTextContent("1 file");
+    expect(screen.getByTestId("agent-terminal-running-dot")).toBeInTheDocument();
+
+    act(() => {
+      useAgentActivityStore.getState().handleEvent({
+        runId: "run-9",
+        providerId: "codex",
+        kind: "completed",
+        text: "Completed",
+        timestamp,
+      });
+    });
+
+    expect(screen.getByTestId("agent-terminal-status")).toHaveTextContent(
+      "Idle",
+    );
+    expect(screen.queryByTestId("agent-terminal-running-dot")).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Clear agent process output" }),
+    );
+    expect(screen.getByText("No agent activity yet")).toBeInTheDocument();
+  });
+
+  it("keeps the interactive Shell session alive when switching to Agent and back", async () => {
+    const user = userEvent.setup();
+    render(<LeftWorkbenchPanel projectRoot="/projects/demo" />);
+
+    const term = xtermMock.terminals[0];
+    await user.click(screen.getByRole("button", { name: /Launch CLI/i }));
+    await waitFor(() => expect(ptySpawn).toHaveBeenCalledTimes(1));
+    const sessionId = vi.mocked(ptySpawn).mock.calls[0][0];
+
+    await user.click(screen.getByRole("tab", { name: "Agent Process" }));
+    expect(screen.getByTestId("agent-terminal")).toBeVisible();
+
+    await user.click(screen.getByRole("tab", { name: "Shell" }));
+    expect(screen.getByTestId("terminal-session-shell")).toBeVisible();
+    expect(xtermMock.terminals[0]).toBe(term);
+    expect(ptyKill).not.toHaveBeenCalled();
+    expect(ptySpawn).toHaveBeenCalledTimes(1);
+    expect(sessionId).toBeTruthy();
   });
 
   it("keeps Assistant, Terminal, and Code tabs keyboard-selectable", async () => {

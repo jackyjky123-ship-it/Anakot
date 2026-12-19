@@ -1,0 +1,83 @@
+import type { AiProviderId } from "../types/agent";
+
+/** Human-readable provider labels shared by the chat, terminal, and logs. */
+export const AI_PROVIDER_LABELS: Record<AiProviderId, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+  opencode: "OpenCode",
+};
+
+export interface AiModelOption {
+  /** CLI model id passed to the provider; empty string means CLI default. */
+  id: string;
+  label: string;
+  hint?: string;
+}
+
+/**
+ * Suggested model ids per provider. An empty id keeps the provider CLI's own
+ * default. Users can always choose "Custom model…" to pass any model id the
+ * installed CLI supports.
+ */
+export const AI_MODEL_OPTIONS: Record<AiProviderId, readonly AiModelOption[]> = {
+  claude: [
+    { id: "", label: "CLI default", hint: "Use Claude Code's configured default" },
+    { id: "sonnet", label: "Claude Sonnet", hint: "Claude Code sonnet alias" },
+    { id: "opus", label: "Claude Opus", hint: "Claude Code opus alias" },
+    { id: "haiku", label: "Claude Haiku", hint: "Claude Code haiku alias" },
+  ],
+  codex: [
+    { id: "", label: "CLI default", hint: "Use Codex's configured default" },
+    { id: "gpt-5-codex", label: "GPT-5 Codex", hint: "Codex-optimized GPT-5" },
+    { id: "gpt-5", label: "GPT-5", hint: "OpenAI GPT-5" },
+    { id: "o3", label: "o3", hint: "OpenAI o3" },
+    { id: "o4-mini", label: "o4-mini", hint: "OpenAI o4-mini" },
+  ],
+  agy: [
+    { id: "", label: "CLI default", hint: "Use Antigravity's configured default" },
+    { id: "gemini-3-pro", label: "Gemini 3 Pro", hint: "Google Gemini 3 Pro" },
+    { id: "gemini-3-flash", label: "Gemini 3 Flash", hint: "Google Gemini 3 Flash" },
+    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", hint: "Anthropic Claude Sonnet 4.5" },
+  ],
+  opencode: [
+    { id: "", label: "CLI default", hint: "Use OpenCode's configured default" },
+    {
+      id: "anthropic/claude-sonnet-4-5",
+      label: "Claude Sonnet 4.5",
+      hint: "Anthropic via OpenCode",
+    },
+    {
+      id: "anthropic/claude-opus-4-1",
+      label: "Claude Opus 4.1",
+      hint: "Anthropic via OpenCode",
+    },
+    { id: "openai/gpt-5", label: "GPT-5", hint: "OpenAI via OpenCode" },
+    {
+      id: "google/gemini-3-pro",
+      label: "Gemini 3 Pro",
+      hint: "Google via OpenCode",
+    },
+  ],
+};
+
+export const CUSTOM_MODEL_VALUE = "__custom__";
+
+export function isKnownAiModel(
+  providerId: AiProviderId,
+  modelId: string | undefined
+): boolean {
+  const id = (modelId ?? "").trim();
+  if (!id) return true;
+  return AI_MODEL_OPTIONS[providerId].some((option) => option.id === id);
+}
+
+export function aiModelLabel(
+  providerId: AiProviderId,
+  modelId: string | undefined
+): string {
+  const id = (modelId ?? "").trim();
+  if (!id) return "CLI default";
+  const option = AI_MODEL_OPTIONS[providerId].find((item) => item.id === id);
+  return option?.label ?? id;
+}

@@ -93,6 +93,57 @@ pub fn build_prompt_args(id: AiProviderId, prompt: &str) -> Vec<String> {
     }
 }
 
+/// Prompt-mode args with an optional provider-specific model override.
+/// Empty/whitespace models keep the provider CLI's configured default.
+pub fn build_prompt_args_with_model(
+    id: AiProviderId,
+    prompt: &str,
+    model: Option<&str>,
+) -> Vec<String> {
+    let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) else {
+        return build_prompt_args(id, prompt);
+    };
+    let model = model.to_string();
+    match id {
+        AiProviderId::Claude => vec![
+            "-p".to_string(),
+            prompt.to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+            "--permission-mode".to_string(),
+            "acceptEdits".to_string(),
+            "--model".to_string(),
+            model,
+        ],
+        AiProviderId::Agy => vec![
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--mode".to_string(),
+            "accept-edits".to_string(),
+            "--model".to_string(),
+            model,
+            format!("--print={prompt}"),
+        ],
+        AiProviderId::OpenCode => vec![
+            "run".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+            "--auto".to_string(),
+            "--model".to_string(),
+            model,
+            prompt.to_string(),
+        ],
+        AiProviderId::Codex => vec![
+            "exec".to_string(),
+            "--json".to_string(),
+            "--model".to_string(),
+            model,
+            prompt.to_string(),
+        ],
+    }
+}
+
 /// Interactive PTY mode launches the provider binary directly (no prompt args).
 pub fn build_interactive_args(_id: AiProviderId) -> Vec<String> {
     Vec::new()
@@ -403,6 +454,70 @@ mod tests {
             build_prompt_args(AiProviderId::Codex, "fix timing"),
             vec!["exec", "--json", "fix timing"]
         );
+    }
+
+    #[test]
+    fn model_override_args_are_forwarded_to_each_provider_cli() {
+        assert_eq!(
+            build_prompt_args_with_model(AiProviderId::Claude, "edit", Some("opus")),
+            vec![
+                "-p",
+                "edit",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--model",
+                "opus",
+            ]
+        );
+        assert_eq!(
+            build_prompt_args_with_model(AiProviderId::Codex, "edit", Some("gpt-5-codex")),
+            vec!["exec", "--json", "--model", "gpt-5-codex", "edit"]
+        );
+        assert_eq!(
+            build_prompt_args_with_model(AiProviderId::Agy, "edit", Some("gemini-3-pro")),
+            vec![
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "accept-edits",
+                "--model",
+                "gemini-3-pro",
+                "--print=edit",
+            ]
+        );
+        assert_eq!(
+            build_prompt_args_with_model(
+                AiProviderId::OpenCode,
+                "edit",
+                Some("anthropic/claude-sonnet-4-5"),
+            ),
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--auto",
+                "--model",
+                "anthropic/claude-sonnet-4-5",
+                "edit",
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_model_override_matches_default_prompt_args() {
+        for id in PROVIDER_ORDER {
+            assert_eq!(
+                build_prompt_args_with_model(id, "edit", None),
+                build_prompt_args(id, "edit")
+            );
+            assert_eq!(
+                build_prompt_args_with_model(id, "edit", Some("   ")),
+                build_prompt_args(id, "edit")
+            );
+        }
     }
 
     #[test]

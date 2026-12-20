@@ -3,8 +3,10 @@ import {
   DEFAULT_ZOOM,
   MAX_ZOOM,
   MIN_ZOOM,
+  SNAP_SETTINGS_STORAGE_KEY,
   useEditorStore,
 } from "../useEditorStore";
+import { channelOfTrack, normalizeManifest } from "../../engine/normalizeManifest";
 import {
   DEFAULT_CLIP_TRANSFORM,
   TRACK_KIND_ORDER,
@@ -703,5 +705,593 @@ describe("applyExternalManifest reconciliation", () => {
       keyframeId: "o2",
     });
     expect(state.currentTime).toBe(1);
+  });
+});
+
+
+function expectNormalized(): void {
+  const manifest = useEditorStore.getState().manifest;
+  expect(manifest).not.toBeNull();
+  expect(normalizeManifest(manifest!)).toEqual(manifest);
+}
+
+describe("Task 03 — snap settings", () => {
+  it("updates snap settings and persists them best-effort", () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "localStorage");
+    const data = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        data.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        data.delete(key);
+      },
+      clear: () => data.clear(),
+      key: (index: number) => Array.from(data.keys())[index] ?? null,
+      get length() {
+        return data.size;
+      },
+    } as Storage;
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: fakeStorage,
+    });
+    try {
+      load();
+      expect(useEditorStore.getState().snapSettings).toEqual({
+        snapToMarkers: true,
+        snapToCurrentFrame: false,
+        ignoreMuted: false,
+      });
+      useEditorStore.getState().setSnapSetting("ignoreMuted", true);
+      expect(useEditorStore.getState().snapSettings.ignoreMuted).toBe(true);
+      expect(
+        JSON.parse(data.get(SNAP_SETTINGS_STORAGE_KEY)!)
+      ).toEqual({
+        snapToMarkers: true,
+        snapToCurrentFrame: false,
+        ignoreMuted: true,
+      });
+      // Does not touch manifest or history.
+      expect(useEditorStore.getState().canUndo()).toBe(false);
+    } finally {
+      if (previous) {
+        Object.defineProperty(window, "localStorage", previous);
+      } else {
+        delete (window as unknown as { localStorage?: Storage }).localStorage;
+      }
+    }
+  });
+});
+
+describe("Task 03 — channels", () => {
+  it("addChannel appends the next channel/order at the top and is undoable", () => {
+    load([]);
+    const track = useEditorStore.getState().addChannel();
+    expect(track).not.toBeNull();
+    expect(track).toMatchObject({
+      kind: "channel",
+      name: "Channel 5",
+      order: -1,
+      muted: false,
+      hidden: false,
+      locked: false,
+      channel: 5,
+    });
+    expect(track!.id).toMatch(/^track-channel-\d+$/);
+    expect(useEditorStore.getState().manifest?.tracks).toHaveLength(5);
+    expectNormalized();
+
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest?.tracks).toHaveLength(4);
+    useEditorStore.getState().redo();
+    expect(
+      useEditorStore.getState().manifest?.tracks.some((t) => t.id === track!.id)
+    ).toBe(true);
+    const second = useEditorStore.getState().addChannel();
+    expect(second).toMatchObject({ channel: 6, order: -2 });
+    expect(second!.id).not.toBe(track!.id);
+  });
+
+  it("removeChannel removes empty channels and is a no-op for non-empty channels", () => {
+    load([]);
+    const track = useEditorStore.getState().addChannel()!;
+    useEditorStore.getState().removeChannel(track.id);
+    expect(
+      useEditorStore.getState().manifest?.tracks.some((t) => t.id === track.id)
+    ).toBe(false);
+    useEditorStore.getState().undo();
+    expect(
+      useEditorStore.getState().manifest?.tracks.some((t) => t.id === track.id)
+    ).toBe(true);
+
+    load([makeClip({ id: "a", trackId: "track-bcut" })]);
+    const pastBefore = useEditorStore.getState().history.past.length;
+    useEditorStore.getState().removeChannel("track-bcut");
+    expect(
+      useEditorStore.getState().manifest?.tracks.some(
+        (t) => t.id === "track-bcut"
+      )
+    ).toBe(true);
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore);
+  });
+
+  it("moveClipToChannel / setClipChannel move strips to the channel owner", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-voice", kind: "voice", duration: 3 }),
+      makeClip({ id: "b", duration: 3 }),
+    ]);
+    useEditorStore.getState().moveClipToChannel("a", 3);
+    let moved = useEditorStore.getState().manifest!.clips.find((c) => c.id === "a")!;
+    expect(moved.trackId).toBe("track-bcut");
+    expect(moved.kind).toBe("b_cut");
+    expectNormalized();
+    useEditorStore.getState().undo();
+    moved = useEditorStore.getState().manifest!.clips.find((c) => c.id === "a")!;
+    expect(moved.trackId).toBe("track-voice");
+
+    useEditorStore.getState().setClipChannel("a", 99);
+    expect(useEditorStore.getState().manifest!.clips.find((c) => c.id === "a")!.trackId).toBe(
+      "track-voice"
+    );
+    useEditorStore.getState().setClipChannel("a", 2);
+    expect(useEditorStore.getState().manifest!.clips.find((c) => c.id === "a")!.trackId).toBe(
+      "track-acut"
+    );
+  });
+});
+
+describe("Task 03 — strips", () => {
+  it("addColorStrip places a 3s color strip at the playhead and selects it", () => {
+    load([makeClip({ id: "base", duration: 6 })]);
+    useEditorStore.getState().setCurrentTime(1.5);
+    useEditorStore.getState().selectKeyframe("a", "x", "kf");
+    const clip = useEditorStore.getState().addColorStrip();
+    expect(clip).not.toBeNull();
+    expect(clip).toMatchObject({
+      stripType: "color",
+      color: "#38BDF8",
+      timelineStart: 1.5,
+      duration: 3,
+    });
+    expect(useEditorStore.getState().selectedClipIds).toEqual([clip!.id]);
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+    expectNormalized();
+
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(1);
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(2);
+  });
+
+  it("stacking picks the lowest free channel and reuses it after the range ends", () => {
+    load([]);
+    const first = useEditorStore.getState().addColorStrip({
+      atTime: 0,
+      duration: 3,
+    })!;
+    const second = useEditorStore.getState().addColorStrip({
+      atTime: 1,
+      duration: 3,
+    })!;
+    const third = useEditorStore.getState().addColorStrip({
+      atTime: 3,
+      duration: 3,
+    })!;
+    const manifest = useEditorStore.getState().manifest!;
+    const channelOf = (clip: Clip) => {
+      const track = manifest.tracks.find((t) => t.id === clip.trackId)!;
+      return channelOfTrack(track, manifest.tracks);
+    };
+    expect(channelOf(second)).toBeGreaterThan(channelOf(first));
+    expect(channelOf(third)).toBe(channelOf(first));
+    expect(third.trackId).toBe(first.trackId);
+    expectNormalized();
+  });
+
+  it("addTextStrip and addAdjustmentStrip use defaults and place at playhead", () => {
+    load([makeClip({ id: "base", duration: 6 })]);
+    useEditorStore.getState().setCurrentTime(2);
+    const text = useEditorStore.getState().addTextStrip()!;
+    expect(text).toMatchObject({
+      stripType: "text",
+      timelineStart: 2,
+      duration: 3,
+      text: {
+        text: "Text",
+        size: 54,
+        color: "#FFFFFF",
+        align: "left",
+      },
+    });
+    expect(useEditorStore.getState().selectedClipIds).toEqual([text.id]);
+
+    const adjustment = useEditorStore.getState().addAdjustmentStrip()!;
+    expect(adjustment).toMatchObject({
+      stripType: "adjustment",
+      timelineStart: 2,
+      duration: 3,
+    });
+    expect(useEditorStore.getState().selectedClipIds).toEqual([adjustment.id]);
+    expectNormalized();
+  });
+
+  it("addStripFromMedia imports metadata onto a channel track", async () => {
+    load([makeClip({ id: "base", duration: 6 })]);
+    useEditorStore.getState().setCurrentTime(1);
+    const movie = await useEditorStore
+      .getState()
+      .addStripFromMedia("/tmp/clip.mp4", "video");
+    expect(movie).not.toBeNull();
+    expect(movie).toMatchObject({
+      stripType: "movie",
+      kind: "channel",
+      sourcePath: "/tmp/clip.mp4",
+      sourceIn: 0,
+      sourceDuration: 5,
+      duration: 5,
+      timelineStart: 1,
+    });
+    expect(useEditorStore.getState().selectedClipIds).toEqual([movie!.id]);
+    const manifest = useEditorStore.getState().manifest!;
+    const movieTrack = manifest.tracks.find((t) => t.id === movie!.trackId)!;
+    expect(movieTrack.kind).toBe("channel");
+    expect(movie!.waveformPeaks).toBeUndefined();
+    expectNormalized();
+
+    const sound = await useEditorStore
+      .getState()
+      .addStripFromMedia("/tmp/voice.wav", "sound", { atTime: 10 });
+    expect(sound).not.toBeNull();
+    expect(sound).toMatchObject({
+      stripType: "sound",
+      waveformPeaks: expect.any(Array),
+      sourcePath: "/tmp/voice.wav",
+      duration: 5,
+      timelineStart: 10,
+    });
+    expect(sound!.waveformPeaks!.length).toBeGreaterThan(0);
+    expectNormalized();
+
+    const image = await useEditorStore
+      .getState()
+      .addStripFromMedia("/tmp/pic.png", "image", { atTime: 20 });
+    expect(image).not.toBeNull();
+    expect(image).toMatchObject({ stripType: "image", timelineStart: 20 });
+    expectNormalized();
+  });
+
+  it("addEffectStrip composes two inputs over their overlap, records input order, and is undoable", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-acut", timelineStart: 0, duration: 4 }),
+      makeClip({ id: "b", trackId: "track-bcut", timelineStart: 2, duration: 4 }),
+    ]);
+    const fx = useEditorStore.getState().addEffectStrip("crossfade", ["b", "a"]);
+    expect(fx).not.toBeNull();
+    expect(fx).toMatchObject({
+      stripType: "effect",
+      timelineStart: 2,
+      duration: 2,
+      sourceIn: 0,
+      effect: {
+        type: "crossfade",
+        input1: "a",
+        input2: "b",
+      },
+    });
+    expect(fx!.sourcePath).toBeUndefined();
+    const manifest = useEditorStore.getState().manifest!;
+    const fxTrack = manifest.tracks.find((t) => t.id === fx!.trackId)!;
+    expect(channelOfTrack(fxTrack, manifest.tracks)).toBe(4);
+    expect(fx!.kind).toBe(fxTrack.kind);
+    expect(useEditorStore.getState().selectedClipIds).toEqual([fx!.id]);
+    expectNormalized();
+
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(2);
+    expect(useEditorStore.getState().canRedo()).toBe(true);
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(3);
+  });
+
+  it("addEffectStrip handles single-input glow/speed and rejects invalid inputs", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-acut", timelineStart: 0, duration: 4 }),
+    ]);
+    const glow = useEditorStore.getState().addEffectStrip("glow", ["a"])!;
+    expect(glow).toMatchObject({
+      stripType: "effect",
+      timelineStart: 0,
+      duration: 4,
+      effect: {
+        type: "glow",
+        power: 1.5,
+        blur: 8,
+        input1: "a",
+      },
+    });
+    expect(glow.effect?.input2).toBeUndefined();
+    let manifest = useEditorStore.getState().manifest!;
+    let track = manifest.tracks.find((t) => t.id === glow.trackId)!;
+    expect(channelOfTrack(track, manifest.tracks)).toBe(3);
+
+    const speed = useEditorStore.getState().addEffectStrip("speed", ["a"])!;
+    expect(speed.effect?.speed).toBe(2);
+    expect(speed.duration).toBe(2);
+    useEditorStore.getState().updateClipEffect(speed.id, { speed: 4 });
+    manifest = useEditorStore.getState().manifest!;
+    const updated = manifest.clips.find((c) => c.id === speed.id)!;
+    expect(updated.effect?.speed).toBe(4);
+    expect(updated.duration).toBe(2); // updated speed does not auto-resize
+    expectNormalized();
+
+    expect(useEditorStore.getState().addEffectStrip("crossfade", ["a"])).toBeNull();
+    expect(
+      useEditorStore.getState().addEffectStrip("crossfade", ["a", "ghost"])
+    ).toBeNull();
+    expect(useEditorStore.getState().addEffectStrip("glow", [])).toBeNull();
+  });
+});
+
+describe("Task 03 — blending, modifiers, duplication", () => {
+  it("setClipBlend clamps opacity and updates only the target clip", () => {
+    load([
+      makeClip({
+        id: "a",
+        timelineStart: 0,
+        duration: 3,
+        transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.5 },
+      }),
+      makeClip({
+        id: "b",
+        timelineStart: 4,
+        duration: 3,
+        transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.8 },
+      }),
+    ]);
+    useEditorStore.getState().setClipBlend("a", { opacity: 1.5, blendMode: "screen" });
+    let manifest = useEditorStore.getState().manifest!;
+    expect(manifest.clips.find((c) => c.id === "a")).toMatchObject({
+      blendMode: "screen",
+      transform: { opacity: 1 },
+    });
+    expect(manifest.clips.find((c) => c.id === "b")!.transform.opacity).toBe(0.8);
+
+    useEditorStore.getState().setClipBlend("a", { opacity: -2 });
+    manifest = useEditorStore.getState().manifest!;
+    expect(manifest.clips.find((c) => c.id === "a")!.transform.opacity).toBe(0);
+    expect(manifest.clips.find((c) => c.id === "b")!.transform.opacity).toBe(0.8);
+    useEditorStore.getState().setClipBlend("a", { opacity: 0.35 });
+    manifest = useEditorStore.getState().manifest!;
+    expect(manifest.clips.find((c) => c.id === "a")!.transform.opacity).toBe(0.35);
+    expectNormalized();
+    useEditorStore.getState().undo();
+    expect(
+      useEditorStore.getState().manifest!.clips.find((c) => c.id === "a")!.transform
+        .opacity
+    ).toBe(0);
+  });
+
+  it("addClipModifier / update / remove assign ids and preserve other modifiers", () => {
+    load([makeClip({ id: "a" })]);
+    const first = useEditorStore.getState().addClipModifier("a", "brightness_contrast");
+    expect(first).not.toBeNull();
+    expect(first).toMatchObject({
+      type: "brightness_contrast",
+      enabled: true,
+      brightness: 0,
+      contrast: 0,
+    });
+    expect(first!.id).toBeTruthy();
+    const second = useEditorStore.getState().addClipModifier("a", "blur")!;
+    expect(second).toMatchObject({ type: "blur", enabled: true, blur: 5 });
+    expect(second.id).not.toBe(first!.id);
+
+    useEditorStore.getState().updateClipModifier("a", first!.id, {
+      brightness: 1.8,
+      enabled: false,
+    });
+    let modifiers = useEditorStore.getState().manifest!.clips[0].modifiers!;
+    expect(modifiers).toHaveLength(2);
+    expect(modifiers.find((m) => m.id === first!.id)).toMatchObject({
+      id: first!.id,
+      brightness: 1,
+      enabled: false,
+    });
+    expect(modifiers.find((m) => m.id === second.id)).toMatchObject({
+      id: second.id,
+      blur: 5,
+      enabled: true,
+    });
+    expectNormalized();
+
+    useEditorStore.getState().removeClipModifier("a", first!.id);
+    modifiers = useEditorStore.getState().manifest!.clips[0].modifiers!;
+    expect(modifiers.map((m) => m.id)).toEqual([second.id]);
+    useEditorStore.getState().removeClipModifier("a", second.id);
+    expect(useEditorStore.getState().manifest!.clips[0].modifiers).toBeUndefined();
+    expectNormalized();
+  });
+
+  it("duplicateSelected shifts by selection span, remaps effect inputs, and selects copies", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-acut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "b", trackId: "track-bcut", timelineStart: 2, duration: 2 }),
+      makeClip({
+        id: "fx",
+        trackId: "track-motion",
+        kind: "motion_gfx",
+        timelineStart: 2,
+        duration: 2,
+        stripType: "effect",
+        effect: { type: "crossfade", input1: "a", input2: "b" },
+      }),
+      makeClip({ id: "unselected", timelineStart: 10, duration: 1 }),
+    ]);
+    useEditorStore.getState().selectClip(["a", "b", "fx"]);
+    useEditorStore.getState().duplicateSelected();
+    const manifest = useEditorStore.getState().manifest!;
+    expect(manifest.clips).toHaveLength(7);
+    const selected = useEditorStore.getState().selectedClipIds;
+    expect(selected).toHaveLength(3);
+    const copies = manifest.clips.filter((clip) => selected.includes(clip.id));
+    expect(copies.map((clip) => clip.timelineStart)).toEqual([4, 6, 6]);
+    const originalFx = manifest.clips.find((clip) => clip.id === "fx")!;
+    const copyFx = copies.find((clip) => clip.stripType === "effect")!;
+    expect(originalFx.effect?.input1).toBe("a");
+    expect(originalFx.effect?.input2).toBe("b");
+    expect(copyFx.effect?.input1).not.toBe("a");
+    expect(copyFx.effect?.input2).not.toBe("b");
+    expect(copyFx.effect?.input1).not.toBe(copyFx.effect?.input2);
+    expect(selected).not.toContain("a");
+    expectNormalized();
+
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(4);
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().manifest?.clips).toHaveLength(7);
+  });
+});
+
+describe("Task 03 — markers, locks, normalized invariant", () => {
+  it("marker actions add at playhead, rename, move, sort, delete, and undo/redo", () => {
+    load([makeClip({ id: "base", duration: 6 })]);
+    useEditorStore.getState().setCurrentTime(2.5);
+    const marker = useEditorStore.getState().addMarker()!;
+    expect(marker).toMatchObject({ name: "Marker 1", time: 2.5 });
+    const intro = useEditorStore.getState().addMarker(1, "Intro")!;
+    expect(useEditorStore.getState().manifest?.markers?.map((m) => m.time)).toEqual([
+      1, 2.5,
+    ]);
+    expectNormalized();
+
+    useEditorStore.getState().updateMarker(marker.id, {
+      name: "Middle",
+      time: 4,
+      color: "amber",
+    });
+    let markers = useEditorStore.getState().manifest!.markers!;
+    expect(markers.map((m) => m.time)).toEqual([1, 4]);
+    expect(markers.find((m) => m.id === marker.id)).toMatchObject({
+      name: "Middle",
+      time: 4,
+      color: "amber",
+    });
+    useEditorStore.getState().updateMarker(intro.id, { time: 0.5, name: "Start" });
+    markers = useEditorStore.getState().manifest!.markers!;
+    expect(markers.map((m) => m.name)).toEqual(["Start", "Middle"]);
+    expectNormalized();
+
+    useEditorStore.getState().deleteMarker(marker.id);
+    expect(useEditorStore.getState().manifest?.markers?.map((m) => m.id)).toEqual([
+      intro.id,
+    ]);
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest?.markers).toHaveLength(2);
+    useEditorStore.getState().redo();
+    expect(useEditorStore.getState().manifest?.markers).toHaveLength(1);
+    expectNormalized();
+  });
+
+  it("locked clips reject edits/moves/deletes/keyframes, while unlocking restores editing", () => {
+    load([makeClip({ id: "a", timelineStart: 0, duration: 4 })]);
+    useEditorStore.getState().setClipLocked("a", true);
+    const lockedManifest = useEditorStore.getState().manifest!;
+    const pastBefore = useEditorStore.getState().history.past.length;
+    useEditorStore.getState().selectClip("a");
+
+    useEditorStore.getState().moveClip("a", 2);
+    useEditorStore.getState().trimClip("a", "start", 1);
+    useEditorStore.getState().deleteClip("a");
+    useEditorStore.getState().deleteSelected();
+    useEditorStore.getState().splitClip("a", 2);
+    useEditorStore.getState().updateClip("a", { name: "Renamed" });
+    useEditorStore.getState().updateClipTransform("a", { x: 10 });
+    useEditorStore.getState().updateClipProp("a", "foo", 123);
+    useEditorStore.getState().addKeyframeForProperty("a", "opacity", {
+      time: 1,
+      value: 0.5,
+    });
+    useEditorStore.getState().setClipBlend("a", { opacity: 0.5 });
+    useEditorStore.getState().setClipColorTag("a", "red");
+    useEditorStore.getState().addClipModifier("a", "blur");
+    useEditorStore.getState().moveClipToChannel("a", 2);
+
+    expect(useEditorStore.getState().manifest).toBe(lockedManifest);
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore);
+
+    useEditorStore.getState().setClipLocked("a", false);
+    useEditorStore.getState().moveClip("a", 2);
+    expect(useEditorStore.getState().manifest?.clips[0].timelineStart).toBe(2);
+  });
+
+  it("locked track channels reject trim/move/delete/edit and channel removal", () => {
+    const manifest = makeManifest([makeClip({ id: "a", trackId: "track-bcut" })]);
+    manifest.tracks.find((t) => t.id === "track-bcut")!.locked = true;
+    useEditorStore.getState().loadProject(manifest);
+    const before = useEditorStore.getState().manifest!;
+    const pastBefore = useEditorStore.getState().history.past.length;
+    useEditorStore.getState().selectClip("a");
+
+    useEditorStore.getState().moveClip("a", 2);
+    useEditorStore.getState().trimClip("a", "start", 1);
+    useEditorStore.getState().deleteClip("a");
+    useEditorStore.getState().deleteSelected();
+    useEditorStore.getState().splitClip("a", 2);
+    useEditorStore.getState().updateClip("a", { name: "X" });
+    useEditorStore.getState().updateClipProp("a", "foo", 1);
+    useEditorStore.getState().addKeyframeForProperty("a", "opacity", {
+      time: 1,
+      value: 0.2,
+    });
+    useEditorStore.getState().removeChannel("track-bcut");
+
+    expect(useEditorStore.getState().manifest).toBe(before);
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore);
+  });
+
+  it("moveClipToChannel rejects locked target channels", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-voice", kind: "voice", duration: 3 }),
+    ]);
+    useEditorStore.getState().commit((manifest) => ({
+      ...manifest,
+      tracks: manifest.tracks.map((track) =>
+        track.id === "track-bcut" ? { ...track, locked: true } : track
+      ),
+    }));
+    const before = useEditorStore.getState().manifest!;
+    const pastBefore = useEditorStore.getState().history.past.length;
+    useEditorStore.getState().moveClipToChannel("a", 3);
+    expect(useEditorStore.getState().manifest).toBe(before);
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore);
+  });
+
+  it("all new actions no-op when there is no manifest", async () => {
+    useEditorStore.getState().reset();
+    const state = useEditorStore.getState();
+    expect(state.addChannel()).toBeNull();
+    expect(state.addColorStrip()).toBeNull();
+    expect(state.addTextStrip()).toBeNull();
+    expect(state.addAdjustmentStrip()).toBeNull();
+    expect(state.addEffectStrip("glow", ["a"])).toBeNull();
+    expect(state.addMarker()).toBeNull();
+    expect(await state.addStripFromMedia("/tmp/x.mp4", "video")).toBeNull();
+    state.removeChannel("track-bcut");
+    state.moveClipToChannel("a", 1);
+    state.setClipChannel("a", 1);
+    state.duplicateSelected();
+    state.updateClipEffect("a", { type: "glow" });
+    state.updateClipText("a", { text: "x" });
+    state.setClipBlend("a", { opacity: 0.5 });
+    expect(state.addClipModifier("a", "blur")).toBeNull();
+    state.updateClipModifier("a", "m", { enabled: false });
+    state.removeClipModifier("a", "m");
+    state.setClipColorTag("a", "red");
+    state.setClipLocked("a", true);
+    state.updateMarker("m", { name: "x" });
+    state.deleteMarker("m");
+    expect(useEditorStore.getState().manifest).toBeNull();
   });
 });

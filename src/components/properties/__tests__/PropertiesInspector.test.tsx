@@ -35,7 +35,7 @@ const TEMPLATE_META: TemplateMeta = {
       key: "title",
       label: "Title",
       type: "text",
-      defaultValue: "CutCode Studio",
+      defaultValue: "anakot",
     },
     {
       key: "targetValue",

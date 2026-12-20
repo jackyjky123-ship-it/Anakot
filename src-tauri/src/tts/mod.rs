@@ -202,7 +202,7 @@ pub fn tts_get_quota(project_root: Option<String>) -> Result<TtsQuotaStatus, Str
     Ok(quota_cache::load_quota(root.as_deref()))
 }
 
-/// Save the Gemini API key to `~/.config/cutcode-studio/secrets.json` (mode 0600).
+/// Save the Gemini API key to `~/.config/anakot/secrets.json` (mode 0600).
 #[tauri::command]
 pub fn tts_save_api_key(api_key: String) -> Result<TtsApiKeyStatus, String> {
     gemini_client::save_api_key(&api_key)

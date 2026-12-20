@@ -34,5 +34,5 @@ pub fn run() {
             tts::tts_get_api_key_status,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running CutCode Studio");
+        .expect("error while running anakot");
 }

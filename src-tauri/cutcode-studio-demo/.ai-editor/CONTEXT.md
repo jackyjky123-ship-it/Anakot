@@ -1,14 +1,14 @@
-# CutCode Studio Project Context
+# anakot Project Context
 
 ## Timeline Snapshot
-- Project: CutCode Studio Demo
+- Project: anakot Demo
 - Canvas: 1920x1080 @ 30 fps
 - Duration: 12s (8 clips across 4 tracks)
 - Project Root: cutcode-studio-demo
 
 ### Tracks
 - **Motion GFX** (`track-motion`, kind: motion_gfx)
-  - Clip `clip-demo-lower-third` "Lower Third — CutCode Studio" (motion_gfx): start 0.5s, duration 4s, end 4.5s, module: motion/kinetic-lower-third.ts
+  - Clip `clip-demo-lower-third` "Lower Third — anakot" (motion_gfx): start 0.5s, duration 4s, end 4.5s, module: motion/kinetic-lower-third.ts
   - Clip `clip-demo-metric` "KPI Counter — Edits Automated" (motion_gfx): start 5.2s, duration 3.2s, end 8.4s, module: motion/metric-counter.ts
   - Clip `clip-demo-title` "Title Reveal — Ship Faster" (motion_gfx): start 9.2s, duration 2.6s, end 11.8s, module: motion/title-reveal.ts
 - **B-Cut** (`track-bcut`, kind: b_cut)
@@ -47,7 +47,7 @@
   const title =
     typeof props.title === "string" && props.title.trim()
       ? props.title
-      : "CutCode Studio";
+      : "anakot";
   const subtitle =
     typeof props.subtitle === "string" && props.subtitle.trim()
       ? props.subtitle
@@ -198,7 +198,7 @@ function roundedRect(
 }
   - Tags: lower-third, title, intro, kinetic
   - Props:
-    - `title` (Title): text — default "CutCode Studio"
+    - `title` (Title): text — default "anakot"
     - `subtitle` (Subtitle): text — default "AI-native motion graphics, rendered live"
     - `label` (Chip Label): text — default "Motion GFX"
     - `accentColor` (Accent Color): color — default "#38BDF8"
@@ -666,7 +666,7 @@ function roundedRect(
   const title =
     typeof props.title === "string" && props.title.trim()
       ? props.title
-      : "CUTCODE STUDIO";
+      : "ANAKOT";
   const subtitle =
     typeof props.subtitle === "string" && props.subtitle.trim()
       ? props.subtitle
@@ -768,7 +768,7 @@ function roundedRect(
 }
   - Tags: title, cinematic, reveal, intro
   - Props:
-    - `title` (Title): text — default "CUTCODE STUDIO"
+    - `title` (Title): text — default "ANAKOT"
     - `subtitle` (Subtitle): text — default "EDIT AT THE SPEED OF THOUGHT"
     - `accentColor` (Accent Color): color — default "#38BDF8"
 - `callout-badge` — **Callout Badge** [Callouts]: Animated corner callout with a glowing label card, extending arrow and pulsing target ring. (default duration 3.5s)
@@ -1161,4 +1161,4 @@ function roundedRect(
     - `position` (Position): select — default "right"
 
 ## Instructions
-Use the timeline snapshot above as the source of truth. Project state lives in `project.json`, motion modules live under `motion/`, and edits should keep the project runnable in CutCode Studio.
+Use the timeline snapshot above as the source of truth. Project state lives in `project.json`, motion modules live under `motion/`, and edits should keep the project runnable in anakot.

@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Download,
-  Redo2,
-  Scissors,
-  Undo2,
-  X,
-} from "lucide-react";
+import { Download, Redo2, Undo2, X } from "lucide-react";
+import anakotLogo from "../../assets/anakot-logo.png";
 import { isTauriRuntime } from "../../lib/tauriBridge";
 import { useEditorStore } from "../../store/useEditorStore";
 import { MenuDropdown, type MenuDropdownItem } from "./MenuDropdown";
@@ -271,17 +266,15 @@ export function TopBar({
       }}
     >
       <div className="flex min-w-0 items-center gap-1">
-        <div
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px]"
-          style={{
-            backgroundColor: "var(--accent-amber)",
-            color: "var(--bg-canvas)",
-          }}
-        >
-          <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
-        </div>
+        <img
+          src={anakotLogo}
+          alt="anakot logo"
+          data-testid="brand-logo"
+          className="h-6 w-6 shrink-0 object-contain"
+          draggable={false}
+        />
         <span className="mr-1 shrink-0 text-xs font-semibold tracking-tight">
-          CutCode Studio
+          anakot
         </span>
 
         <nav aria-label="Window menus" className="flex items-center gap-0.5">

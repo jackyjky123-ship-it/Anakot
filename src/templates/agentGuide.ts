@@ -38,15 +38,15 @@ export function formatTemplateCatalog(
 const DEFAULT_TEMPLATE_CATALOG = formatTemplateCatalog(BUILTIN_TEMPLATES);
 
 /**
- * Markdown template for `.ai-editor/AGENT_GUIDE.md` inside a CutCode Studio
+ * Markdown template for `.ai-editor/AGENT_GUIDE.md` inside a anakot
  * project folder. Replace `{{project_name}}` (or call
  * {@link generateAgentGuide}) to produce the final guide.
  */
-export const AGENT_GUIDE_TEMPLATE = `# CutCode Studio — AI Agent Guide
+export const AGENT_GUIDE_TEMPLATE = `# anakot — AI Agent Guide
 
 Project: **{{project_name}}**
 
-This folder is a **CutCode Studio** project. The desktop studio watches it live:
+This folder is a **anakot** project. The desktop studio watches it live:
 edits you make to \`project.json\` or \`motion/*.ts\` are streamed straight back into
 the running app, and timeline edits made in the app are written back to disk.
 

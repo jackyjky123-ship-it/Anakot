@@ -35,7 +35,7 @@ const KINETIC_LOWER_THIRD_SOURCE = `export function render(
   const title =
     typeof props.title === "string" && props.title.trim()
       ? props.title
-      : "CutCode Studio";
+      : "anakot";
   const subtitle =
     typeof props.subtitle === "string" && props.subtitle.trim()
       ? props.subtitle
@@ -628,7 +628,7 @@ const TITLE_REVEAL_SOURCE = `export function render(
   const title =
     typeof props.title === "string" && props.title.trim()
       ? props.title
-      : "CUTCODE STUDIO";
+      : "ANAKOT";
   const subtitle =
     typeof props.subtitle === "string" && props.subtitle.trim()
       ? props.subtitle
@@ -1119,7 +1119,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
         key: "title",
         label: "Title",
         type: "text",
-        defaultValue: "CutCode Studio",
+        defaultValue: "anakot",
       },
       {
         key: "subtitle",
@@ -1270,7 +1270,7 @@ export const BUILTIN_TEMPLATES: readonly BuiltinTemplate[] = [
         key: "title",
         label: "Title",
         type: "text",
-        defaultValue: "CUTCODE STUDIO",
+        defaultValue: "ANAKOT",
       },
       {
         key: "subtitle",

@@ -1,12 +1,12 @@
 [package]
-name = "cutcode-studio"
+name = "anakot"
 version = "0.1.0"
-description = "CutCode Studio - Project-as-Code AI Video Editor"
-authors = ["CutCode Studio"]
+description = "anakot - Project-as-Code AI Video Editor"
+authors = ["anakot"]
 edition = "2021"
 
 [lib]
-name = "cutcode_studio_lib"
+name = "anakot_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -1,4 +1,4 @@
-# Templates, Clips & Export — CutCode Studio
+# Templates, Clips & Export — anakot
 
 ## 1. How motion graphics connect to the timeline
 
@@ -59,7 +59,7 @@ the Template Library drawer; you can also copy their source into any new module.
 
 Prop keys and defaults:
 
-- **`kinetic-lower-third`** — `title` ("CutCode Studio"), `subtitle`
+- **`kinetic-lower-third`** — `title` ("anakot"), `subtitle`
   ("AI-native motion graphics, rendered live"), `label` ("Motion GFX"),
   `accentColor` ("#38BDF8").
 - **`caption-pop`** — `text` ("This changes everything"), `emphasis`
@@ -69,7 +69,7 @@ Prop keys and defaults:
   (128400, number, keyframable), `prefix` (""), `suffix` ("+"), `trend` (12.5,
   keyframable), `trendLabel` ("vs last month"), `decimals` (0..3, default 0),
   `accentColor` ("#38BDF8").
-- **`title-reveal`** — `title` ("CUTCODE STUDIO"), `subtitle` ("EDIT AT THE
+- **`title-reveal`** — `title` ("ANAKOT"), `subtitle` ("EDIT AT THE
   SPEED OF THOUGHT"), `accentColor` ("#38BDF8").
 - **`callout-badge`** — `label` ("FEATURED"), `value` ("4K HDR"),
   `accentColor` ("#F59E0B"), `corner` ("top-right" | "top-left" |
@@ -169,7 +169,7 @@ Fields:
 3. **Motion overlay:** when `includeMotionOverlays` is true and the Export
    dialog's Canvas2D pass produced PNGs, the frontend renders
    `frame_%06d.png` (RGBA, one per frame at project `fps` for the full timeline)
-   into `<project>/.cutcode_overlays/export_<timestamp>/` (or a supplied
+   into `<project>/.anakot_overlays/export_<timestamp>/` (or a supplied
    `overlayDir`) and the backend overlays the PNG sequence full-frame over all
    footage. The overlay pass uses the same `drawMotionFrame` compositor as the
    preview, so `motion_gfx` transforms/keyframes/props and all Canvas2D drawing

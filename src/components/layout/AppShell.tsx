@@ -112,7 +112,7 @@ function readInitialLayout(): SavedLayout {
 }
 
 /**
- * Full CutCode Studio 4-zone shell:
+ * Full anakot 4-zone shell:
  * TopBar / left AI workbench / center preview / right chat+inspector / bottom timeline.
  */
 export function AppShell() {
@@ -243,7 +243,7 @@ export function AppShell() {
   const handleOpenProject = async () => {
     try {
       const selected = await openFileDialog({
-        title: "Open a CutCode Studio project folder",
+        title: "Open an anakot project folder",
         directory: true,
         multiple: false,
       });

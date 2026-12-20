@@ -123,7 +123,7 @@ function motionClip(
  * Deterministic ids and timestamps keep tests stable.
  */
 export function createDemoManifest(
-  name = "CutCode Studio Demo",
+  name = "anakot Demo",
   rootDir = DEMO_PROJECT_ROOT,
 ): ProjectManifest {
   const tracks: Track[] = TRACK_DEFS.map((def, order) => ({
@@ -142,9 +142,9 @@ export function createDemoManifest(
       "kinetic-lower-third",
       0.5,
       4,
-      "Lower Third — CutCode Studio",
+      "Lower Third — anakot",
       {
-        title: "CutCode Studio",
+        title: "anakot",
         subtitle: "Prompt-to-edit video workflow",
         accentColor: "#38BDF8",
       },

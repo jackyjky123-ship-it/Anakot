@@ -1,4 +1,4 @@
-//! Bundled CutCode Studio video-editing skill for AI agents.
+//! Bundled anakot video-editing skill for AI agents.
 //!
 //! The canonical skill source lives in the repository at
 //! `skills/cutcode-video-editor/` and is embedded into the desktop binary via
@@ -127,8 +127,8 @@ pub fn build_agent_prompt(user_prompt: &str) -> String {
 }
 
 const SKILL_PROMPT_PREAMBLE: &str = concat!(
-    "You are the AI video-editing agent embedded in CutCode Studio. ",
-    "The current working directory is a CutCode Studio project folder (plain files; ",
+    "You are the AI video-editing agent embedded in anakot. ",
+    "The current working directory is a anakot project folder (plain files; ",
     "the desktop studio watches the folder and updates its live preview).\n\n",
     "MANDATORY BEFORE EDITING:\n",
     "1. Read `.ai-editor/CONTEXT.md` for the live timeline snapshot, playhead/selection ",
@@ -218,7 +218,7 @@ mod tests {
         fs::write(&entry, "stale").unwrap();
         let refreshed = ensure_project_skill_files(temp.path()).unwrap();
         assert_eq!(refreshed.len(), 1);
-        assert!(fs::read_to_string(&entry).unwrap().contains("CutCode Studio"));
+        assert!(fs::read_to_string(&entry).unwrap().contains("anakot"));
     }
 
     #[test]

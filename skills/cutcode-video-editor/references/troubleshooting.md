@@ -1,4 +1,4 @@
-# Troubleshooting & Validation — CutCode Studio
+# Troubleshooting & Validation — anakot
 
 ## 1. Validate `project.json` before saving
 

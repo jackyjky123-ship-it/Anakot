@@ -4,7 +4,7 @@
 //! and authenticate with the standard `x-goog-api-key` header.
 //!
 //! API keys resolve from the `GEMINI_API_KEY` environment variable first, then
-//! from `~/.config/cutcode-studio/secrets.json` (`{"gemini_api_key":"..."}`,
+//! from `~/.config/anakot/secrets.json` (`{"gemini_api_key":"..."}`,
 //! mode `0600`).
 
 use crate::models::tts::{TtsApiKeyStatus, TtsKeySource, TtsModelId, TtsVoiceName};
@@ -24,7 +24,7 @@ use std::time::Duration;
 pub const GEMINI_TTS_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/interactions";
 /// Environment variable checked for a Gemini API key.
 pub const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
-/// Secrets file name inside the CutCode config directory.
+/// Secrets file name inside the anakot config directory.
 pub const SECRETS_FILE_NAME: &str = "secrets.json";
 /// JSON field holding the Gemini API key inside `secrets.json`.
 pub const SECRETS_KEY_FIELD: &str = "gemini_api_key";
@@ -496,21 +496,21 @@ pub async fn synthesize_chunk_at(
 
 // --- API key storage -------------------------------------------------------
 
-/// Default config directory (`~/.config/cutcode-studio`, override with
-/// `CUTCODE_CONFIG_DIR`).
+/// Default config directory (`~/.config/anakot`, override with
+/// `ANAKOT_CONFIG_DIR` (or legacy `CUTCODE_CONFIG_DIR`).
 pub fn config_dir() -> Result<PathBuf, String> {
-    if let Ok(overridden) = std::env::var("CUTCODE_CONFIG_DIR") {
+    if let Ok(overridden) = std::env::var("ANAKOT_CONFIG_DIR").or_else(|_| std::env::var("CUTCODE_CONFIG_DIR")) {
         let trimmed = overridden.trim();
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
         }
     }
     dirs::config_dir()
-        .map(|dir| dir.join("cutcode-studio"))
+        .map(|dir| dir.join("anakot"))
         .or_else(|| {
-            dirs::home_dir().map(|home| home.join(".config").join("cutcode-studio"))
+            dirs::home_dir().map(|home| home.join(".config").join("anakot"))
         })
-        .ok_or_else(|| "could not determine CutCode config directory".to_string())
+        .ok_or_else(|| "could not determine anakot config directory".to_string())
 }
 
 /// Secrets file path inside an explicit config directory (injectable for tests).
@@ -518,7 +518,7 @@ pub fn secrets_file_path_in(config_dir: &Path) -> PathBuf {
     config_dir.join(SECRETS_FILE_NAME)
 }
 
-/// Secrets file path in the user's real CutCode config directory.
+/// Secrets file path in the user's real anakot config directory.
 pub fn secrets_file_path() -> Result<PathBuf, String> {
     Ok(secrets_file_path_in(&config_dir()?))
 }
@@ -685,7 +685,7 @@ pub fn save_api_key_to_path(path: &Path, api_key: &str) -> Result<TtsApiKeyStatu
     }
 }
 
-/// Save `api_key` to the real secrets file (`~/.config/cutcode-studio/secrets.json`).
+/// Save `api_key` to the real secrets file (`~/.config/anakot/secrets.json`).
 pub fn save_api_key(api_key: &str) -> Result<TtsApiKeyStatus, String> {
     let path = secrets_file_path()?;
     save_api_key_to_path(&path, api_key)

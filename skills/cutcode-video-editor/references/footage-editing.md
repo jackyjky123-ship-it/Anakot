@@ -1,4 +1,4 @@
-# Footage Editing Recipes — CutCode Studio
+# Footage Editing Recipes — anakot
 
 Use these recipes when editing `project.json` timeline content. All examples
 assume the canonical tracks `track-motion`, `track-bcut`, `track-acut`,

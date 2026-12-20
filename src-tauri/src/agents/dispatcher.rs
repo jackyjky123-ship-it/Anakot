@@ -38,7 +38,7 @@ pub fn resolve_project_workspace(project_root: &str) -> PathBuf {
     }
     let base = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("cutcode-studio")
+        .join("anakot")
         .join("workspaces");
     resolve_relative_workspace(trimmed, &base)
 }
@@ -1082,7 +1082,7 @@ where
     context_builder::write_context_file(project_root, &request)?;
     skill::ensure_project_skill_files(project_root).map_err(|err| {
         format!(
-            "Failed to write CutCode editing skill to {}: {err}",
+            "Failed to write anakot editing skill to {}: {err}",
             project_root.join(skill::SKILL_RELATIVE_DIR).display()
         )
     })?;
@@ -1303,6 +1303,7 @@ mod tests {
             tracks: Vec::new(),
             clips: Vec::new(),
             templates: Vec::new(),
+            markers: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         }

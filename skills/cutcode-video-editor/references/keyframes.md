@@ -1,4 +1,4 @@
-# Keyframes & Clip Animation — CutCode Studio
+# Keyframes & Clip Animation — anakot
 
 Keyframes animate clip properties without editing the module source. They live
 under `clip.keyframes` in `project.json` and are evaluated per frame in the

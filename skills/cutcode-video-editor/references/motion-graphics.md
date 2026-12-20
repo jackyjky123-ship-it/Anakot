@@ -1,4 +1,4 @@
-# Motion Graphics Recipes — CutCode Studio
+# Motion Graphics Recipes — anakot
 
 Every `motion_gfx` clip points at `motion/<name>.ts`, a self-contained
 TypeScript Canvas2D module. The studio renders it live in the preview and at
@@ -215,7 +215,7 @@ export function render(ctx: CanvasRenderingContext2D, state: any): void {
   const u = Math.min(w / 1920, h / 1080);
   const p = clamp(Number(state.progress));
   const props = state.props || {};
-  const title = strProp(props, "title", "CutCode Studio");
+  const title = strProp(props, "title", "anakot");
   const subtitle = strProp(props, "subtitle", "Edit at the speed of thought");
   const accent = colorProp(props, "accentColor", "#38BDF8");
 

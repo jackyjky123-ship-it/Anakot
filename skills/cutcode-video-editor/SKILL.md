@@ -1,12 +1,12 @@
 ---
 name: cutcode-video-editor
-description: Edit video footage, timeline keyframes, audio, and Canvas2D motion graphics in a CutCode Studio project (project.json + motion/*.ts). Use when asked to cut, trim, arrange, pace, caption, title, animate, add lower thirds/callouts, match a reference video, or otherwise modify a CutCode Studio edit.
+description: Edit video footage, timeline keyframes, audio, and Canvas2D motion graphics in a anakot project (project.json + motion/*.ts). Use when asked to cut, trim, arrange, pace, caption, title, animate, add lower thirds/callouts, match a reference video, or otherwise modify a anakot edit.
 version: 1.0.0
 ---
 
-# CutCode Studio — Video Editing & Motion Skill
+# anakot — Video Editing & Motion Skill
 
-You are editing a **CutCode Studio** project: a folder that is a live,
+You are editing a **anakot** project: a folder that is a live,
 code-driven non-linear editor. The desktop studio watches the folder and
 updates the preview while you work.
 
@@ -20,7 +20,7 @@ make the smallest correct file edits, and report what changed.
 
 ## Read the right reference before editing
 
-This file is injected into every CutCode Studio agent run. Detailed recipes live
+This file is injected into every anakot agent run. Detailed recipes live
 next to it in `.ai-editor/skills/cutcode-video-editor/references/`:
 
 | Task | Reference |

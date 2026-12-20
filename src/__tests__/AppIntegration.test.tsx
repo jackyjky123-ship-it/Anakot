@@ -76,7 +76,7 @@ function renderStudio() {
   return render(<App />);
 }
 
-describe("CutCode Studio AppIntegration", () => {
+describe("anakot AppIntegration", () => {
   beforeEach(() => {
     useEditorStore.getState().reset();
     bridgeMock.externalUpdateHandlers.clear();
@@ -124,11 +124,11 @@ describe("CutCode Studio AppIntegration", () => {
     expect(manifest).not.toBeNull();
     expect(manifest?.id).toBe(DEMO_PROJECT_ID);
     expect(manifest?.clips.length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/CutCode Studio Demo/).length).toBeGreaterThan(
+    expect(screen.getAllByText(/anakot Demo/).length).toBeGreaterThan(
       0,
     );
     expect(screen.getByTestId("topbar-project-name")).toHaveTextContent(
-      "CutCode Studio Demo",
+      "anakot Demo",
     );
   });
 

@@ -79,11 +79,11 @@ export function buildDefaultOutputPath(
   const root = (projectRoot ?? manifest?.rootDir ?? "")
     .trim()
     .replace(/[\\/]+$/, "");
-  const rawName = (manifest?.name ?? "cutcode_export").trim() || "cutcode_export";
+  const rawName = (manifest?.name ?? "anakot_export").trim() || "anakot_export";
   const safeName =
     rawName
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "cutcode_export";
+      .replace(/^_+|_+$/g, "") || "anakot_export";
   const fileName = safeName.toLowerCase().endsWith(".mp4")
     ? safeName
     : `${safeName}.mp4`;
@@ -565,7 +565,7 @@ export function ExportModal({
           const effectiveDir =
             overlayDir?.trim() ||
             (root
-              ? `${root.replace(/[\\/]+$/, "")}/.cutcode_overlays/export_${Date.now()}`
+              ? `${root.replace(/[\\/]+$/, "")}/.anakot_overlays/export_${Date.now()}`
               : "overlays");
           const pass = await generateMotionOverlayFrames({
             manifest,

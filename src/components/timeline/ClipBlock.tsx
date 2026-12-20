@@ -1,25 +1,41 @@
-import { useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+} from "react";
 import {
+  AudioLines,
   Diamond,
   Film,
-  Layers,
-  Mic,
-  Music,
+  Image,
+  Lock,
+  Palette,
+  SlidersHorizontal,
   Sparkles,
+  Type,
   VolumeX,
+  Wand2,
 } from "lucide-react";
 import {
   computeMagneticSnap,
   pixelThresholdToSeconds,
 } from "../../engine/magnet";
+import { stripTypeOf } from "../../engine/sequencer";
 import { trimClipEdge } from "../../engine/timelineOps";
 import { useEditorStore } from "../../store/useEditorStore";
-import type { Clip, ToolMode, TrackKind } from "../../types/project";
+import type {
+  BlendMode,
+  Clip,
+  StripEffect,
+  StripType,
+  ToolMode,
+  TrackKind,
+} from "../../types/project";
 import {
   KeyframeLane,
   getKeyframedProperties,
 } from "./KeyframeLane";
+import { COLOR_TAG_META } from "./TimelineToolbar";
 
 export const CLIP_HEIGHT = 44;
 export const TRACK_LANE_PADDING = 8;
@@ -41,20 +57,45 @@ export const TRACK_FILL_VAR: Record<TrackKind, string> = {
   channel: "var(--bg-elevated)",
 };
 
-const KIND_ICONS = {
-  motion_gfx: Sparkles,
-  b_cut: Film,
-  a_cut: Music,
-  voice: Mic,
-  channel: Layers,
-} as const;
+const STRIP_TYPE_ICONS: Record<StripType, typeof Film> = {
+  motion: Sparkles,
+  movie: Film,
+  image: Image,
+  sound: AudioLines,
+  text: Type,
+  color: Palette,
+  adjustment: SlidersHorizontal,
+  effect: Wand2,
+  meta: Film,
+};
 
-const KIND_LABELS: Record<TrackKind, string> = {
-  motion_gfx: "Motion",
-  b_cut: "B-Cut",
-  a_cut: "A-Cut",
-  voice: "Voice",
-  channel: "Channel",
+const STRIP_TYPE_LABELS: Record<StripType, string> = {
+  motion: "Motion",
+  movie: "Movie",
+  image: "Image",
+  sound: "Sound",
+  text: "Text",
+  color: "Color",
+  adjustment: "Adjustment",
+  effect: "Effect",
+  meta: "Meta",
+};
+
+const BLEND_MODE_LABELS: Record<BlendMode, string> = {
+  normal: "Normal",
+  alpha_over: "Alpha Over",
+  add: "Add",
+  multiply: "Multiply",
+  screen: "Screen",
+  overlay: "Overlay",
+  darken: "Darken",
+  lighten: "Lighten",
+  soft_light: "Soft Light",
+  hard_light: "Hard Light",
+  difference: "Difference",
+  exclusion: "Exclusion",
+  color_dodge: "Color Dodge",
+  color_burn: "Color Burn",
 };
 
 const FALLBACK_WAVEFORM = Array.from(
@@ -71,6 +112,136 @@ function fileLabel(path: string | undefined): string | undefined {
   if (!path) return undefined;
   const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] || undefined;
+}
+
+export function formatEffectLabel(effect: StripEffect | undefined): string {
+  if (!effect) return "Effect";
+  switch (effect.type) {
+    case "crossfade":
+      return "Crossfade";
+    case "gamma_cross":
+      return "Gamma Cross";
+    case "wipe":
+      return "Wipe";
+    case "add":
+      return "Add";
+    case "subtract":
+      return "Subtract";
+    case "multiply":
+      return "Multiply";
+    case "alpha_over":
+      return "Alpha Over";
+    case "alpha_under":
+      return "Alpha Under";
+    case "color_mix":
+      return "Color Mix";
+    case "glow":
+      return "Glow";
+    case "gaussian_blur":
+      return "Blur";
+    case "speed": {
+      const speed =
+        typeof effect.speed === "number" && Number.isFinite(effect.speed)
+          ? effect.speed
+          : 1;
+      return `Speed ×${Number(speed.toFixed(2))}`;
+    }
+    default:
+      return "Effect";
+  }
+}
+
+function formatEffectInputs(
+  effect: StripEffect | undefined,
+  allClips: readonly Clip[]
+): string | null {
+  if (!effect) return null;
+  const byId = new Map(allClips.map((candidate) => [candidate.id, candidate]));
+  const in1 = effect.input1
+    ? (byId.get(effect.input1)?.name ?? effect.input1)
+    : null;
+  const in2 = effect.input2
+    ? (byId.get(effect.input2)?.name ?? effect.input2)
+    : null;
+  if (in1 && in2) return `${in1} → ${in2}`;
+  if (in1) return `← ${in1}`;
+  return null;
+}
+
+function resolveStripAppearance(
+  clip: Clip,
+  stripType: StripType
+): {
+  backgroundColor: string;
+  backgroundImage?: string;
+  iconColor: string;
+  borderBase: string;
+} {
+  if (stripType === "color") {
+    const fill = clip.color || "var(--bg-elevated)";
+    return {
+      backgroundColor: fill,
+      iconColor: "var(--text-primary)",
+      borderBase: "var(--border-strong)",
+    };
+  }
+  if (stripType === "adjustment") {
+    return {
+      backgroundColor: "var(--bg-surface)",
+      backgroundImage:
+        "repeating-linear-gradient(-45deg, transparent, transparent 6px, color-mix(in srgb, var(--text-secondary) 14%, transparent) 6px, color-mix(in srgb, var(--text-secondary) 14%, transparent) 12px)",
+      iconColor: "var(--text-primary)",
+      borderBase: "var(--border-strong)",
+    };
+  }
+  if (stripType === "effect") {
+    return {
+      backgroundColor:
+        "color-mix(in srgb, var(--accent-blue) 45%, var(--track-voice-fill))",
+      iconColor: "var(--track-voice)",
+      borderBase: "var(--track-voice)",
+    };
+  }
+  if (stripType === "text") {
+    return {
+      backgroundColor:
+        clip.kind === "channel"
+          ? "color-mix(in srgb, var(--track-acut-fill) 65%, var(--bg-surface))"
+          : TRACK_FILL_VAR[clip.kind],
+      iconColor: "var(--track-acut)",
+      borderBase: "var(--track-acut)",
+    };
+  }
+  if (clip.kind === "channel") {
+    if (stripType === "sound") {
+      return {
+        backgroundColor: "var(--track-voice-fill)",
+        iconColor: "var(--track-voice)",
+        borderBase: "var(--track-voice-fill)",
+      };
+    }
+    if (stripType === "image") {
+      return {
+        backgroundColor: "var(--track-acut-fill)",
+        iconColor: "var(--track-acut)",
+        borderBase: "var(--track-acut-fill)",
+      };
+    }
+    if (stripType === "movie") {
+      return {
+        backgroundColor: "var(--track-bcut-fill)",
+        iconColor: "var(--track-bcut)",
+        borderBase: "var(--track-bcut-fill)",
+      };
+    }
+  }
+  const color = TRACK_COLOR_VAR[clip.kind] ?? "var(--track-bcut)";
+  const fill = TRACK_FILL_VAR[clip.kind] ?? "var(--track-bcut-fill)";
+  return {
+    backgroundColor: fill,
+    iconColor: color,
+    borderBase: fill,
+  };
 }
 
 function WaveformBars({
@@ -114,6 +285,11 @@ function WaveformBars({
   );
 }
 
+export interface ChannelHitResult {
+  channel: number;
+  locked: boolean;
+}
+
 export interface ClipBlockProps {
   clip: Clip;
   zoom: number;
@@ -122,12 +298,15 @@ export interface ClipBlockProps {
   toolMode: ToolMode;
   magnetEnabled: boolean;
   currentTime: number;
+  channelNumber?: number;
   locked?: boolean;
   hidden?: boolean;
   trackMuted?: boolean;
   keyframeLaneExpanded: boolean;
   onToggleKeyframeLane: (clipId: string) => void;
   onSnapGuideChange?: (guideTime: number | null) => void;
+  resolveChannelAtClientY?: (clientY: number) => ChannelHitResult | null;
+  onDragChannelHover?: (channel: number | null) => void;
 }
 
 export function ClipBlock({
@@ -138,34 +317,73 @@ export function ClipBlock({
   toolMode,
   magnetEnabled,
   currentTime,
+  channelNumber,
   locked = false,
   hidden = false,
   trackMuted = false,
   keyframeLaneExpanded,
   onToggleKeyframeLane,
   onSnapGuideChange,
+  resolveChannelAtClientY,
+  onDragChannelHover,
 }: ClipBlockProps) {
   const selectClip = useEditorStore((s) => s.selectClip);
   const moveClip = useEditorStore((s) => s.moveClip);
+  const moveClipToChannel = useEditorStore((s) => s.moveClipToChannel);
   const trimClip = useEditorStore((s) => s.trimClip);
   const splitClip = useEditorStore((s) => s.splitClip);
+  const updateClip = useEditorStore((s) => s.updateClip);
+  const snapSettings = useEditorStore((s) => s.snapSettings);
+  const markers = useEditorStore((s) => s.manifest?.markers);
 
   const [previewStart, setPreviewStart] = useState<number | null>(null);
   const [previewTrim, setPreviewTrim] = useState<{
     start: number;
     duration: number;
   } | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(clip.name);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const didDragRef = useRef(false);
 
+  useEffect(() => {
+    if (!isRenaming) return;
+    const input = renameInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [isRenaming]);
+
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
-  const color = TRACK_COLOR_VAR[clip.kind] ?? "var(--track-bcut)";
-  const fillColor = TRACK_FILL_VAR[clip.kind] ?? "var(--track-bcut-fill)";
-  const KindIcon = KIND_ICONS[clip.kind] ?? Film;
+  const stripType = stripTypeOf(clip);
+  const appearance = resolveStripAppearance(clip, stripType);
+  const StripIcon = STRIP_TYPE_ICONS[stripType] ?? Film;
   const keyframedProperties = getKeyframedProperties(clip);
   const hasKeyframes = keyframedProperties.length > 0;
+  const isLocked = locked || Boolean(clip.locked);
   const effectivelyMuted = Boolean(clip.muted) || trackMuted;
   const propsCount = clip.props ? Object.keys(clip.props).length : 0;
   const sourceLabel = fileLabel(clip.sourcePath);
+
+  const effectLabel =
+    stripType === "effect" ? formatEffectLabel(clip.effect) : null;
+  const effectInputsChip =
+    stripType === "effect" ? formatEffectInputs(clip.effect, allClips) : null;
+
+  const blendBadgeText =
+    clip.blendMode && clip.blendMode !== "normal"
+      ? clip.transform.opacity < 0.999
+        ? `× ${BLEND_MODE_LABELS[clip.blendMode]} · ${Math.round(
+            clip.transform.opacity * 100
+          )}%`
+        : `× ${BLEND_MODE_LABELS[clip.blendMode]}`
+      : null;
+
+  const accentBarColor =
+    clip.colorTag && clip.colorTag !== "none"
+      ? COLOR_TAG_META[clip.colorTag].colorVar
+      : "color-mix(in srgb, white 28%, transparent)";
 
   const effectiveStart = previewTrim
     ? previewTrim.start
@@ -176,23 +394,50 @@ export function ClipBlock({
   const leftPx = effectiveStart * safeZoom;
   const widthPx = Math.max(2, effectiveDuration * safeZoom);
 
+  const commitRename = () => {
+    const trimmed = renameDraft.trim();
+    if (trimmed.length > 0 && trimmed !== clip.name) {
+      updateClip(clip.id, { name: trimmed });
+    }
+    setIsRenaming(false);
+  };
+
+  const cancelRename = () => {
+    setRenameDraft(clip.name);
+    setIsRenaming(false);
+  };
+
+  const handleRenameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitRename();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelRename();
+    }
+  };
+
   const handleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isRenaming) return;
     e.stopPropagation();
     if (toolMode === "split") return;
     didDragRef.current = false;
     selectClip(clip.id, e.shiftKey);
-    if (locked || toolMode !== "select") return;
+    if (isLocked || toolMode !== "select") return;
 
     const startX = e.clientX;
+    const startY = e.clientY;
     const baseClip = clip;
     let moved = false;
     let finalStart = baseClip.timelineStart;
     let lastGuide: number | null = null;
+    let hoveredChannel: number | null = null;
 
     const handleMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
-      if (!moved && Math.abs(dx) < 2) return;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
       moved = true;
       didDragRef.current = true;
 
@@ -200,9 +445,10 @@ export function ClipBlock({
       let nextStart = baseClip.timelineStart + deltaSeconds;
       let guide: number | null = null;
 
-      if (magnetEnabled) {
+      if (magnetEnabled && Math.abs(dx) >= 1) {
         const snap = computeMagneticSnap({
           clipId: baseClip.id,
+          trackId: baseClip.trackId,
           originalStart: baseClip.timelineStart,
           delta: deltaSeconds,
           duration: baseClip.duration,
@@ -213,21 +459,36 @@ export function ClipBlock({
             safeZoom
           ),
           snapToZero: true,
+          markers,
+          snapToMarkers: snapSettings.snapToMarkers,
+          snapToCurrentFrame: snapSettings.snapToCurrentFrame,
+          ignoreMuted: snapSettings.ignoreMuted,
         });
         nextStart = snap.start;
         guide = snap.snapped ? snap.guideTime : null;
       }
 
-      nextStart =
-        Number.isFinite(nextStart)
-          ? Math.max(0, nextStart)
-          : baseClip.timelineStart;
+      nextStart = Number.isFinite(nextStart)
+        ? Math.max(0, nextStart)
+        : baseClip.timelineStart;
 
       finalStart = nextStart;
       setPreviewStart(nextStart);
       if (guide !== lastGuide) {
         lastGuide = guide;
         onSnapGuideChange?.(guide);
+      }
+
+      if (resolveChannelAtClientY) {
+        const hit = resolveChannelAtClientY(ev.clientY);
+        const nextHover =
+          hit && !hit.locked && hit.channel !== channelNumber
+            ? hit.channel
+            : null;
+        if (nextHover !== hoveredChannel) {
+          hoveredChannel = nextHover;
+          onDragChannelHover?.(nextHover);
+        }
       }
     };
 
@@ -236,11 +497,16 @@ export function ClipBlock({
       window.removeEventListener("mouseup", handleUp);
       setPreviewStart(null);
       if (lastGuide !== null) onSnapGuideChange?.(null);
+      if (hoveredChannel !== null) onDragChannelHover?.(null);
+      if (moved && Math.abs(finalStart - baseClip.timelineStart) > 1e-6) {
+        moveClip(baseClip.id, finalStart);
+      }
       if (
         moved &&
-        Math.abs(finalStart - baseClip.timelineStart) > 1e-6
+        hoveredChannel !== null &&
+        hoveredChannel !== channelNumber
       ) {
-        moveClip(baseClip.id, finalStart);
+        moveClipToChannel(baseClip.id, hoveredChannel);
       }
     };
 
@@ -249,17 +515,15 @@ export function ClipBlock({
   };
 
   const handleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (isRenaming) return;
     if (toolMode === "split") {
       e.stopPropagation();
-      if (locked) return;
+      if (isLocked) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const offsetPx = e.clientX - rect.left;
       const clickedTime =
         clip.timelineStart +
-        Math.max(
-          0,
-          Math.min(clip.duration, offsetPx / safeZoom)
-        );
+        Math.max(0, Math.min(clip.duration, offsetPx / safeZoom));
       splitClip(clip.id, clickedTime);
       return;
     }
@@ -276,7 +540,7 @@ export function ClipBlock({
       if (e.button !== 0) return;
       e.stopPropagation();
       e.preventDefault();
-      if (locked || toolMode !== "select") return;
+      if (isLocked || toolMode !== "select") return;
       selectClip(clip.id);
 
       const startX = e.clientX;
@@ -297,11 +561,7 @@ export function ClipBlock({
           edge === "start"
             ? baseClip.timelineStart + delta
             : baseClip.timelineStart + baseClip.duration + delta;
-        lastTrimmed = trimClipEdge(
-          baseClip,
-          edge,
-          lastRequested
-        );
+        lastTrimmed = trimClipEdge(baseClip, edge, lastRequested);
         setPreviewTrim({
           start: lastTrimmed.timelineStart,
           duration: lastTrimmed.duration,
@@ -330,16 +590,18 @@ export function ClipBlock({
       data-testid={`clip-${clip.id}`}
       data-clip-id={clip.id}
       data-kind={clip.kind}
+      data-strip-type={stripType}
       data-selected={selected ? "true" : "false"}
+      data-locked={isLocked ? "true" : "false"}
       role="button"
       tabIndex={0}
       aria-label={`Clip ${clip.name}`}
       className={`group absolute flex flex-col focus:outline-none ${
         toolMode === "split"
-          ? locked
+          ? isLocked
             ? "cursor-not-allowed"
             : "cursor-crosshair"
-          : locked
+          : isLocked
             ? "cursor-not-allowed"
             : "cursor-grab active:cursor-grabbing"
       }`}
@@ -347,7 +609,7 @@ export function ClipBlock({
         left: leftPx,
         top: TRACK_LANE_PADDING,
         width: widthPx,
-        opacity: hidden ? 0.35 : locked ? 0.82 : 1,
+        opacity: hidden ? 0.35 : effectivelyMuted ? 0.58 : isLocked ? 0.82 : 1,
       }}
       onMouseDown={handleMouseDown}
       onClick={handleClick}
@@ -356,10 +618,11 @@ export function ClipBlock({
         className="relative flex flex-col justify-center overflow-hidden rounded-[4px] border pl-3 pr-1.5"
         style={{
           height: CLIP_HEIGHT,
-          backgroundColor: fillColor,
+          backgroundColor: appearance.backgroundColor,
+          backgroundImage: appearance.backgroundImage,
           borderColor: selected
             ? "var(--accent-amber)"
-            : `color-mix(in srgb, ${fillColor} 55%, transparent)`,
+            : `color-mix(in srgb, ${appearance.borderBase} 55%, transparent)`,
           borderWidth: selected ? 1.5 : 1,
           borderStyle: "solid",
           boxShadow: selected
@@ -371,28 +634,86 @@ export function ClipBlock({
           aria-hidden="true"
           className="absolute bottom-0 left-0 top-0 w-1"
           style={{
-            backgroundColor: `color-mix(in srgb, white 28%, transparent)`,
+            backgroundColor: accentBarColor,
           }}
         />
 
-        {clip.kind === "voice" && (
+        {(stripType === "sound" || clip.kind === "voice") && (
           <WaveformBars clipId={clip.id} peaks={clip.waveformPeaks} />
         )}
 
         <div className="relative z-10 flex min-w-0 items-center gap-1">
-          <KindIcon
+          <StripIcon
             size={11}
             className="shrink-0"
-            style={{ color }}
+            style={{ color: appearance.iconColor }}
+            aria-hidden="true"
           />
-          <span
-            className="truncate text-xs font-semibold leading-tight text-white"
-            style={{
-              textDecoration: effectivelyMuted ? "line-through" : undefined,
-            }}
-          >
-            {clip.name}
-          </span>
+
+          {isRenaming ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              aria-label={`Rename ${clip.name}`}
+              data-testid={`clip-rename-input-${clip.id}`}
+              value={renameDraft}
+              onChange={(event) => setRenameDraft(event.target.value)}
+              onBlur={commitRename}
+              onKeyDown={handleRenameKeyDown}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
+              className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-xs font-semibold focus:outline-none"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--accent-amber)",
+                color: "var(--text-primary)",
+              }}
+            />
+          ) : (
+            <span
+              data-testid={`clip-name-${clip.id}`}
+              onDoubleClick={(event) => {
+                if (isLocked) return;
+                event.stopPropagation();
+                setRenameDraft(clip.name);
+                setIsRenaming(true);
+              }}
+              className="truncate text-xs font-semibold leading-tight text-white"
+              style={{
+                textDecoration: effectivelyMuted ? "line-through" : undefined,
+              }}
+            >
+              {clip.name}
+            </span>
+          )}
+
+          {blendBadgeText ? (
+            <span
+              data-testid={`blend-badge-${clip.id}`}
+              className="shrink-0 rounded-[3px] px-1 py-0.5 font-mono text-[9px] leading-none"
+              style={{
+                backgroundColor:
+                  "color-mix(in srgb, var(--bg-canvas) 65%, transparent)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {blendBadgeText}
+            </span>
+          ) : null}
+
+          {isLocked ? (
+            <span
+              data-testid={`lock-cue-${clip.id}`}
+              role="img"
+              aria-label="Locked"
+              title="Locked"
+              className="flex shrink-0 items-center"
+              style={{ color: "var(--accent-amber)" }}
+            >
+              <Lock size={10} aria-hidden="true" />
+            </span>
+          ) : null}
+
           {effectivelyMuted && (
             <span
               data-testid={`mute-cue-${clip.id}`}
@@ -402,18 +723,17 @@ export function ClipBlock({
               className="flex shrink-0 items-center"
               style={{ color: "var(--accent-danger)" }}
             >
-              <VolumeX size={11} />
+              <VolumeX size={11} aria-hidden="true" />
             </span>
           )}
-          {hasKeyframes && !locked && (
+
+          {hasKeyframes && !isLocked && (
             <button
               type="button"
               aria-label={`Toggle keyframes for ${clip.name}`}
               aria-pressed={keyframeLaneExpanded}
               title={
-                keyframeLaneExpanded
-                  ? "Hide keyframes"
-                  : "Show keyframes"
+                keyframeLaneExpanded ? "Hide keyframes" : "Show keyframes"
               }
               data-testid={`toggle-keyframes-${clip.id}`}
               className="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-canvas)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
@@ -430,11 +750,7 @@ export function ClipBlock({
             >
               <Diamond
                 size={11}
-                fill={
-                  keyframeLaneExpanded
-                    ? "var(--accent-amber)"
-                    : "none"
-                }
+                fill={keyframeLaneExpanded ? "var(--accent-amber)" : "none"}
               />
             </button>
           )}
@@ -444,24 +760,48 @@ export function ClipBlock({
           className="relative z-10 mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] leading-tight"
           style={{ color: "color-mix(in srgb, white 72%, transparent)" }}
         >
-          <span className="shrink-0 font-semibold">
-            {KIND_LABELS[clip.kind]}
-          </span>
+          {effectLabel ? (
+            <span
+              data-testid={`effect-label-${clip.id}`}
+              className="shrink-0 font-semibold"
+            >
+              {effectLabel}
+            </span>
+          ) : (
+            <span className="shrink-0 font-semibold">
+              {STRIP_TYPE_LABELS[stripType]}
+            </span>
+          )}
+
           <span className="shrink-0">
             {formatClipDuration(effectiveDuration)}
           </span>
+
+          {effectInputsChip ? (
+            <span
+              data-testid={`effect-inputs-${clip.id}`}
+              className="truncate rounded-[3px] px-1 text-[10px]"
+              style={{
+                backgroundColor:
+                  "color-mix(in srgb, var(--bg-canvas) 55%, transparent)",
+                color: "var(--text-primary)",
+              }}
+            >
+              {effectInputsChip}
+            </span>
+          ) : null}
+
           {sourceLabel && (
             <>
               <span className="shrink-0">·</span>
               <span className="truncate">{sourceLabel}</span>
             </>
           )}
-          {clip.kind === "motion_gfx" && propsCount > 0 && (
+
+          {stripType === "motion" && propsCount > 0 && (
             <span
               className="shrink-0"
-              title={`${propsCount} motion prop${
-                propsCount === 1 ? "" : "s"
-              }`}
+              title={`${propsCount} motion prop${propsCount === 1 ? "" : "s"}`}
             >
               · {propsCount} props
             </span>
@@ -469,7 +809,7 @@ export function ClipBlock({
         </div>
       </div>
 
-      {!locked && toolMode === "select" && (
+      {!isLocked && toolMode === "select" && (
         <>
           <div
             data-testid={`trim-start-${clip.id}`}
@@ -521,7 +861,7 @@ export function ClipBlock({
               property={property}
               zoom={safeZoom}
               keyframes={clip.keyframes?.[property] ?? []}
-              disabled={locked}
+              disabled={isLocked}
             />
           ))}
         </div>

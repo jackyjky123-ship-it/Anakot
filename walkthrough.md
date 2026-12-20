@@ -83,3 +83,32 @@ All six required commands pass (run from the repository root unless noted):
 - The demo project is in-memory; use **New** or **Open** in the desktop app to persist to disk and enable watcher sync.
 - `src-tauri/tauri.conf.json` CSP allows only the Gemini TTS origin in addition to local sources; add any new API origin there.
 - Media playback relies on the asset protocol scope (`**`) and `convertFileSrc`; keep using the bridge helper.
+
+---
+
+## Addendum — Blender-Style Video Sequencer & Claude Code-Style AI Chat (Tasks 01–10)
+
+### Sequencer Capabilities
+- **Arbitrary stacked channels (`channel` 1-based, higher composites on top):** Tracks carry explicit `channel` numbers (derived deterministically from `order` for legacy manifests). Users can add/remove/rename channels (`+` Add Channel, double-click inline rename) and drag strips vertically across channels (`moveClipToChannel`).
+- **Strip types:** `movie`, `image`, `sound`, `text`, `color`, `adjustment`, `effect`, and `motion` (`STRIP_TYPES`), all normalized canonically in both TS (`src/engine/normalizeManifest.ts`) and Rust (`src-tauri/src/models/project.rs`).
+- **Effect strips (`EFFECT_STRIP_TYPES`):** Single-input (`glow`, `gaussian_blur`, `speed`) and two-input (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`) with explicit or lower-channel automatic input resolution (`resolveEffectInputs`).
+- **Blend modes (`BLEND_MODES`):** 14 modes shared across TS, Canvas2D preview, and FFmpeg export (`normal`, `alpha_over`, `add`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `soft_light`, `hard_light`, `difference`, `exclusion`, `color_dodge`, `color_burn`).
+- **Strip modifiers (`STRIP_MODIFIER_TYPES`):** Stackable `brightness_contrast` and `blur` modifiers on visual and adjustment strips, applied in order.
+- **Timeline markers & snapping:** Ruler `MarkerFlag` pins (`Marker` menu + `M` shortcut to add/rename/delete/jump) and `SnapPopover` controls (`Snap to Markers`, `Snap to Current Frame`, `Ignore Muted Strips`).
+- **Blender-style right sidebar:** `RightStudioPanel` category rail + `PropertiesInspector` sections (`Time`, `Transform`, `Compositing`, `Effect Strip`, `Text`, `Color`, `Video`, `Modifiers`, plus preserved `Template` and `Audio` sections, keyframe toggles, and clip/track lock enforcement).
+- **First-launch demo (`src/templates/demoProject.ts`):** Uses explicit channel numbers (`4..1`), two ruler markers (`Hook` at 3.2s, `Beat` at 5.0s), a live two-input `crossfade` effect strip (`clip-demo-crossfade`), and an outro native `text` strip (`clip-demo-outro-text`).
+
+### Claude Code-Style AI Assistant & Sequencer Skill
+- **Left AI chat transcript (`src/components/chat/{AiChatPane,TranscriptRow,CodeTranscriptRow}.tsx`):** Monospace transcript with `>` left-ruled user rows, `⏺ <Provider> · working…/done/error/stopped` assistant rows, `✗` error rows, expandable `⏺ ToolName <summary>` rows, clickable green `⏺ Edit <path>` file chips wired via `WorkbenchOpenFileContext` to switch `LeftWorkbenchPanel` to the `Code` tab and open matching modules in `MotionCodeViewer`, sunken `>` composer, and 5 sequencer-aware starter prompts.
+- **AI skill & context (`skills/cutcode-video-editor/`, `src-tauri/src/agents/`):** Added `references/sequencer-and-effects.md` (7 embedded skill files), updated `context_builder.rs` with `Channel N` layout, strip details, markers, and available capabilities, and kept both `AGENT_GUIDE_TEMPLATE` copies in lockstep.
+
+### Documented Export Approximations & Deliberate Omissions
+- **Preview vs FFmpeg export approximations (`src-tauri/src/export/filter_graph.rs`):**
+  - Legacy manifests without extended features stay byte-for-byte on the original `ffmpeg.rs` pipeline.
+  - `drawtext` pre-wraps text using a `font_size * 0.55` glyph-width estimate with `font=Sans` (fontconfig) and exports shadow offset/color without shadow blur.
+  - `gamma_cross` uses sRGB `xfade=transition=fade` matching the preview's sRGB lerp.
+  - `wipe` maps `single`/`double` angles to the nearest 90° quadrant (`wipeleft/up/right/down`, `slideleft/up/right/down`), `iris` → `circleopen`, `clock` → `radial`.
+  - `gblur` maps preview blur radius to `sigma = radius / 2`; `glow` approximates luma bright-pass via per-channel `lutrgb`.
+  - `color_mix` uses static `effect.power` (default `0.5`) in export vs progress-varying factor in preview when `power` is unset.
+  - Non-normal blend modes blend RGB planes in `gbrap` while preserving top-strip alpha (`c3_expr=B`) and compositing with `overlay`, preventing alpha saturation or padding bleed; effect strips consume inputs only during their `[start, end]` window with `split=N` for shared pads.
+- **Deliberate v1 omissions (recorded in `tasks/README.md`):** Multicam/Meta/Scene/Mask/Movie-clip strips, retiming keys, sound/compositor-node modifiers, `Add → Fade`, `Strip → Ripple Delete`, `Snap to All Channels`, and unmodeled inspector sub-fields (`Sound Offset`, color-strip `Width/Height`, `Multiply Alpha`, `Reverse frames`).

@@ -10,9 +10,12 @@
 
 use crate::export::ExportError;
 use crate::media::probe::{probe_media, ProbeInfo};
+use crate::export::filter_graph::build_extended_export_args;
 use crate::models::project::{
-    Clip, ExportProgress, ExportRequest, ExportStatus, ProjectManifest, TrackKind,
+    infer_strip_type, Clip, ExportProgress, ExportRequest, ExportStatus, ProjectManifest,
+    StripFilter, StripType, TrackKind,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -25,7 +28,7 @@ pub const EMPTY_TIMELINE_DURATION: f64 = 1.0;
 /// Overlay PNG sequence filename pattern relative to `overlay_dir`.
 pub const OVERLAY_FRAME_PATTERN: &str = "frame_%06d.png";
 
-fn format_sec(value: f64) -> String {
+pub(super) fn format_sec(value: f64) -> String {
     if value.is_finite() {
         format!("{:.3}", value.max(0.0))
     } else {
@@ -33,7 +36,7 @@ fn format_sec(value: f64) -> String {
     }
 }
 
-fn format_rate(value: f64) -> String {
+pub(super) fn format_rate(value: f64) -> String {
     if value.is_finite() && value > 0.0 {
         format!("{value:.3}")
     } else {
@@ -53,7 +56,7 @@ fn format_volume(value: f64) -> String {
 /// pattern (e.g. `frame_%06d.png`) plus the first frame number. Falls back to
 /// [`OVERLAY_FRAME_PATTERN`] starting at 0 when the directory is missing or
 /// contains no numbered PNGs.
-fn detect_overlay_sequence(dir: &str) -> (String, u32) {
+pub(super) fn detect_overlay_sequence(dir: &str) -> (String, u32) {
     let default = (OVERLAY_FRAME_PATTERN.to_string(), 0_u32);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -152,7 +155,7 @@ fn has_source(clip: &Clip) -> bool {
         .unwrap_or(false)
 }
 
-fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
+pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
     let duration = if clip.duration.is_finite() {
         clip.duration.max(0.0)
     } else {
@@ -227,13 +230,90 @@ struct VoiceEntry<'a> {
     input_index: usize,
 }
 
+/// Detect whether `manifest` uses Blender-VSE features beyond the legacy
+/// A-cut/B-cut/Voice/Motion model and therefore needs the extended
+/// channel-ordered export pipeline.
+///
+/// Inferred legacy `stripType` values (from `infer_strip_type`) and normalized
+/// `track.channel` values matching the legacy `order`-derived channels do not
+/// count as extended, so normalized legacy manifests keep the legacy graph.
+pub fn has_extended_sequences(manifest: &ProjectManifest) -> bool {
+    // Compute the legacy channel derivation (sorted by order, top track gets
+    // the highest channel) to compare explicit `track.channel` values.
+    let mut indexed: Vec<(usize, &crate::models::project::Track)> =
+        manifest.tracks.iter().enumerate().collect();
+    indexed.sort_by(|(idx_a, a), (idx_b, b)| {
+        a.order.cmp(&b.order).then_with(|| idx_a.cmp(idx_b))
+    });
+    let total = indexed.len() as i32;
+    let mut legacy_channels: HashMap<String, i32> = HashMap::new();
+    for (pos, (_, track)) in indexed.into_iter().enumerate() {
+        legacy_channels.insert(track.id.clone(), total - pos as i32);
+    }
+
+    for track in &manifest.tracks {
+        if track.kind == TrackKind::Channel {
+            return true;
+        }
+        if let Some(channel) = track.channel {
+            let legacy = legacy_channels
+                .get(&track.id)
+                .copied()
+                .unwrap_or(total.max(1));
+            if channel != legacy {
+                return true;
+            }
+        }
+    }
+
+    for clip in &manifest.clips {
+        if clip.kind == TrackKind::Channel {
+            return true;
+        }
+        let inferred = infer_strip_type(clip);
+        if clip.strip_type.is_some_and(|strip| strip != inferred) {
+            return true;
+        }
+        if clip.blend_mode.is_some() || clip.effect.is_some() || clip.text.is_some() {
+            return true;
+        }
+        if clip.modifiers.as_ref().is_some_and(|mods| !mods.is_empty()) {
+            return true;
+        }
+        if clip.crop.is_some() {
+            return true;
+        }
+        if clip.flip_x == Some(true) || clip.flip_y == Some(true) {
+            return true;
+        }
+        if clip.filter.is_some_and(|filter| filter != StripFilter::Bilinear) {
+            return true;
+        }
+        if clip.saturation.is_some_and(|value| (value - 1.0).abs() > 1e-9) {
+            return true;
+        }
+        if clip.multiply.is_some_and(|value| (value - 1.0).abs() > 1e-9) {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Build the deterministic FFmpeg CLI argument vector (without the `ffmpeg`
 /// binary itself) for an [`ExportRequest`].
 ///
 /// Handles zero clips gracefully (short black video with no audio stream),
 /// muted tracks/clips, volume/fade adjustments, and an optional overlay PNG
 /// sequence when `include_motion_overlays` is set and `overlay_dir` is present.
+///
+/// Legacy manifests (see [`has_extended_sequences`]) use the original filter
+/// graph unchanged; extended manifests use the channel-ordered Blender-VSE
+/// pipeline in [`crate::export::filter_graph`].
 pub fn build_ffmpeg_export_args(request: &ExportRequest) -> Vec<String> {
+    if has_extended_sequences(&request.manifest) {
+        return build_extended_export_args(request);
+    }
     let manifest = &request.manifest;
     let width = manifest.width.max(2);
     let height = manifest.height.max(2);
@@ -544,7 +624,10 @@ fn prepare_request(request: &ExportRequest) -> ExportRequest {
     let mut prepared = request.clone();
     for index in 0..prepared.manifest.clips.len() {
         let clip = &prepared.manifest.clips[index];
-        if !matches!(clip.kind, TrackKind::ACut | TrackKind::BCut) {
+        let strip_type = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
+        if !matches!(clip.kind, TrackKind::ACut | TrackKind::BCut)
+            && !matches!(strip_type, StripType::Movie)
+        {
             continue;
         }
         if clip.muted == Some(true) {
@@ -722,7 +805,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::project::{ClipTransform, ProjectManifest, Track};
+    use crate::export::filter_graph::{
+        atempo_factors, ffmpeg_blend_mode, subtract_windows, wipe_xfade_transition, wrap_text_lines,
+    };
+    use crate::models::project::{
+        BlendMode, ClipTransform, EffectStripType, ProjectManifest, StripEffect, StripModifier,
+        StripModifierType, StripType, TextAlign, TextOutline, TextShadow, TextStripData,
+        TextValign, Track, WipeTransition,
+    };
     use std::path::Path;
     use std::process::Command;
 
@@ -780,6 +870,10 @@ mod tests {
             clips,
             templates: Vec::new(),
             markers: None,
+            start_frame: None,
+            end_frame: None,
+            preview_range: None,
+            color_management: None,
             created_at: "2026-12-17T00:00:00Z".to_string(),
             updated_at: "2026-12-17T00:00:00Z".to_string(),
         }
@@ -827,6 +921,18 @@ mod tests {
             crop: None,
             saturation: None,
             multiply: None,
+            meta_clips: None,
+            connected_group_id: None,
+            reverse_frames: None,
+            pan: None,
+            show_waveform: None,
+            sound_offset: None,
+            hold_start: None,
+            hold_end: None,
+            color_width: None,
+            color_height: None,
+            multiply_alpha: None,
+            strobe: None,
         }
     }
 
@@ -1255,5 +1361,1241 @@ mod tests {
             Path::new(&request.output_path).is_file(),
             "output path should exist"
         );
+    }
+
+    fn channel_track(id: &str, order: i32, channel: i32) -> Track {
+        Track {
+            id: id.to_string(),
+            kind: TrackKind::Channel,
+            name: id.to_string(),
+            muted: false,
+            hidden: false,
+            locked: false,
+            order,
+            channel: Some(channel),
+        }
+    }
+
+    fn extended_manifest(tracks: Vec<Track>, clips: Vec<Clip>) -> ProjectManifest {
+        let mut manifest = make_manifest(clips);
+        manifest.tracks = tracks;
+        manifest
+    }
+
+    fn build_args_for(manifest: ProjectManifest) -> Vec<String> {
+        let request = ExportRequest {
+            project_root: "/tmp/project".to_string(),
+            manifest,
+            output_path: "/tmp/out/extended.mp4".to_string(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: None,
+        };
+        build_ffmpeg_export_args(&request)
+    }
+
+    #[test]
+    fn has_extended_sequences_ignores_legacy_and_normalized_legacy_manifests() {
+        let legacy = make_manifest(vec![make_clip(
+            "a1",
+            "track-acut",
+            TrackKind::ACut,
+            "/tmp/a.mp4",
+            0.0,
+            2.0,
+        )]);
+        assert!(!has_extended_sequences(&legacy));
+
+        // Normalized legacy: track channels match the legacy order derivation
+        // and strip type equals the inferred type.
+        let mut normalized = legacy.clone();
+        normalized.tracks[0].channel = Some(4);
+        normalized.tracks[1].channel = Some(3);
+        normalized.tracks[2].channel = Some(2);
+        normalized.tracks[3].channel = Some(1);
+        normalized.clips[0].strip_type = Some(StripType::Movie);
+        assert!(!has_extended_sequences(&normalized));
+
+        let mut with_blend = legacy.clone();
+        with_blend.clips[0].blend_mode = Some(BlendMode::Multiply);
+        assert!(has_extended_sequences(&with_blend));
+
+        let mut with_explicit_channel = legacy.clone();
+        with_explicit_channel.tracks[2].channel = Some(9);
+        assert!(has_extended_sequences(&with_explicit_channel));
+
+        let mut with_color = legacy.clone();
+        with_color.clips[0].strip_type = Some(StripType::Color);
+        assert!(has_extended_sequences(&with_color));
+
+        let mut with_filter = legacy.clone();
+        with_filter.clips[0].filter = Some(StripFilter::Bicubic);
+        assert!(has_extended_sequences(&with_filter));
+
+        let mut with_crop = legacy;
+        with_crop.clips[0].crop = Some(crate::models::project::StripCrop {
+            left: 0.1,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        });
+        assert!(has_extended_sequences(&with_crop));
+    }
+
+    #[test]
+    fn extended_pipeline_orders_channels_and_composites_mul_with_opacity() {
+        let mut lower = make_clip(
+            "lower",
+            "ch-1",
+            TrackKind::Channel,
+            "/tmp/a.mp4",
+            0.0,
+            3.0,
+        );
+        lower.strip_type = Some(StripType::Movie);
+        let mut upper = make_clip(
+            "upper",
+            "ch-2",
+            TrackKind::Channel,
+            "/tmp/b.mp4",
+            0.0,
+            3.0,
+        );
+        upper.strip_type = Some(StripType::Movie);
+        upper.blend_mode = Some(BlendMode::Multiply);
+        upper.transform.opacity = 0.5;
+
+        let manifest = extended_manifest(
+            vec![channel_track("ch-2", 1, 2), channel_track("ch-1", 0, 1)],
+            vec![upper, lower],
+        );
+        let args = build_args_for(manifest);
+        let filter = filter_complex_arg(&args);
+
+        // Lower channel input comes first.
+        let input_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| (arg == "-i").then_some(i))
+            .collect();
+        assert_eq!(input_positions.len(), 2);
+        assert_eq!(args[input_positions[0] + 1], "/tmp/a.mp4");
+        assert_eq!(args[input_positions[1] + 1], "/tmp/b.mp4");
+
+        // Lower clip composites with overlay, upper with blend multiply.
+        let lower_chain = filter.find("[0:v]").expect("lower chain");
+        let upper_chain = filter.find("[1:v]").expect("upper chain");
+        assert!(lower_chain < upper_chain);
+        assert!(filter.contains("overlay=0:0:eof_action=pass:shortest=0:format=rgb"));
+        assert!(filter.contains(
+            "blend=c0_mode=multiply:c1_mode=multiply:c2_mode=multiply:c3_expr=B:shortest=1"
+        ));
+        assert!(filter.contains("format=gbrap"));
+        assert!(filter.contains("colorchannelmixer=aa=0.500"));
+        // Non-normal blend is gated to the strip window via enable=between.
+        assert!(filter.contains("enable='between(t,0.000,3.000)'"));
+        // Final output conversion is still yuv420p[vout].
+        assert!(filter.contains("format=yuv420p[vout]"));
+    }
+
+    #[test]
+    fn extended_color_strip_chain_is_emitted_in_channel_order() {
+        let movie = make_clip(
+            "movie",
+            "ch-1",
+            TrackKind::Channel,
+            "/tmp/a.mp4",
+            0.0,
+            3.0,
+        );
+        let mut color = make_clip("color", "ch-2", TrackKind::Channel, "", 1.0, 2.0);
+        color.source_path = None;
+        color.strip_type = Some(StripType::Color);
+        color.color = Some("#ff8800".to_string());
+
+        let manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![movie, color],
+        );
+        let args = build_args_for(manifest);
+        let filter = filter_complex_arg(&args);
+
+        let color_pos = filter
+            .find("color=c=#ff8800:s=1920x1080:r=30.000:d=2.000")
+            .expect("color strip chain");
+        let overlay_pos = filter
+            .find("enable='between(t,1.000,3.000)'")
+            .expect("color strip window");
+        assert!(color_pos < overlay_pos);
+        assert!(filter.contains("t,1.000,3.000"));
+    }
+
+    #[test]
+    fn extended_text_strip_escapes_special_chars_and_wraps_lines() {
+        let mut text_clip = make_clip("text", "ch-1", TrackKind::Channel, "", 0.0, 2.0);
+        text_clip.source_path = None;
+        text_clip.strip_type = Some(StripType::Text);
+        text_clip.text = Some(TextStripData {
+            text: "It's 50%: a long sentence that wraps".to_string(),
+            size: 40.0,
+            color: "#FFFFFF".to_string(),
+            align: TextAlign::Center,
+            valign: Some(TextValign::Middle),
+            wrap_width: Some(220.0),
+            outline: Some(TextOutline {
+                width: 2.0,
+                color: "#000000".to_string(),
+            }),
+            shadow: Some(TextShadow {
+                dx: 2.0,
+                dy: 2.0,
+                blur: 4.0,
+                color: "rgba(0,0,0,0.5)".to_string(),
+            }),
+            font_family: None,
+            bold: None,
+            italic: None,
+            box_enabled: None,
+            box_color: None,
+            box_margin: None,
+        });
+
+        let manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1)],
+            vec![text_clip],
+        );
+        let args = build_args_for(manifest);
+        let filter = filter_complex_arg(&args);
+
+        assert!(filter.contains("color=c=black@0.0:s=1920x1080:r=30.000:d=2.000"));
+        assert!(filter.contains("drawtext="));
+        assert!(filter.contains("font=Sans"));
+        assert!(filter.contains("fontsize=40"));
+        assert!(filter.contains("fontcolor=#FFFFFF"));
+        // Escaped characters: colon, apostrophe, percent.
+        assert!(filter.contains("\\:"), "missing escaped colon in {filter}");
+        assert!(filter.contains("\\'"), "missing escaped quote in {filter}");
+        assert!(filter.contains("\\%"), "missing escaped percent in {filter}");
+        // Wrapped lines joined with real newlines.
+        assert!(filter.contains('\n'));
+        assert!(filter.contains("x=(w-text_w)/2"));
+        assert!(filter.contains("y=(h-text_h)/2"));
+        assert!(filter.contains("line_spacing=8.000"));
+        assert!(filter.contains("borderw=2:bordercolor=#000000"));
+        assert!(filter.contains("shadowx=2:shadowy=2:shadowcolor=#000000@0.500"));
+
+        let lines = wrap_text_lines("It's 50%: a long sentence that wraps", 220.0, 40.0);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| !line.is_empty()));
+    }
+
+    #[test]
+    fn extended_image_strip_uses_loop_input_and_skips_missing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let image_path = dir.path().join("photo.png");
+        fs::write(&image_path, b"not-a-real-png").expect("write image placeholder");
+
+        let mut image = make_clip(
+            "img",
+            "ch-1",
+            TrackKind::Channel,
+            "photo.png",
+            0.0,
+            2.5,
+        );
+        image.strip_type = Some(StripType::Image);
+        let request = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest: extended_manifest(
+                vec![channel_track("ch-1", 0, 1)],
+                vec![image.clone()],
+            ),
+            output_path: "/tmp/out/image.mp4".to_string(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: None,
+        };
+        let args = build_ffmpeg_export_args(&request);
+        let filter = filter_complex_arg(&args);
+
+        assert!(args.windows(2).any(|w| w[0] == "-loop" && w[1] == "1"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-framerate" && w[1] == "30.000"));
+        assert!(args.windows(2).any(|w| w[0] == "-t" && w[1] == "2.500"));
+        assert!(args.iter().any(|arg| arg.ends_with("photo.png")));
+        assert!(filter.contains("[0:v]trim=start=0.000:duration=2.500"));
+
+        image.source_path = Some("missing.png".to_string());
+        let missing_args = build_args_for(extended_manifest(
+            vec![channel_track("ch-1", 0, 1)],
+            vec![image],
+        ));
+        assert!(!missing_args.iter().any(|arg| arg == "-loop"));
+        assert!(!missing_args.iter().any(|arg| arg.ends_with("missing.png")));
+    }
+
+    #[test]
+    fn extended_effect_crossfade_and_wipe_and_glow_and_blur_and_speed() {
+        let make_pair = || {
+            let mut a = make_clip("a", "ch-1", TrackKind::Channel, "/tmp/a.mp4", 0.0, 2.0);
+            a.strip_type = Some(StripType::Movie);
+            let mut b = make_clip("b", "ch-2", TrackKind::Channel, "/tmp/b.mp4", 0.0, 2.0);
+            b.strip_type = Some(StripType::Movie);
+            (a, b)
+        };
+        let make_effect = |id: &str, effect: StripEffect| {
+            let mut clip = make_clip(id, "ch-3", TrackKind::Channel, "", 0.0, 1.0);
+            clip.source_path = None;
+            clip.strip_type = Some(StripType::Effect);
+            clip.effect = Some(effect);
+            clip
+        };
+        let tracks = || {
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ]
+        };
+
+        // Crossfade
+        let (a, b) = make_pair();
+        let cross = make_effect(
+            "fx",
+            StripEffect {
+                effect_type: EffectStripType::Crossfade,
+                power: None,
+                angle: None,
+                transition: None,
+                blur: None,
+                speed: None,
+                input1: Some("a".to_string()),
+                input2: Some("b".to_string()),
+            },
+        );
+        let args = build_args_for(extended_manifest(tracks(), vec![a, b, cross]));
+        let filter = filter_complex_arg(&args);
+        assert!(filter.contains("xfade=transition=fade:duration=1.000:offset=0"));
+
+        // Wipe with iris -> circleopen
+        let (a, b) = make_pair();
+        let wipe = make_effect(
+            "fx",
+            StripEffect {
+                effect_type: EffectStripType::Wipe,
+                power: None,
+                angle: Some(45.0),
+                transition: Some(WipeTransition::Iris),
+                blur: None,
+                speed: None,
+                input1: Some("a".to_string()),
+                input2: Some("b".to_string()),
+            },
+        );
+        let args = build_args_for(extended_manifest(tracks(), vec![a, b, wipe]));
+        assert!(filter_complex_arg(&args).contains("xfade=transition=circleopen"));
+
+        // Glow single input -> bright pass + gblur + addition blend
+        let (a, _) = make_pair();
+        let glow = make_effect(
+            "fx",
+            StripEffect {
+                effect_type: EffectStripType::Glow,
+                power: Some(2.0),
+                angle: None,
+                transition: None,
+                blur: Some(6.0),
+                speed: None,
+                input1: Some("a".to_string()),
+                input2: None,
+            },
+        );
+        let args = build_args_for(extended_manifest(tracks(), vec![a, glow]));
+        let filter = filter_complex_arg(&args);
+        assert!(filter.contains("gblur=sigma=6.000"));
+        assert!(filter.contains("blend=all_mode=addition:all_opacity=1:shortest=1"));
+        assert!(filter.contains("lutrgb="));
+
+        // Gaussian blur -> split + gblur(sigma = blur/2) + normal blend
+        let (a, _) = make_pair();
+        let gaussian = make_effect(
+            "fx",
+            StripEffect {
+                effect_type: EffectStripType::GaussianBlur,
+                power: None,
+                angle: None,
+                transition: None,
+                blur: Some(8.0),
+                speed: None,
+                input1: Some("a".to_string()),
+                input2: None,
+            },
+        );
+        let args = build_args_for(extended_manifest(tracks(), vec![a, gaussian]));
+        let filter = filter_complex_arg(&args);
+        assert!(filter.contains("gblur=sigma=4.000"));
+        assert!(filter.contains("blend=all_mode=normal:all_opacity=1:shortest=1"));
+
+        // Speed -> setpts video + atempo audio
+        let (a, _) = make_pair();
+        let speed = make_effect(
+            "fx",
+            StripEffect {
+                effect_type: EffectStripType::Speed,
+                power: None,
+                angle: None,
+                transition: None,
+                blur: None,
+                speed: Some(2.0),
+                input1: Some("a".to_string()),
+                input2: None,
+            },
+        );
+        let args = build_args_for(extended_manifest(tracks(), vec![a, speed]));
+        let filter = filter_complex_arg(&args);
+        assert!(filter.contains("setpts=PTS/2.000"));
+        assert!(filter.contains("atempo=2.000"));
+    }
+
+    #[test]
+    fn wipe_transition_mapping_covers_transitions_and_angles() {
+        let make = |transition, angle| StripEffect {
+            effect_type: EffectStripType::Wipe,
+            power: None,
+            angle: Some(angle),
+            transition: Some(transition),
+            blur: None,
+            speed: None,
+            input1: None,
+            input2: None,
+        };
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Single, 0.0)),
+            "wipeleft"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Single, 90.0)),
+            "wipeup"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Single, 180.0)),
+            "wiperight"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Single, 270.0)),
+            "wipedown"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Single, 100.0)),
+            "wipeup"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Double, 0.0)),
+            "slideleft"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Double, 90.0)),
+            "slideup"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Iris, 0.0)),
+            "circleopen"
+        );
+        assert_eq!(
+            wipe_xfade_transition(&make(WipeTransition::Clock, 0.0)),
+            "radial"
+        );
+    }
+
+    #[test]
+    fn extended_adjustment_and_modifiers_emit_eq_gblur_and_color_filters() {
+        let mut movie = make_clip(
+            "movie",
+            "ch-1",
+            TrackKind::Channel,
+            "/tmp/a.mp4",
+            0.0,
+            3.0,
+        );
+        movie.strip_type = Some(StripType::Movie);
+        movie.modifiers = Some(vec![
+            StripModifier {
+                id: "m1".to_string(),
+                modifier_type: StripModifierType::BrightnessContrast,
+                enabled: true,
+                name: None,
+                mask_influence: None,
+                brightness: Some(0.2),
+                contrast: Some(15.0),
+                blur: None,
+                lift: None,
+                gamma: None,
+                gain: None,
+                hue_shift: None,
+                sat_shift: None,
+                val_shift: None,
+                white_color: None,
+                tone_key: None,
+                eq_bands: None,
+            },
+            StripModifier {
+                id: "m2".to_string(),
+                modifier_type: StripModifierType::Blur,
+                enabled: true,
+                name: None,
+                mask_influence: None,
+                brightness: None,
+                contrast: None,
+                blur: Some(6.0),
+                lift: None,
+                gamma: None,
+                gain: None,
+                hue_shift: None,
+                sat_shift: None,
+                val_shift: None,
+                white_color: None,
+                tone_key: None,
+                eq_bands: None,
+            },
+            StripModifier {
+                id: "m3".to_string(),
+                modifier_type: StripModifierType::BrightnessContrast,
+                enabled: false,
+                name: None,
+                mask_influence: None,
+                brightness: Some(0.9),
+                contrast: Some(90.0),
+                blur: None,
+                lift: None,
+                gamma: None,
+                gain: None,
+                hue_shift: None,
+                sat_shift: None,
+                val_shift: None,
+                white_color: None,
+                tone_key: None,
+                eq_bands: None,
+            },
+        ]);
+        movie.saturation = Some(1.2);
+        movie.multiply = Some(0.9);
+
+        let mut adjustment = make_clip("adj", "ch-2", TrackKind::Channel, "", 1.0, 1.0);
+        adjustment.source_path = None;
+        adjustment.strip_type = Some(StripType::Adjustment);
+        adjustment.modifiers = Some(vec![StripModifier {
+            id: "a1".to_string(),
+            modifier_type: StripModifierType::BrightnessContrast,
+            enabled: true,
+            name: None,
+            mask_influence: None,
+            brightness: Some(0.1),
+            contrast: Some(20.0),
+            blur: None,
+            lift: None,
+            gamma: None,
+            gain: None,
+            hue_shift: None,
+            sat_shift: None,
+            val_shift: None,
+            white_color: None,
+            tone_key: None,
+            eq_bands: None,
+        }]);
+
+        let manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![movie, adjustment],
+        );
+        let args = build_args_for(manifest);
+        let filter = filter_complex_arg(&args);
+
+        // Strip modifiers + colour matrix.
+        assert!(filter.contains("eq=brightness=0.200:contrast=1.150"));
+        assert!(filter.contains("gblur=sigma=3.000"));
+        assert!(filter.contains("eq=saturation=1.200"));
+        assert!(filter.contains("lutrgb=r='val*0.900':g='val*0.900':b='val*0.900'"));
+        // Disabled modifier is not applied.
+        assert!(!filter.contains("brightness=0.900"));
+        // Adjustment applies eq over the accumulated composite window.
+        assert!(filter.contains("eq=brightness=0.100:contrast=1.200"));
+        assert!(filter.contains("trim=start=1.000:duration=1.000"));
+        assert!(filter.contains("enable='between(t,1.000,2.000)'"));
+    }
+
+    #[test]
+    fn extended_sound_strip_on_non_voice_channel_reaches_amix() {
+        let movie = make_clip(
+            "movie",
+            "track-acut",
+            TrackKind::ACut,
+            "/tmp/a.mp4",
+            0.0,
+            2.0,
+        );
+        let mut sound = make_clip(
+            "snd",
+            "track-bcut",
+            TrackKind::BCut,
+            "/tmp/b.wav",
+            0.0,
+            2.0,
+        );
+        sound.strip_type = Some(StripType::Sound);
+
+        let manifest = make_manifest(vec![movie, sound]);
+        assert!(has_extended_sequences(&manifest));
+        let args = build_args_for(manifest);
+        let filter = filter_complex_arg(&args);
+
+        // Inputs ordered by channel: A-cut (channel 2) index 0, B-cut sound
+        // (channel 3) index 1.
+        let input_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| (arg == "-i").then_some(i))
+            .collect();
+        assert_eq!(input_positions.len(), 2);
+        assert_eq!(args[input_positions[0] + 1], "/tmp/a.mp4");
+        assert_eq!(args[input_positions[1] + 1], "/tmp/b.wav");
+        assert!(filter.contains("[1:a]atrim=start=0.000:duration=2.000"));
+        assert!(!filter.contains("[1:v]"));
+        assert!(filter.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]"));
+        assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "[aout]"));
+    }
+
+    #[test]
+    fn blend_mode_mapping_is_exhaustive() {
+        // Duplicated from `BLEND_MODES` in `src/types/project.ts` (Task 10
+        // parity check): all 14 blend modes map to an FFmpeg blend mode.
+        let expected: [(BlendMode, &str); 14] = [
+            (BlendMode::Normal, "normal"),
+            (BlendMode::AlphaOver, "normal"),
+            (BlendMode::Add, "addition"),
+            (BlendMode::Multiply, "multiply"),
+            (BlendMode::Screen, "screen"),
+            (BlendMode::Overlay, "overlay"),
+            (BlendMode::Darken, "darken"),
+            (BlendMode::Lighten, "lighten"),
+            (BlendMode::SoftLight, "softlight"),
+            (BlendMode::HardLight, "hardlight"),
+            (BlendMode::Difference, "difference"),
+            (BlendMode::Exclusion, "exclusion"),
+            (BlendMode::ColorDodge, "dodge"),
+            (BlendMode::ColorBurn, "burn"),
+        ];
+        assert_eq!(expected.len(), 14);
+        for (mode, ffmpeg_mode) in expected {
+            assert_eq!(ffmpeg_blend_mode(mode), ffmpeg_mode);
+        }
+    }
+
+    #[test]
+    fn atempo_factors_clamp_and_chain_beyond_range() {
+        assert!(atempo_factors(1.0).is_empty());
+        assert_eq!(atempo_factors(2.0), vec![2.0]);
+        assert_eq!(atempo_factors(4.0), vec![2.0, 2.0]);
+        let slow = atempo_factors(0.25);
+        assert_eq!(slow.len(), 2);
+        assert!(slow.iter().all(|f| (*f - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn extended_manifest_export_produces_valid_mp4() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source_path = dir.path().join("source.mp4");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=30:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source_path)
+            .status()
+            .expect("spawn ffmpeg synthetic clip");
+        assert!(generated.success());
+        let source = source_path.to_string_lossy().into_owned();
+
+        // 1. Color strip + blend/opacity + modifiers + adjustment layer.
+        let mut movie = make_clip("movie", "ch-1", TrackKind::Channel, &source, 0.0, 1.0);
+        movie.strip_type = Some(StripType::Movie);
+
+        let mut color = make_clip("color", "ch-2", TrackKind::Channel, "", 0.2, 0.6);
+        color.source_path = None;
+        color.strip_type = Some(StripType::Color);
+        color.color = Some("#3366ff".to_string());
+        color.blend_mode = Some(BlendMode::Add);
+        color.transform.opacity = 0.5;
+        color.modifiers = Some(vec![
+            StripModifier {
+                id: "m-bc".to_string(),
+                modifier_type: StripModifierType::BrightnessContrast,
+                enabled: true,
+                name: None,
+                mask_influence: None,
+                brightness: Some(0.1),
+                contrast: Some(10.0),
+                blur: None,
+                lift: None,
+                gamma: None,
+                gain: None,
+                hue_shift: None,
+                sat_shift: None,
+                val_shift: None,
+                white_color: None,
+                tone_key: None,
+                eq_bands: None,
+            },
+            StripModifier {
+                id: "m-blur".to_string(),
+                modifier_type: StripModifierType::Blur,
+                enabled: true,
+                name: None,
+                mask_influence: None,
+                brightness: None,
+                contrast: None,
+                blur: Some(2.0),
+                lift: None,
+                gamma: None,
+                gain: None,
+                hue_shift: None,
+                sat_shift: None,
+                val_shift: None,
+                white_color: None,
+                tone_key: None,
+                eq_bands: None,
+            },
+        ]);
+
+        let mut adjustment = make_clip("adj", "ch-3", TrackKind::Channel, "", 0.4, 0.5);
+        adjustment.source_path = None;
+        adjustment.strip_type = Some(StripType::Adjustment);
+        adjustment.modifiers = Some(vec![StripModifier {
+            id: "a-bc".to_string(),
+            modifier_type: StripModifierType::BrightnessContrast,
+            enabled: true,
+            name: None,
+            mask_influence: None,
+            brightness: Some(0.05),
+            contrast: Some(5.0),
+            blur: None,
+            lift: None,
+            gamma: None,
+            gain: None,
+            hue_shift: None,
+            sat_shift: None,
+            val_shift: None,
+            white_color: None,
+            tone_key: None,
+            eq_bands: None,
+        }]);
+
+        let mut manifest = extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![movie.clone(), color, adjustment],
+        );
+        manifest.width = 320;
+        manifest.height = 180;
+        let output_path = dir.path().join("out-extended.mp4");
+        let request = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: output_path.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(28),
+        };
+        let exported =
+            export_video_blocking(&request, |_| {}).expect("extended export video");
+        assert_eq!(exported, request.output_path);
+        assert!(output_path.is_file());
+        assert!(fs::metadata(&output_path).unwrap().len() > 1_000);
+        let info = probe_media(&output_path).expect("probe extended mp4");
+        assert!(info.has_video);
+        assert!(info.has_audio);
+        assert_eq!(info.width, Some(320));
+        assert_eq!(info.height, Some(180));
+
+        // 2. Crossfade between two overlapping movie clips.
+        let mut clip_a = make_clip("a", "ch-1", TrackKind::Channel, &source, 0.0, 1.0);
+        clip_a.strip_type = Some(StripType::Movie);
+        let mut clip_b = make_clip("b", "ch-2", TrackKind::Channel, &source, 0.0, 1.0);
+        clip_b.strip_type = Some(StripType::Movie);
+        let mut crossfade = make_clip("fx", "ch-3", TrackKind::Channel, "", 0.0, 0.5);
+        crossfade.source_path = None;
+        crossfade.strip_type = Some(StripType::Effect);
+        crossfade.effect = Some(StripEffect {
+            effect_type: EffectStripType::Crossfade,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: None,
+            input1: Some("a".to_string()),
+            input2: Some("b".to_string()),
+        });
+        let mut manifest2 = extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![clip_a, clip_b, crossfade],
+        );
+        manifest2.width = 320;
+        manifest2.height = 180;
+        let output2 = dir.path().join("out-crossfade.mp4");
+        let request2 = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest: manifest2,
+            output_path: output2.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(28),
+        };
+        export_video_blocking(&request2, |_| {}).expect("crossfade export video");
+        assert!(output2.is_file());
+        let info2 = probe_media(&output2).expect("probe crossfade mp4");
+        assert!(info2.has_video);
+        assert_eq!(info2.width, Some(320));
+    }
+
+    #[test]
+    fn subtract_windows_handles_partial_multiple_and_full_coverage() {
+        let approx = |actual: Vec<(f64, f64)>, expected: &[(f64, f64)]| {
+            assert_eq!(actual.len(), expected.len(), "actual={actual:?} expected={expected:?}");
+            for ((a0, a1), (e0, e1)) in actual.iter().zip(expected.iter()) {
+                assert!((a0 - e0).abs() < 1e-6 && (a1 - e1).abs() < 1e-6);
+            }
+        };
+
+        // Partial overlap at tail (clip A 0..3, crossfade 2..3).
+        approx(subtract_windows(0.0, 3.0, &[(2.0, 3.0)]), &[(0.0, 2.0)]);
+        // Partial overlap at head (clip B 2..5, crossfade 2..3).
+        approx(subtract_windows(2.0, 5.0, &[(2.0, 3.0)]), &[(3.0, 5.0)]);
+        // Middle cutout.
+        approx(
+            subtract_windows(0.0, 5.0, &[(2.0, 3.0)]),
+            &[(0.0, 2.0), (3.0, 5.0)],
+        );
+        // Overlapping consumed windows merge before subtraction.
+        approx(
+            subtract_windows(0.0, 5.0, &[(2.0, 4.0), (1.0, 3.0)]),
+            &[(0.0, 1.0), (4.0, 5.0)],
+        );
+        // Fully consumed strip leaves no residual windows.
+        approx(subtract_windows(0.0, 2.0, &[(0.0, 2.0)]), &[]);
+        approx(subtract_windows(0.0, 2.0, &[(0.0, 3.0)]), &[]);
+        // Disjoint consumed window leaves the full strip intact.
+        approx(subtract_windows(0.0, 3.0, &[(4.0, 5.0)]), &[(0.0, 3.0)]);
+    }
+
+    #[test]
+    fn extended_partial_overlap_crossfade_and_shared_input_split_pads() {
+        // 1. Partial-overlap crossfade: A (0..3s), B (2..5s), crossfade (2..3s).
+        let mut a = make_clip("a", "ch-1", TrackKind::Channel, "/tmp/a.mp4", 0.0, 3.0);
+        a.strip_type = Some(StripType::Movie);
+        let mut b = make_clip("b", "ch-2", TrackKind::Channel, "/tmp/b.mp4", 2.0, 3.0);
+        b.strip_type = Some(StripType::Movie);
+        let mut cross = make_clip("fx", "ch-3", TrackKind::Channel, "", 2.0, 1.0);
+        cross.source_path = None;
+        cross.strip_type = Some(StripType::Effect);
+        cross.effect = Some(StripEffect {
+            effect_type: EffectStripType::Crossfade,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: None,
+            input1: Some("a".to_string()),
+            input2: Some("b".to_string()),
+        });
+        let args = build_args_for(extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![a, b, cross],
+        ));
+        let filter = filter_complex_arg(&args);
+
+        // Both A and B are split into 2 pads (effect + unconsumed residual).
+        assert_eq!(
+            filter.matches("split=2").count(),
+            2,
+            "expected split=2 for both A and B in {filter}"
+        );
+        assert!(filter.contains("xfade=transition=fade:duration=1.000:offset=0"));
+        // Clip A renders 0..2s, crossfade renders 2..3s, Clip B renders 3..5s.
+        assert!(filter.contains("enable='between(t,0.000,2.000)'"));
+        assert!(filter.contains("enable='between(t,2.000,3.000)'"));
+        assert!(filter.contains("enable='between(t,3.000,5.000)'"));
+        // B's residual segment trims starting at local offset 1.000s (3.0 - 2.0).
+        assert!(filter.contains("trim=start=1.000:duration=2.000"));
+
+        // 2. Two effects sharing one input strip (0..4s) with gaps:
+        //    glow (0.5..1.5s) and gaussian_blur (2.0..3.0s).
+        let mut base = make_clip("base", "ch-1", TrackKind::Channel, "", 0.0, 4.0);
+        base.source_path = None;
+        base.strip_type = Some(StripType::Color);
+        base.color = Some("#4488cc".to_string());
+        let mut fx1 = make_clip("fx1", "ch-2", TrackKind::Channel, "", 0.5, 1.0);
+        fx1.source_path = None;
+        fx1.strip_type = Some(StripType::Effect);
+        fx1.effect = Some(StripEffect {
+            effect_type: EffectStripType::Glow,
+            power: Some(2.0),
+            angle: None,
+            transition: None,
+            blur: Some(4.0),
+            speed: None,
+            input1: Some("base".to_string()),
+            input2: None,
+        });
+        let mut fx2 = make_clip("fx2", "ch-3", TrackKind::Channel, "", 2.0, 1.0);
+        fx2.source_path = None;
+        fx2.strip_type = Some(StripType::Effect);
+        fx2.effect = Some(StripEffect {
+            effect_type: EffectStripType::GaussianBlur,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: Some(6.0),
+            speed: None,
+            input1: Some("base".to_string()),
+            input2: None,
+        });
+        let shared_args = build_args_for(extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![base, fx1, fx2],
+        ));
+        let shared_filter = filter_complex_arg(&shared_args);
+        // 2 effects + 3 residual base windows (0..0.5, 1.5..2.0, 3.0..4.0) = split=5.
+        assert!(
+            shared_filter.contains("split=5"),
+            "expected split=5 for shared input strip in {shared_filter}"
+        );
+        assert!(shared_filter.contains("enable='between(t,0.000,0.500)'"));
+        assert!(shared_filter.contains("enable='between(t,0.500,1.500)'"));
+        assert!(shared_filter.contains("enable='between(t,1.500,2.000)'"));
+        assert!(shared_filter.contains("enable='between(t,2.000,3.000)'"));
+        assert!(shared_filter.contains("enable='between(t,3.000,4.000)'"));
+    }
+
+    fn sample_mp4_rgb_pixel(
+        video_path: &Path,
+        time_sec: f64,
+        width: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+    ) -> (u8, u8, u8) {
+        let output = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &format!("{time_sec:.3}"),
+                "-i",
+            ])
+            .arg(video_path)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .expect("decode sample frame with ffmpeg");
+        assert!(
+            output.status.success(),
+            "ffmpeg frame decode failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.len() >= width * height * 3,
+            "decoded frame too small: {} bytes",
+            output.stdout.len()
+        );
+        let idx = (y * width + x) * 3;
+        (output.stdout[idx], output.stdout[idx + 1], output.stdout[idx + 2])
+    }
+
+    #[test]
+    fn extended_partial_overlap_crossfade_renders_clips_and_transition_pixels() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Clip A (red, 0..3s), Clip B (blue, 2..5s), Crossfade (2..3s).
+        let mut clip_a = make_clip("a", "ch-1", TrackKind::Channel, "", 0.0, 3.0);
+        clip_a.source_path = None;
+        clip_a.strip_type = Some(StripType::Color);
+        clip_a.color = Some("#ff0000".to_string());
+
+        let mut clip_b = make_clip("b", "ch-2", TrackKind::Channel, "", 2.0, 3.0);
+        clip_b.source_path = None;
+        clip_b.strip_type = Some(StripType::Color);
+        clip_b.color = Some("#0000ff".to_string());
+
+        let mut crossfade = make_clip("fx", "ch-3", TrackKind::Channel, "", 2.0, 1.0);
+        crossfade.source_path = None;
+        crossfade.strip_type = Some(StripType::Effect);
+        crossfade.effect = Some(StripEffect {
+            effect_type: EffectStripType::Crossfade,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: None,
+            input1: Some("a".to_string()),
+            input2: Some("b".to_string()),
+        });
+
+        let mut manifest = extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![clip_a, clip_b, crossfade],
+        );
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+
+        let out_path = dir.path().join("partial-crossfade.mp4");
+        let request = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: out_path.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(18),
+        };
+        export_video_blocking(&request, |_| {}).expect("partial-overlap crossfade export");
+
+        // t=0.5s: Clip A (red), NOT black.
+        let (r0, g0, b0) = sample_mp4_rgb_pixel(&out_path, 0.5, 160, 90, 80, 45);
+        assert!(
+            r0 > 200 && g0 < 40 && b0 < 40,
+            "expected red Clip A at t=0.5s, got ({r0}, {g0}, {b0})"
+        );
+        // t=2.5s: Crossfade midpoint (purple: both red and blue present).
+        let (rm, gm, bm) = sample_mp4_rgb_pixel(&out_path, 2.5, 160, 90, 80, 45);
+        assert!(
+            rm > 80 && bm > 80 && gm < 40,
+            "expected purple crossfade midpoint at t=2.5s, got ({rm}, {gm}, {bm})"
+        );
+        // t=4.0s: Clip B (blue), NOT black.
+        let (r1, g1, b1) = sample_mp4_rgb_pixel(&out_path, 4.0, 160, 90, 80, 45);
+        assert!(
+            b1 > 200 && r1 < 40 && g1 < 40,
+            "expected blue Clip B at t=4.0s, got ({r1}, {g1}, {b1})"
+        );
+
+        // Two effects sharing one input strip must also export cleanly via split.
+        let mut shared = make_clip("s", "ch-1", TrackKind::Channel, "", 0.0, 2.5);
+        shared.source_path = None;
+        shared.strip_type = Some(StripType::Color);
+        shared.color = Some("#22aa44".to_string());
+        let mut fx1 = make_clip("fx1", "ch-2", TrackKind::Channel, "", 0.5, 0.5);
+        fx1.source_path = None;
+        fx1.strip_type = Some(StripType::Effect);
+        fx1.effect = Some(StripEffect {
+            effect_type: EffectStripType::Glow,
+            power: Some(2.0),
+            angle: None,
+            transition: None,
+            blur: Some(4.0),
+            speed: None,
+            input1: Some("s".to_string()),
+            input2: None,
+        });
+        let mut fx2 = make_clip("fx2", "ch-3", TrackKind::Channel, "", 1.5, 0.5);
+        fx2.source_path = None;
+        fx2.strip_type = Some(StripType::Effect);
+        fx2.effect = Some(StripEffect {
+            effect_type: EffectStripType::GaussianBlur,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: Some(4.0),
+            speed: None,
+            input1: Some("s".to_string()),
+            input2: None,
+        });
+        let mut shared_manifest = extended_manifest(
+            vec![
+                channel_track("ch-1", 0, 1),
+                channel_track("ch-2", 1, 2),
+                channel_track("ch-3", 2, 3),
+            ],
+            vec![shared, fx1, fx2],
+        );
+        shared_manifest.width = 160;
+        shared_manifest.height = 90;
+        shared_manifest.fps = 10.0;
+        let shared_out = dir.path().join("shared-input-effects.mp4");
+        let shared_req = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest: shared_manifest,
+            output_path: shared_out.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(22),
+        };
+        export_video_blocking(&shared_req, |_| {}).expect("shared-input effects export");
+        assert!(shared_out.is_file());
+        // Outside both effects (t=0.2s and t=2.2s), base green strip renders.
+        let (sr, sg, sb) = sample_mp4_rgb_pixel(&shared_out, 0.2, 160, 90, 80, 45);
+        assert!(
+            sg > 140 && sr < 80 && sb < 100,
+            "expected green base strip outside effects, got ({sr}, {sg}, {sb})"
+        );
+    }
+
+    #[test]
+    fn extended_blend_mode_respects_opacity_and_preserves_transparent_padding() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Add / Screen / Lighten blends with opacity=0.5 must NOT saturate
+        //    alpha to 255. Base=(128, 64, 32), Top=(128, 128, 128) @ opacity=0.5:
+        //    - Add:     blended=(255, 192, 160) -> @0.5 ~(192, 128, 96)
+        //    - Screen:  blended=(191, 159, 143) -> @0.5 ~(160, 112, 88)
+        //    - Lighten: blended=(128, 128, 128) -> @0.5 ~(128,  96, 80)
+        let mut base = make_clip("base", "ch-1", TrackKind::Channel, "", 0.0, 0.5);
+        base.source_path = None;
+        base.strip_type = Some(StripType::Color);
+        base.color = Some("#804020".to_string());
+
+        let opacity_cases = [
+            (BlendMode::Add, "add", (170..=215, 105..=150, 75..=120)),
+            (BlendMode::Screen, "screen", (140..=180, 92..=132, 68..=108)),
+            (BlendMode::Lighten, "lighten", (108..=148, 76..=114, 60..=98)),
+        ];
+        for (mode, slug, (r_range, g_range, b_range)) in opacity_cases {
+            let mut top = make_clip("top", "ch-2", TrackKind::Channel, "", 0.0, 0.5);
+            top.source_path = None;
+            top.strip_type = Some(StripType::Color);
+            top.color = Some("#808080".to_string());
+            top.blend_mode = Some(mode);
+            top.transform.opacity = 0.5;
+
+            let mut manifest = extended_manifest(
+                vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+                vec![base.clone(), top],
+            );
+            manifest.width = 160;
+            manifest.height = 90;
+            manifest.fps = 10.0;
+            let out = dir.path().join(format!("{slug}-opacity.mp4"));
+            let req = ExportRequest {
+                project_root: dir.path().to_string_lossy().into_owned(),
+                manifest,
+                output_path: out.to_string_lossy().into_owned(),
+                overlay_dir: None,
+                include_motion_overlays: false,
+                crf: Some(18),
+            };
+            export_video_blocking(&req, |_| {}).expect("blend opacity export");
+            let (ar, ag, ab) = sample_mp4_rgb_pixel(&out, 0.2, 160, 90, 80, 45);
+            assert!(
+                r_range.contains(&ar) && g_range.contains(&ag) && b_range.contains(&ab),
+                "{mode:?} blend with opacity=0.5 out of range ({r_range:?}, {g_range:?}, {b_range:?}), got ({ar}, {ag}, {ab})"
+            );
+        }
+
+        // 2. Scaled + rotated strip with Difference/Darken/Overlay and opacity=0.5:
+        //    transparent padding in corners must preserve the backdrop untouched.
+        for mode in [BlendMode::Difference, BlendMode::Darken, BlendMode::Overlay] {
+            let mut bg = make_clip("bg", "ch-1", TrackKind::Channel, "", 0.0, 0.5);
+            bg.source_path = None;
+            bg.strip_type = Some(StripType::Color);
+            bg.color = Some("#c86432".to_string()); // (200, 100, 50)
+
+            let mut fg = make_clip("fg", "ch-2", TrackKind::Channel, "", 0.0, 0.5);
+            fg.source_path = None;
+            fg.strip_type = Some(StripType::Color);
+            fg.color = Some("#646464".to_string()); // (100, 100, 100)
+            fg.blend_mode = Some(mode);
+            fg.transform.scale = 0.4;
+            fg.transform.rotation = 45.0;
+            fg.transform.opacity = 0.5;
+
+            let mut pad_manifest = extended_manifest(
+                vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+                vec![bg, fg],
+            );
+            pad_manifest.width = 160;
+            pad_manifest.height = 90;
+            pad_manifest.fps = 10.0;
+            let pad_out = dir.path().join(format!("pad-{:?}.mp4", mode));
+            let pad_req = ExportRequest {
+                project_root: dir.path().to_string_lossy().into_owned(),
+                manifest: pad_manifest,
+                output_path: pad_out.to_string_lossy().into_owned(),
+                overlay_dir: None,
+                include_motion_overlays: false,
+                crf: Some(18),
+            };
+            export_video_blocking(&pad_req, |_| {}).expect("padded blend export");
+
+            // Corner (8, 8) is in transparent padding -> backdrop (200, 100, 50) untouched.
+            let (cr, cg, cb) = sample_mp4_rgb_pixel(&pad_out, 0.2, 160, 90, 8, 8);
+            assert!(
+                (180..=220).contains(&cr) && (80..=120).contains(&cg) && (30..=70).contains(&cb),
+                "{mode:?} transparent padding bled into corner: expected ~(200, 100, 50), got ({cr}, {cg}, {cb})"
+            );
+
+            // Center (80, 45) is inside the rotated strip -> blended at opacity=0.5.
+            let (mr, _mg, _mb) = sample_mp4_rgb_pixel(&pad_out, 0.2, 160, 90, 80, 45);
+            if mode == BlendMode::Overlay {
+                assert!(
+                    (175..=215).contains(&mr),
+                    "Overlay center expected R~194 at opacity=0.5, got R={mr}"
+                );
+            } else {
+                assert!(
+                    (130..=170).contains(&mr),
+                    "{mode:?} center expected R~150 at opacity=0.5, got R={mr}"
+                );
+            }
+        }
     }
 }

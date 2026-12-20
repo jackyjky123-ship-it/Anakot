@@ -104,6 +104,7 @@ pub enum StripType {
     Adjustment,
     Effect,
     Motion,
+    Meta,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -148,6 +149,12 @@ pub enum BlendMode {
 pub enum StripModifierType {
     BrightnessContrast,
     Blur,
+    ColorBalance,
+    Curves,
+    HueCorrect,
+    WhiteBalance,
+    ToneMap,
+    SoundEq,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -168,8 +175,11 @@ pub enum StripColorTag {
     Orange,
     Yellow,
     Green,
+    Teal,
     Blue,
+    Indigo,
     Purple,
+    Pink,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -259,6 +269,18 @@ pub struct TextStripData {
     pub outline: Option<TextOutline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<TextShadow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_margin: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,11 +292,33 @@ pub struct StripModifier {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_influence: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamma: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue_shift: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sat_shift: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_shift: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_key: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_bands: Option<Vec<f64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,10 +345,48 @@ pub struct Marker {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ToolMode {
     Select,
+    Cursor,
+    Move,
+    Rotate,
+    Scale,
+    Transform,
     Split,
+    Blade,
+    BoxSelect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorViewTransform {
+    #[default]
+    Standard,
+    Agx,
+    Filmic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRange {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorManagementSettings {
+    #[serde(default)]
+    pub view_transform: ColorViewTransform,
+    #[serde(default)]
+    pub exposure: f64,
+    #[serde(default = "default_one")]
+    pub gamma: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -357,10 +439,18 @@ pub struct ClipTransform {
     pub y: f64,
     #[serde(default = "default_one")]
     pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y: Option<f64>,
     #[serde(default)]
     pub rotation: f64,
     #[serde(default = "default_one")]
     pub opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_y: Option<f64>,
 }
 
 impl Default for ClipTransform {
@@ -369,8 +459,12 @@ impl Default for ClipTransform {
             x: 0.0,
             y: 0.0,
             scale: 1.0,
+            scale_x: None,
+            scale_y: None,
             rotation: 0.0,
             opacity: 1.0,
+            origin_x: None,
+            origin_y: None,
         }
     }
 }
@@ -502,6 +596,30 @@ pub struct Clip {
     pub saturation: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multiply: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_clips: Option<Vec<Clip>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverse_frames: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_waveform: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_start: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_end: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multiply_alpha: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strobe: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -542,6 +660,18 @@ pub struct ProjectManifest {
     pub templates: Vec<TemplateMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers: Option<Vec<Marker>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_frame: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_frame: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_range: Option<PreviewRange>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_tolerant"
+    )]
+    pub color_management: Option<ColorManagementSettings>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -600,6 +730,143 @@ pub fn channel_of_track(track: &Track, tracks: &[Track]) -> i32 {
         .unwrap_or(1)
 }
 
+fn normalize_clip(clip: &mut Clip) {
+    clip.duration = if clip.duration.is_finite() && clip.duration > 0.0 {
+        clip.duration
+    } else {
+        MIN_DURATION
+    };
+
+    clip.transform.scale = if clip.transform.scale.is_finite() {
+        clip.transform.scale.max(MIN_SCALE)
+    } else {
+        1.0
+    };
+
+    if let Some(sx) = clip.transform.scale_x {
+        clip.transform.scale_x = Some(if sx.is_finite() {
+            sx.max(MIN_SCALE)
+        } else {
+            1.0
+        });
+    }
+
+    if let Some(sy) = clip.transform.scale_y {
+        clip.transform.scale_y = Some(if sy.is_finite() {
+            sy.max(MIN_SCALE)
+        } else {
+            1.0
+        });
+    }
+
+    clip.transform.opacity = if clip.transform.opacity.is_finite() {
+        clip.transform.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    if clip.strip_type.is_none() {
+        clip.strip_type = Some(infer_strip_type(clip));
+    }
+
+    if let Some(effect) = &mut clip.effect {
+        if let Some(blur) = effect.blur {
+            effect.blur = Some(if blur.is_finite() {
+                blur.clamp(0.0, 100.0)
+            } else {
+                0.0
+            });
+        }
+    }
+
+    if let Some(modifiers) = &mut clip.modifiers {
+        for modifier in modifiers.iter_mut() {
+            if let Some(brightness) = modifier.brightness {
+                modifier.brightness = Some(if brightness.is_finite() {
+                    brightness.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                });
+            }
+            if let Some(contrast) = modifier.contrast {
+                modifier.contrast = Some(if contrast.is_finite() {
+                    contrast.clamp(-100.0, 100.0)
+                } else {
+                    0.0
+                });
+            }
+            if let Some(blur) = modifier.blur {
+                modifier.blur = Some(if blur.is_finite() {
+                    blur.clamp(0.0, 100.0)
+                } else {
+                    0.0
+                });
+            }
+            if let Some(influence) = modifier.mask_influence {
+                modifier.mask_influence = Some(if influence.is_finite() {
+                    influence.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                });
+            }
+        }
+    }
+
+    if let Some(saturation) = clip.saturation {
+        clip.saturation = Some(if saturation.is_finite() {
+            saturation.max(0.0)
+        } else {
+            1.0
+        });
+    }
+
+    if let Some(multiply) = clip.multiply {
+        clip.multiply = Some(if multiply.is_finite() {
+            multiply.max(0.0)
+        } else {
+            1.0
+        });
+    }
+
+    if let Some(pan) = clip.pan {
+        clip.pan = Some(if pan.is_finite() {
+            pan.clamp(-2.0, 2.0)
+        } else {
+            0.0
+        });
+    }
+
+    if let Some(strobe) = clip.strobe {
+        clip.strobe = Some(if strobe.is_finite() {
+            strobe.max(1.0)
+        } else {
+            1.0
+        });
+    }
+
+    if let Some(hold_start) = clip.hold_start {
+        clip.hold_start = Some(if hold_start.is_finite() {
+            hold_start.max(0.0)
+        } else {
+            0.0
+        });
+    }
+
+    if let Some(hold_end) = clip.hold_end {
+        clip.hold_end = Some(if hold_end.is_finite() {
+            hold_end.max(0.0)
+        } else {
+            0.0
+        });
+    }
+
+    if let Some(meta_clips) = &mut clip.meta_clips {
+        for nested in meta_clips.iter_mut() {
+            normalize_clip(nested);
+        }
+    }
+}
+
 /// Normalize a manifest in place:
 /// - fills missing `track.channel` from legacy `order` and ensures unique positive channels
 /// - infers missing `clip.strip_type`
@@ -642,85 +909,41 @@ pub fn normalize_manifest(manifest: &mut ProjectManifest) {
         assigned[i] = Some(candidate);
     }
 
-    for (track, channel) in manifest.tracks.iter_mut().zip(assigned.into_iter()) {
+    for (track, channel) in manifest.tracks.iter_mut().zip(assigned) {
         track.channel = channel;
     }
 
     // Clips
     for clip in &mut manifest.clips {
-        clip.duration = if clip.duration.is_finite() && clip.duration > 0.0 {
-            clip.duration
-        } else {
-            MIN_DURATION
-        };
+        normalize_clip(clip);
+    }
 
-        clip.transform.scale = if clip.transform.scale.is_finite() {
-            clip.transform.scale.max(MIN_SCALE)
+    // Preview range
+    if let Some(range) = &mut manifest.preview_range {
+        range.start = if range.start.is_finite() {
+            range.start.max(0.0)
+        } else {
+            0.0
+        };
+        range.end = if range.end.is_finite() {
+            range.end.max(range.start)
+        } else {
+            range.start
+        };
+    }
+
+    // Color management
+    if let Some(cm) = &mut manifest.color_management {
+        cm.exposure = if cm.exposure.is_finite() {
+            cm.exposure.clamp(-10.0, 10.0)
+        } else {
+            0.0
+        };
+        cm.gamma = if cm.gamma.is_finite() {
+            cm.gamma.clamp(0.1, 5.0)
         } else {
             1.0
         };
-
-        clip.transform.opacity = if clip.transform.opacity.is_finite() {
-            clip.transform.opacity.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-
-        if clip.strip_type.is_none() {
-            clip.strip_type = Some(infer_strip_type(clip));
-        }
-
-        if let Some(effect) = &mut clip.effect {
-            if let Some(blur) = effect.blur {
-                effect.blur = Some(if blur.is_finite() {
-                    blur.clamp(0.0, 100.0)
-                } else {
-                    0.0
-                });
-            }
-        }
-
-        if let Some(modifiers) = &mut clip.modifiers {
-            for modifier in modifiers.iter_mut() {
-                if let Some(brightness) = modifier.brightness {
-                    modifier.brightness = Some(if brightness.is_finite() {
-                        brightness.clamp(-1.0, 1.0)
-                    } else {
-                        0.0
-                    });
-                }
-                if let Some(contrast) = modifier.contrast {
-                    modifier.contrast = Some(if contrast.is_finite() {
-                        contrast.clamp(-100.0, 100.0)
-                    } else {
-                        0.0
-                    });
-                }
-                if let Some(blur) = modifier.blur {
-                    modifier.blur = Some(if blur.is_finite() {
-                        blur.clamp(0.0, 100.0)
-                    } else {
-                        0.0
-                    });
-                }
-            }
-        }
-
-        if let Some(saturation) = clip.saturation {
-            clip.saturation = Some(if saturation.is_finite() {
-                saturation.max(0.0)
-            } else {
-                1.0
-            });
-        }
-
-        if let Some(multiply) = clip.multiply {
-            clip.multiply = Some(if multiply.is_finite() {
-                multiply.max(0.0)
-            } else {
-                1.0
-            });
-        }
     }
 
     // Markers
@@ -973,6 +1196,18 @@ mod tests {
                 crop: None,
                 saturation: None,
                 multiply: None,
+                meta_clips: None,
+                connected_group_id: None,
+                reverse_frames: None,
+                pan: None,
+                show_waveform: None,
+                sound_offset: None,
+                hold_start: None,
+                hold_end: None,
+                color_width: None,
+                color_height: None,
+                multiply_alpha: None,
+                strobe: None,
             }],
             templates: vec![TemplateMeta {
                 id: "kinetic-lower-third".to_string(),
@@ -996,6 +1231,10 @@ mod tests {
                 tags: Some(vec!["lower-third".to_string()]),
             }],
             markers: None,
+            start_frame: None,
+            end_frame: None,
+            preview_range: None,
+            color_management: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         };
@@ -1288,7 +1527,7 @@ mod tests {
                     "stripType": "multicam",
                     "blendMode": "linear_burn",
                     "filter": "lanczos",
-                    "colorTag": "pink",
+                    "colorTag": "magenta",
                     "effect": { "type": "unknown_fx", "blur": 200 },
                     "text": { "text": "Hi", "size": 32, "color": "#FFF", "align": "justify", "valign": "baseline" },
                     "modifiers": [
@@ -1343,5 +1582,130 @@ mod tests {
             .map(|m| m.time)
             .collect();
         assert_eq!(marker_times, vec![0.0, 1.0, 5.0]);
+    }
+
+    #[test]
+    fn wave_a_blender_vse_fields_round_trip_and_normalize() {
+        let json = r##"{
+            "version": "1.0.0",
+            "id": "proj-vse-full",
+            "name": "Full VSE",
+            "rootDir": "/tmp/vse-full",
+            "width": 1920,
+            "height": 1080,
+            "fps": 24,
+            "startFrame": 1,
+            "endFrame": 250,
+            "previewRange": { "enabled": true, "start": 1.0, "end": 5.0 },
+            "colorManagement": { "viewTransform": "agx", "exposure": 0.5, "gamma": 1.1 },
+            "tracks": [
+                { "id": "t-1", "kind": "channel", "name": "Channel 1", "order": 0, "channel": 1 }
+            ],
+            "clips": [
+                {
+                    "id": "meta-1",
+                    "trackId": "t-1",
+                    "kind": "channel",
+                    "name": "Meta Group",
+                    "timelineStart": 0.0,
+                    "duration": 4.0,
+                    "sourceIn": 0.0,
+                    "transform": {
+                        "x": 10, "y": -5, "scale": 1.0,
+                        "scaleX": 1.5, "scaleY": 0.75,
+                        "rotation": 0, "opacity": 1.0,
+                        "originX": 0.5, "originY": 0.5
+                    },
+                    "volume": 1.0,
+                    "stripType": "meta",
+                    "colorTag": "teal",
+                    "connectedGroupId": "grp-1",
+                    "reverseFrames": true,
+                    "pan": -0.5,
+                    "showWaveform": true,
+                    "soundOffset": 0.02,
+                    "holdStart": 0.5,
+                    "holdEnd": 0.25,
+                    "colorWidth": 640,
+                    "colorHeight": 360,
+                    "multiplyAlpha": true,
+                    "strobe": 2.0,
+                    "text": {
+                        "text": "Styled",
+                        "size": 48,
+                        "color": "#FFFFFF",
+                        "align": "center",
+                        "fontFamily": "Inter",
+                        "bold": true,
+                        "italic": false,
+                        "boxEnabled": true,
+                        "boxColor": "#00000080",
+                        "boxMargin": 12.0
+                    },
+                    "modifiers": [
+                        {
+                            "id": "cb-1",
+                            "type": "color_balance",
+                            "enabled": true,
+                            "name": "Grade",
+                            "maskInfluence": 0.8,
+                            "lift": [1.0, 1.0, 1.0],
+                            "gamma": [1.0, 1.0, 1.0],
+                            "gain": [1.1, 1.0, 0.9]
+                        },
+                        {
+                            "id": "eq-1",
+                            "type": "sound_eq",
+                            "enabled": true,
+                            "eqBands": [0.0, 2.0, -1.5]
+                        }
+                    ],
+                    "metaClips": [
+                        {
+                            "id": "inner-1",
+                            "trackId": "t-1",
+                            "kind": "channel",
+                            "name": "Inner",
+                            "timelineStart": 0.0,
+                            "duration": 2.0,
+                            "colorTag": "pink"
+                        }
+                    ]
+                }
+            ],
+            "templates": []
+        }"##;
+
+        let mut manifest: ProjectManifest = serde_json::from_str(json).unwrap();
+        normalize_manifest(&mut manifest);
+
+        assert_eq!(manifest.start_frame, Some(1));
+        assert_eq!(manifest.end_frame, Some(250));
+        assert_eq!(manifest.preview_range.as_ref().unwrap().end, 5.0);
+        assert_eq!(
+            manifest.color_management.as_ref().unwrap().view_transform,
+            ColorViewTransform::Agx
+        );
+
+        let clip = &manifest.clips[0];
+        assert_eq!(clip.strip_type, Some(StripType::Meta));
+        assert_eq!(clip.color_tag, Some(StripColorTag::Teal));
+        assert_eq!(clip.transform.scale_x, Some(1.5));
+        assert_eq!(clip.reverse_frames, Some(true));
+        assert_eq!(clip.connected_group_id.as_deref(), Some("grp-1"));
+        assert_eq!(clip.text.as_ref().unwrap().box_enabled, Some(true));
+        assert_eq!(clip.modifiers.as_ref().unwrap().len(), 2);
+        assert_eq!(
+            clip.modifiers.as_ref().unwrap()[0].modifier_type,
+            StripModifierType::ColorBalance
+        );
+        assert_eq!(
+            clip.meta_clips.as_ref().unwrap()[0].color_tag,
+            Some(StripColorTag::Pink)
+        );
+
+        let serialized = serde_json::to_string(&manifest).unwrap();
+        let round_tripped: ProjectManifest = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(manifest, round_tripped);
     }
 }

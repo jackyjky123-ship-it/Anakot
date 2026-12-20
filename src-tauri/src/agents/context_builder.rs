@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::models::agent::AgentPromptRequest;
 use crate::models::project::{
-    Clip, PropFieldType, PropValue, ProjectManifest, TemplateMeta, Track, TrackKind,
+    channel_of_track, infer_strip_type, BlendMode, Clip, EffectStripType, PropFieldType, PropValue,
+    ProjectManifest, StripColorTag, StripFilter, StripModifierType, StripType, TemplateMeta,
+    TextAlign, TextValign, Track, TrackKind, WipeTransition,
 };
 
 pub const CONTEXT_DIR: &str = ".ai-editor";
@@ -38,6 +40,7 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
     writeln!(out).unwrap();
 
     write_tracks(&mut out, manifest);
+    write_markers(&mut out, manifest);
 
     if request.include_playhead_context {
         writeln!(out, "## Playhead").unwrap();
@@ -90,10 +93,13 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
         writeln!(out).unwrap();
     }
 
+    write_available_capabilities(&mut out);
+
     out.push_str("## Editing Skill\n");
     out.push_str(
         "Before editing, read `.ai-editor/skills/cutcode-video-editor/SKILL.md` and the relevant \
 reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
+- `sequencer-and-effects.md` — channels, strip types, effects/transitions, blend modes, modifiers, markers\n\
 - `footage-editing.md` — cutting, trimming, splitting, layering, audio, captions, reference matching\n\
 - `motion-graphics.md` — Canvas2D motion module recipes and runtime contract\n\
 - `keyframes.md` — transform, prop, and volume keyframes\n\
@@ -105,12 +111,15 @@ reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
     out.push_str(
         "Use the timeline snapshot above as the source of truth. Project state lives in `project.json`, \
 motion modules live under `motion/`, and edits should keep the project runnable in anakot.\n\n\
-Keep `project.json` valid camelCase JSON and preserve existing ids. `motion/*.ts` modules must export \
-a named `render(ctx, state)` function, stay self-contained (no imports), and be deterministic (no \
-random or clock calls). Times are seconds; keyframe `time` and motion `state.time` are clip-local. \
-Make edits directly on disk (atomic write for `project.json`) and report what changed.\n\n\
-Export facts: `motion_gfx` overlays and static `volume`/`fadeIn`/`fadeOut` are rendered in the \
-exported MP4; A/B transforms/keyframes and `volume` keyframes are preview-only.\n",
+Keep `project.json` valid camelCase JSON, preserve existing ids, and do not modify locked clips or tracks \
+unless explicitly asked. `motion/*.ts` modules must export a named `render(ctx, state)` function, stay \
+self-contained (no imports), and be deterministic (no random or clock calls). Times are seconds; keyframe \
+`time` and motion `state.time` are clip-local. Make edits directly on disk (atomic write for `project.json`) \
+and report what changed.\n\n\
+Export facts: the extended sequencer pipeline renders channels, strip types (`movie`/`image`/`color`/`text`/\
+`adjustment`/`effect`/`motion`), blend modes, modifiers, static transforms/crop/flip, and static audio \
+(`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion keyframes (transform/opacity/volume) \
+are preview-only (`motion` keyframes export via the PNG overlay pass).\n",
     );
 
     out
@@ -159,7 +168,136 @@ fn track_kind_label(kind: TrackKind) -> &'static str {
         TrackKind::BCut => "b_cut",
         TrackKind::ACut => "a_cut",
         TrackKind::Voice => "voice",
-        TrackKind::Channel => "channel",
+        TrackKind::Channel => "Channel",
+    }
+}
+
+fn strip_type_label(strip_type: StripType) -> &'static str {
+    match strip_type {
+        StripType::Movie => "movie",
+        StripType::Image => "image",
+        StripType::Sound => "sound",
+        StripType::Text => "text",
+        StripType::Color => "color",
+        StripType::Adjustment => "adjustment",
+        StripType::Effect => "effect",
+        StripType::Motion => "motion",
+        StripType::Meta => "meta",
+    }
+}
+
+fn effect_type_label(effect_type: EffectStripType) -> &'static str {
+    match effect_type {
+        EffectStripType::Crossfade => "crossfade",
+        EffectStripType::GammaCross => "gamma_cross",
+        EffectStripType::Wipe => "wipe",
+        EffectStripType::Add => "add",
+        EffectStripType::Subtract => "subtract",
+        EffectStripType::Multiply => "multiply",
+        EffectStripType::AlphaOver => "alpha_over",
+        EffectStripType::AlphaUnder => "alpha_under",
+        EffectStripType::ColorMix => "color_mix",
+        EffectStripType::Glow => "glow",
+        EffectStripType::GaussianBlur => "gaussian_blur",
+        EffectStripType::Speed => "speed",
+    }
+}
+
+fn blend_mode_label(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "normal",
+        BlendMode::AlphaOver => "alpha_over",
+        BlendMode::Add => "add",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::SoftLight => "soft_light",
+        BlendMode::HardLight => "hard_light",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::ColorDodge => "color_dodge",
+        BlendMode::ColorBurn => "color_burn",
+    }
+}
+
+fn modifier_type_label(modifier_type: StripModifierType) -> &'static str {
+    match modifier_type {
+        StripModifierType::BrightnessContrast => "brightness_contrast",
+        StripModifierType::Blur => "blur",
+        StripModifierType::ColorBalance => "color_balance",
+        StripModifierType::Curves => "curves",
+        StripModifierType::HueCorrect => "hue_correct",
+        StripModifierType::WhiteBalance => "white_balance",
+        StripModifierType::ToneMap => "tone_map",
+        StripModifierType::SoundEq => "sound_eq",
+    }
+}
+
+fn filter_label(filter: StripFilter) -> &'static str {
+    match filter {
+        StripFilter::Nearest => "nearest",
+        StripFilter::Bilinear => "bilinear",
+        StripFilter::Bicubic => "bicubic",
+    }
+}
+
+fn color_tag_label(tag: StripColorTag) -> &'static str {
+    match tag {
+        StripColorTag::None => "none",
+        StripColorTag::Red => "red",
+        StripColorTag::Orange => "orange",
+        StripColorTag::Yellow => "yellow",
+        StripColorTag::Green => "green",
+        StripColorTag::Teal => "teal",
+        StripColorTag::Blue => "blue",
+        StripColorTag::Indigo => "indigo",
+        StripColorTag::Purple => "purple",
+        StripColorTag::Pink => "pink",
+    }
+}
+
+fn wipe_transition_label(transition: WipeTransition) -> &'static str {
+    match transition {
+        WipeTransition::Single => "single",
+        WipeTransition::Double => "double",
+        WipeTransition::Iris => "iris",
+        WipeTransition::Clock => "clock",
+    }
+}
+
+fn text_align_label(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+    }
+}
+
+fn text_valign_label(valign: TextValign) -> &'static str {
+    match valign {
+        TextValign::Top => "top",
+        TextValign::Middle => "middle",
+        TextValign::Bottom => "bottom",
+    }
+}
+
+fn effective_strip_type(clip: &Clip) -> StripType {
+    clip.strip_type.unwrap_or_else(|| infer_strip_type(clip))
+}
+
+fn truncate_text(raw: &str, max_chars: usize) -> String {
+    let normalized = raw
+        .replace("\r\n", " ")
+        .replace(['\n', '\r'], " ");
+    let trimmed = normalized.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        let prefix: String = trimmed.chars().take(max_chars).collect();
+        format!("{prefix}...")
     }
 }
 
@@ -171,15 +309,24 @@ fn write_tracks(out: &mut String, manifest: &ProjectManifest) {
         return;
     }
 
-    let mut tracks: Vec<&Track> = manifest.tracks.iter().collect();
-    tracks.sort_by_key(|track| track.order);
+    let mut tracks: Vec<(&Track, i32)> = manifest
+        .tracks
+        .iter()
+        .map(|track| (track, channel_of_track(track, &manifest.tracks)))
+        .collect();
+    tracks.sort_by(|(a, ch_a), (b, ch_b)| {
+        ch_b.cmp(ch_a)
+            .then_with(|| a.order.cmp(&b.order))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
-    for track in tracks {
+    for (track, channel) in tracks {
         let flags = track_flags(track);
         if flags.is_empty() {
             writeln!(
                 out,
-                "- **{}** (`{}`, kind: {})",
+                "- **Channel {} — {}** (`{}`, kind: {})",
+                channel,
                 track.name,
                 track.id,
                 track_kind_label(track.kind)
@@ -188,7 +335,8 @@ fn write_tracks(out: &mut String, manifest: &ProjectManifest) {
         } else {
             writeln!(
                 out,
-                "- **{}** (`{}`, kind: {}, {})",
+                "- **Channel {} — {}** (`{}`, kind: {}, {})",
+                channel,
                 track.name,
                 track.id,
                 track_kind_label(track.kind),
@@ -226,6 +374,76 @@ fn write_tracks(out: &mut String, manifest: &ProjectManifest) {
     writeln!(out).unwrap();
 }
 
+fn write_markers(out: &mut String, manifest: &ProjectManifest) {
+    writeln!(out, "## Markers").unwrap();
+    let Some(markers) = manifest.markers.as_deref() else {
+        writeln!(out, "- (none)").unwrap();
+        writeln!(out).unwrap();
+        return;
+    };
+    if markers.is_empty() {
+        writeln!(out, "- (none)").unwrap();
+        writeln!(out).unwrap();
+        return;
+    }
+
+    let mut sorted: Vec<_> = markers.iter().collect();
+    sorted.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.id.cmp(&b.id)));
+    for marker in sorted {
+        if let Some(color) = marker.color.as_deref().filter(|c| !c.trim().is_empty()) {
+            writeln!(
+                out,
+                "- {}s — {} (`{}`, {})",
+                format_number(marker.time),
+                marker.name,
+                marker.id,
+                color
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                "- {}s — {} (`{}`)",
+                format_number(marker.time),
+                marker.name,
+                marker.id
+            )
+            .unwrap();
+        }
+    }
+    writeln!(out).unwrap();
+}
+
+fn write_available_capabilities(out: &mut String) {
+    writeln!(out, "## Available strip capabilities").unwrap();
+    writeln!(
+        out,
+        "- Strip types: `movie`, `image`, `sound`, `text`, `color`, `adjustment`, `effect`, `motion`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Effect types: `crossfade`, `gamma_cross`, `wipe` (`single`|`double`|`iris`|`clock`), `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`, `glow`, `gaussian_blur`, `speed`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Blend modes: `normal`, `alpha_over`, `add`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `soft_light`, `hard_light`, `difference`, `exclusion`, `color_dodge`, `color_burn`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Modifiers: `brightness_contrast` (brightness -1..1, contrast -100..100), `blur` (0..100 px)"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Filters: `nearest`, `bilinear`, `bicubic` | Color tags: `none`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`"
+    )
+    .unwrap();
+    writeln!(out).unwrap();
+}
+
 fn track_flags(track: &Track) -> String {
     let mut flags = Vec::new();
     if track.muted {
@@ -242,11 +460,19 @@ fn track_flags(track: &Track) -> String {
 
 fn write_clip_summary(out: &mut String, clip: &Clip) {
     let end = clip.timeline_start + clip.duration;
+    let strip_type = effective_strip_type(clip);
+    let type_tag = match (&clip.effect, strip_type) {
+        (Some(effect), StripType::Effect) => format!(
+            "effect/{}",
+            effect_type_label(effect.effect_type)
+        ),
+        _ => strip_type_label(strip_type).to_string(),
+    };
     let mut line = format!(
         "  - Clip `{}` \"{}\" ({}): start {}s, duration {}s, end {}s",
         clip.id,
         clip.name,
-        track_kind_label(clip.kind),
+        type_tag,
         format_number(clip.timeline_start),
         format_number(clip.duration),
         format_number(end),
@@ -257,6 +483,14 @@ fn write_clip_summary(out: &mut String, clip: &Clip) {
     if let Some(source) = &clip.source_path {
         write!(line, ", source: {}", source).unwrap();
     }
+    if let Some(blend) = clip.blend_mode {
+        if blend != BlendMode::Normal {
+            write!(line, ", blend: {}", blend_mode_label(blend)).unwrap();
+        }
+    }
+    if (clip.transform.opacity - 1.0).abs() > 1e-6 {
+        write!(line, ", opacity: {}", format_number(clip.transform.opacity)).unwrap();
+    }
     if clip.transform.x != 0.0 || clip.transform.y != 0.0 {
         write!(
             line,
@@ -266,7 +500,157 @@ fn write_clip_summary(out: &mut String, clip: &Clip) {
         )
         .unwrap();
     }
+    if let Some(effect) = &clip.effect {
+        let mut inputs = Vec::new();
+        if let Some(in1) = effect.input1.as_deref().filter(|v| !v.trim().is_empty()) {
+            inputs.push(format!("input1={in1}"));
+        }
+        if let Some(in2) = effect.input2.as_deref().filter(|v| !v.trim().is_empty()) {
+            inputs.push(format!("input2={in2}"));
+        }
+        if !inputs.is_empty() {
+            write!(
+                line,
+                ", effect: {} ({})",
+                effect_type_label(effect.effect_type),
+                inputs.join(", ")
+            )
+            .unwrap();
+        } else if strip_type != StripType::Effect {
+            write!(line, ", effect: {}", effect_type_label(effect.effect_type)).unwrap();
+        }
+    }
+    if let Some(text) = &clip.text {
+        write!(line, ", text: \"{}\"", truncate_text(&text.text, 40)).unwrap();
+    }
+    if let Some(modifiers) = &clip.modifiers {
+        if !modifiers.is_empty() {
+            let names: Vec<String> = modifiers
+                .iter()
+                .map(|m| {
+                    let name = modifier_type_label(m.modifier_type);
+                    if m.enabled {
+                        name.to_string()
+                    } else {
+                        format!("{name}(off)")
+                    }
+                })
+                .collect();
+            write!(line, ", modifiers: [{}]", names.join(", ")).unwrap();
+        }
+    }
+    if clip.locked == Some(true) {
+        line.push_str(", locked");
+    }
+    if clip.muted == Some(true) {
+        line.push_str(", muted");
+    }
     writeln!(out, "{line}").unwrap();
+}
+
+fn resolve_effect_input_labels(
+    manifest: &ProjectManifest,
+    effect_clip: &Clip,
+) -> (Option<String>, Option<String>) {
+    let Some(effect) = effect_clip.effect.as_ref() else {
+        return (None, None);
+    };
+    let required_two = !matches!(
+        effect.effect_type,
+        EffectStripType::Glow | EffectStripType::GaussianBlur | EffectStripType::Speed
+    );
+    let effect_channel = manifest
+        .tracks
+        .iter()
+        .find(|t| t.id == effect_clip.track_id)
+        .map(|t| channel_of_track(t, &manifest.tracks))
+        .unwrap_or(1);
+
+    let format_clip_ref = |id: &str, auto: bool| -> String {
+        let suffix = if auto { " (auto)" } else { "" };
+        match manifest.clips.iter().find(|c| c.id == id) {
+            Some(found) => format!("`{}` \"{}\"{suffix}", found.id, found.name),
+            None => format!("`{id}` (not found)"),
+        }
+    };
+
+    let explicit1 = effect
+        .input1
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let explicit2 = if required_two {
+        effect
+            .input2
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+    } else {
+        None
+    };
+
+    let mut label1 = explicit1.map(|id| format_clip_ref(id, false));
+    let mut label2 = explicit2.map(|id| format_clip_ref(id, false));
+
+    if label1.is_none() || (required_two && label2.is_none()) {
+        let effect_start = effect_clip.timeline_start;
+        let effect_end = effect_start + effect_clip.duration;
+        let mut candidates: Vec<(&Clip, i32)> = manifest
+            .clips
+            .iter()
+            .filter_map(|candidate| {
+                if candidate.id == effect_clip.id {
+                    return None;
+                }
+                let track = manifest.tracks.iter().find(|t| t.id == candidate.track_id)?;
+                if track.hidden {
+                    return None;
+                }
+                let ch = channel_of_track(track, &manifest.tracks);
+                if ch >= effect_channel {
+                    return None;
+                }
+                if effective_strip_type(candidate) == StripType::Sound {
+                    return None;
+                }
+                let c_start = candidate.timeline_start;
+                let c_end = c_start + candidate.duration;
+                if c_start < effect_end && c_end > effect_start {
+                    Some((candidate, ch))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        candidates.sort_by(|(a, ch_a), (b, ch_b)| {
+            ch_b.cmp(ch_a)
+                .then_with(|| a.timeline_start.total_cmp(&b.timeline_start))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut used: Vec<&str> = Vec::new();
+        if let Some(id) = explicit1 {
+            used.push(id);
+        }
+        if let Some(id) = explicit2 {
+            used.push(id);
+        }
+        let mut pick_next = || -> Option<String> {
+            for (clip, _) in &candidates {
+                if !used.contains(&clip.id.as_str()) {
+                    used.push(clip.id.as_str());
+                    return Some(format_clip_ref(&clip.id, true));
+                }
+            }
+            None
+        };
+        if label1.is_none() {
+            label1 = pick_next();
+        }
+        if required_two && label2.is_none() {
+            label2 = pick_next();
+        }
+    }
+
+    (label1, label2)
 }
 
 fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_ids: &[String]) {
@@ -284,8 +668,19 @@ fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_i
         };
         found_any = true;
         writeln!(out, "### Clip `{}`: {}", clip.id, clip.name).unwrap();
-        writeln!(out, "- Track: {}", clip.track_id).unwrap();
+        if let Some(track) = manifest.tracks.iter().find(|t| t.id == clip.track_id) {
+            let channel = channel_of_track(track, &manifest.tracks);
+            writeln!(out, "- Track: {} (Channel {})", clip.track_id, channel).unwrap();
+        } else {
+            writeln!(out, "- Track: {}", clip.track_id).unwrap();
+        }
         writeln!(out, "- Kind: {}", track_kind_label(clip.kind)).unwrap();
+        writeln!(
+            out,
+            "- Strip Type: {}",
+            strip_type_label(effective_strip_type(clip))
+        )
+        .unwrap();
         writeln!(
             out,
             "- Timing: start {}s, duration {}s, end {}s",
@@ -317,6 +712,140 @@ fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_i
             format_number(clip.transform.opacity)
         )
         .unwrap();
+        writeln!(
+            out,
+            "- Blend Mode: {}",
+            blend_mode_label(clip.blend_mode.unwrap_or_default())
+        )
+        .unwrap();
+        if clip.locked == Some(true) {
+            writeln!(out, "- Locked: true").unwrap();
+        }
+        if let Some(tag) = clip.color_tag {
+            if tag != StripColorTag::None {
+                writeln!(out, "- Color Tag: {}", color_tag_label(tag)).unwrap();
+            }
+        }
+        if let Some(filter) = clip.filter {
+            writeln!(out, "- Filter: {}", filter_label(filter)).unwrap();
+        }
+        if clip.flip_x == Some(true) || clip.flip_y == Some(true) {
+            writeln!(
+                out,
+                "- Flip: flipX={}, flipY={}",
+                clip.flip_x.unwrap_or(false),
+                clip.flip_y.unwrap_or(false)
+            )
+            .unwrap();
+        }
+        if let Some(crop) = &clip.crop {
+            writeln!(
+                out,
+                "- Crop: left={}, right={}, top={}, bottom={}",
+                format_number(crop.left),
+                format_number(crop.right),
+                format_number(crop.top),
+                format_number(crop.bottom)
+            )
+            .unwrap();
+        }
+        if clip.saturation.is_some() || clip.multiply.is_some() {
+            writeln!(
+                out,
+                "- Color Adjust: saturation={}, multiply={}",
+                format_number(clip.saturation.unwrap_or(1.0)),
+                format_number(clip.multiply.unwrap_or(1.0))
+            )
+            .unwrap();
+        }
+        if let Some(effect) = &clip.effect {
+            let mut details = vec![format!("type={}", effect_type_label(effect.effect_type))];
+            if let Some(power) = effect.power {
+                details.push(format!("power={}", format_number(power)));
+            }
+            if let Some(angle) = effect.angle {
+                details.push(format!("angle={}", format_number(angle)));
+            }
+            if let Some(transition) = effect.transition {
+                details.push(format!("transition={}", wipe_transition_label(transition)));
+            }
+            if let Some(blur) = effect.blur {
+                details.push(format!("blur={}", format_number(blur)));
+            }
+            if let Some(speed) = effect.speed {
+                details.push(format!("speed={}", format_number(speed)));
+            }
+            writeln!(out, "- Effect: {}", details.join(", ")).unwrap();
+            let (in1, in2) = resolve_effect_input_labels(manifest, clip);
+            if let Some(label) = in1 {
+                writeln!(out, "  - Input 1: {}", label).unwrap();
+            }
+            if let Some(label) = in2 {
+                writeln!(out, "  - Input 2: {}", label).unwrap();
+            }
+        }
+        if let Some(text) = &clip.text {
+            let mut details = vec![
+                format!("text=\"{}\"", text.text.replace('\n', "\\n")),
+                format!("size={}", format_number(text.size)),
+                format!("color={}", text.color),
+                format!("align={}", text_align_label(text.align)),
+            ];
+            if let Some(valign) = text.valign {
+                details.push(format!("valign={}", text_valign_label(valign)));
+            }
+            if let Some(wrap_width) = text.wrap_width {
+                details.push(format!("wrapWidth={}", format_number(wrap_width)));
+            }
+            if let Some(outline) = &text.outline {
+                details.push(format!(
+                    "outline={}px {}",
+                    format_number(outline.width),
+                    outline.color
+                ));
+            }
+            if let Some(shadow) = &text.shadow {
+                details.push(format!(
+                    "shadow=({}, {}, blur {} {})",
+                    format_number(shadow.dx),
+                    format_number(shadow.dy),
+                    format_number(shadow.blur),
+                    shadow.color
+                ));
+            }
+            writeln!(out, "- Text: {}", details.join(", ")).unwrap();
+        }
+        if let Some(modifiers) = &clip.modifiers {
+            if !modifiers.is_empty() {
+                writeln!(out, "- Modifiers:").unwrap();
+                for modifier in modifiers {
+                    let mut params = Vec::new();
+                    if let Some(b) = modifier.brightness {
+                        params.push(format!("brightness={}", format_number(b)));
+                    }
+                    if let Some(c) = modifier.contrast {
+                        params.push(format!("contrast={}", format_number(c)));
+                    }
+                    if let Some(blur) = modifier.blur {
+                        params.push(format!("blur={}", format_number(blur)));
+                    }
+                    let param_str = if params.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {}", params.join(", "))
+                    };
+                    writeln!(
+                        out,
+                        "  - `{}` ({}, enabled={}{})",
+                        modifier.id,
+                        modifier_type_label(modifier.modifier_type),
+                        modifier.enabled,
+                        param_str
+                    )
+                    .unwrap();
+                }
+            }
+        }
         writeln!(
             out,
             "- Audio: volume={}, muted={}, fadeIn={}, fadeOut={}",
@@ -534,6 +1063,18 @@ mod tests {
                     crop: None,
                     saturation: None,
                     multiply: None,
+                    meta_clips: None,
+                    connected_group_id: None,
+                    reverse_frames: None,
+                    pan: None,
+                    show_waveform: None,
+                    sound_offset: None,
+                    hold_start: None,
+                    hold_end: None,
+                    color_width: None,
+                    color_height: None,
+                    multiply_alpha: None,
+                    strobe: None,
                 },
                 Clip {
                     id: "clip-2".to_string(),
@@ -569,6 +1110,18 @@ mod tests {
                     crop: None,
                     saturation: None,
                     multiply: None,
+                    meta_clips: None,
+                    connected_group_id: None,
+                    reverse_frames: None,
+                    pan: None,
+                    show_waveform: None,
+                    sound_offset: None,
+                    hold_start: None,
+                    hold_end: None,
+                    color_width: None,
+                    color_height: None,
+                    multiply_alpha: None,
+                    strobe: None,
                 },
             ],
             templates: vec![TemplateMeta {
@@ -593,6 +1146,10 @@ mod tests {
                 tags: Some(vec!["lower-third".to_string()]),
             }],
             markers: None,
+            start_frame: None,
+            end_frame: None,
+            preview_range: None,
+            color_management: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         }
@@ -718,5 +1275,327 @@ mod tests {
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("Demo Video"));
         assert!(content.contains("## Playhead"));
+    }
+
+    #[test]
+    fn context_markdown_includes_channel_labels_markers_and_capabilities() {
+        let request = sample_request();
+        let md = build_context_markdown(&request);
+
+        // Derived channels from legacy orders (Motion GFX order 0 -> Channel 2, Voice order 3 -> Channel 1).
+        assert!(md.contains("Channel 2 — Motion GFX"));
+        assert!(md.contains("Channel 1 — Voice"));
+        assert!(md.contains("## Markers\n- (none)"));
+        assert!(md.contains("## Available strip capabilities"));
+        assert!(md.contains("`crossfade`"));
+        assert!(md.contains("`screen`"));
+        assert!(md.contains("`brightness_contrast`"));
+        assert!(md.contains("sequencer-and-effects.md"));
+    }
+
+    #[test]
+    fn context_markdown_renders_sequencer_strips_effects_modifiers_and_markers() {
+        use crate::models::project::{
+            Marker, StripCrop, StripEffect, StripModifier, TextOutline, TextShadow, TextStripData,
+        };
+
+        let mut request = sample_request();
+        request.manifest.tracks = vec![
+            Track {
+                id: "ch-1".to_string(),
+                kind: TrackKind::Channel,
+                name: "Base".to_string(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 2,
+                channel: Some(1),
+            },
+            Track {
+                id: "ch-2".to_string(),
+                kind: TrackKind::Channel,
+                name: "Overlay".to_string(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 1,
+                channel: Some(2),
+            },
+            Track {
+                id: "ch-3".to_string(),
+                kind: TrackKind::Channel,
+                name: "Effects".to_string(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 0,
+                channel: Some(3),
+            },
+        ];
+        request.manifest.clips = vec![
+            Clip {
+                id: "clip-a".to_string(),
+                track_id: "ch-1".to_string(),
+                kind: TrackKind::Channel,
+                name: "Shot A".to_string(),
+                timeline_start: 0.0,
+                duration: 5.0,
+                source_path: Some("assets/a-cut/a.mp4".to_string()),
+                source_in: 0.0,
+                source_duration: Some(8.0),
+                motion_module: None,
+                props: None,
+                transform: ClipTransform::default(),
+                volume: 1.0,
+                muted: Some(true),
+                fade_in: None,
+                fade_out: None,
+                waveform_peaks: None,
+                keyframes: None,
+                color: None,
+                notes: None,
+                strip_type: Some(StripType::Movie),
+                blend_mode: None,
+                locked: Some(true),
+                color_tag: Some(StripColorTag::Blue),
+                effect: None,
+                text: None,
+                modifiers: None,
+                filter: None,
+                flip_x: None,
+                flip_y: None,
+                crop: None,
+                saturation: None,
+                multiply: None,
+                meta_clips: None,
+                connected_group_id: None,
+                reverse_frames: None,
+                pan: None,
+                show_waveform: None,
+                sound_offset: None,
+                hold_start: None,
+                hold_end: None,
+                color_width: None,
+                color_height: None,
+                multiply_alpha: None,
+                strobe: None,
+            },
+            Clip {
+                id: "clip-title".to_string(),
+                track_id: "ch-2".to_string(),
+                kind: TrackKind::Channel,
+                name: "Title".to_string(),
+                timeline_start: 1.0,
+                duration: 4.0,
+                source_path: None,
+                source_in: 0.0,
+                source_duration: None,
+                motion_module: None,
+                props: None,
+                transform: ClipTransform {
+                    opacity: 0.6,
+                    ..ClipTransform::default()
+                },
+                volume: 1.0,
+                muted: None,
+                fade_in: None,
+                fade_out: None,
+                waveform_peaks: None,
+                keyframes: None,
+                color: None,
+                notes: None,
+                strip_type: Some(StripType::Text),
+                blend_mode: Some(BlendMode::Screen),
+                locked: None,
+                color_tag: Some(StripColorTag::Yellow),
+                effect: None,
+                text: Some(TextStripData {
+                    text: "A very long headline text that should definitely be truncated in the compact track summary".to_string(),
+                    size: 64.0,
+                    color: "#FFFFFF".to_string(),
+                    align: TextAlign::Center,
+                    valign: Some(TextValign::Middle),
+                    wrap_width: Some(1200.0),
+                    outline: Some(TextOutline {
+                        width: 2.0,
+                        color: "#000000".to_string(),
+                    }),
+                    shadow: Some(TextShadow {
+                        dx: 2.0,
+                        dy: 4.0,
+                        blur: 6.0,
+                        color: "#00000080".to_string(),
+                    }),
+                    font_family: None,
+                    bold: None,
+                    italic: None,
+                    box_enabled: None,
+                    box_color: None,
+                    box_margin: None,
+                }),
+                modifiers: Some(vec![
+                    StripModifier {
+                        id: "mod-1".to_string(),
+                        modifier_type: StripModifierType::BrightnessContrast,
+                        enabled: true,
+                        name: None,
+                        mask_influence: None,
+                        brightness: Some(0.15),
+                        contrast: Some(20.0),
+                        blur: None,
+                        lift: None,
+                        gamma: None,
+                        gain: None,
+                        hue_shift: None,
+                        sat_shift: None,
+                        val_shift: None,
+                        white_color: None,
+                        tone_key: None,
+                        eq_bands: None,
+                    },
+                    StripModifier {
+                        id: "mod-2".to_string(),
+                        modifier_type: StripModifierType::Blur,
+                        enabled: false,
+                        name: None,
+                        mask_influence: None,
+                        brightness: None,
+                        contrast: None,
+                        blur: Some(6.0),
+                        lift: None,
+                        gamma: None,
+                        gain: None,
+                        hue_shift: None,
+                        sat_shift: None,
+                        val_shift: None,
+                        white_color: None,
+                        tone_key: None,
+                        eq_bands: None,
+                    },
+                ]),
+                filter: Some(StripFilter::Bicubic),
+                flip_x: Some(true),
+                flip_y: Some(false),
+                crop: Some(StripCrop {
+                    left: 0.1,
+                    right: 0.1,
+                    top: 0.0,
+                    bottom: 0.0,
+                }),
+                saturation: Some(1.2),
+                multiply: Some(0.95),
+                meta_clips: None,
+                connected_group_id: None,
+                reverse_frames: None,
+                pan: None,
+                show_waveform: None,
+                sound_offset: None,
+                hold_start: None,
+                hold_end: None,
+                color_width: None,
+                color_height: None,
+                multiply_alpha: None,
+                strobe: None,
+            },
+            Clip {
+                id: "clip-fx".to_string(),
+                track_id: "ch-3".to_string(),
+                kind: TrackKind::Channel,
+                name: "Crossfade FX".to_string(),
+                timeline_start: 2.0,
+                duration: 1.5,
+                source_path: None,
+                source_in: 0.0,
+                source_duration: None,
+                motion_module: None,
+                props: None,
+                transform: ClipTransform::default(),
+                volume: 1.0,
+                muted: None,
+                fade_in: None,
+                fade_out: None,
+                waveform_peaks: None,
+                keyframes: None,
+                color: None,
+                notes: None,
+                strip_type: Some(StripType::Effect),
+                blend_mode: None,
+                locked: None,
+                color_tag: None,
+                effect: Some(StripEffect {
+                    effect_type: EffectStripType::Crossfade,
+                    power: Some(1.0),
+                    angle: None,
+                    transition: None,
+                    blur: None,
+                    speed: None,
+                    input1: Some("clip-a".to_string()),
+                    input2: Some("clip-title".to_string()),
+                }),
+                text: None,
+                modifiers: None,
+                filter: None,
+                flip_x: None,
+                flip_y: None,
+                crop: None,
+                saturation: None,
+                multiply: None,
+                meta_clips: None,
+                connected_group_id: None,
+                reverse_frames: None,
+                pan: None,
+                show_waveform: None,
+                sound_offset: None,
+                hold_start: None,
+                hold_end: None,
+                color_width: None,
+                color_height: None,
+                multiply_alpha: None,
+                strobe: None,
+            },
+        ];
+        request.manifest.markers = Some(vec![
+            Marker {
+                id: "m-2".to_string(),
+                name: "Outro".to_string(),
+                time: 4.5,
+                color: None,
+            },
+            Marker {
+                id: "m-1".to_string(),
+                name: "Beat".to_string(),
+                time: 1.25,
+                color: Some("#F59E0B".to_string()),
+            },
+        ]);
+        request.selected_clip_ids = vec!["clip-title".to_string(), "clip-fx".to_string()];
+
+        let md = build_context_markdown(&request);
+
+        assert!(md.contains("Channel 3 — Effects"));
+        assert!(md.contains("kind: Channel"));
+        assert!(md.contains("(effect/crossfade)"));
+        assert!(md.contains("blend: screen"));
+        assert!(md.contains("opacity: 0.6"));
+        assert!(md.contains("modifiers: [brightness_contrast, blur(off)]"));
+        assert!(md.contains(", locked, muted"));
+        assert!(md.contains("text: \"A very long headline text that should de...\""));
+        assert!(md.contains("effect: crossfade (input1=clip-a, input2=clip-title)"));
+
+        // Selected clip details include new fields & resolved effect input names.
+        assert!(md.contains("- Strip Type: text"));
+        assert!(md.contains("- Blend Mode: screen"));
+        assert!(md.contains("- Color Tag: yellow"));
+        assert!(md.contains("- Filter: bicubic"));
+        assert!(md.contains("- Flip: flipX=true, flipY=false"));
+        assert!(md.contains("- Crop: left=0.1, right=0.1, top=0, bottom=0"));
+        assert!(md.contains("- Color Adjust: saturation=1.2, multiply=0.95"));
+        assert!(md.contains("- Input 1: `clip-a` \"Shot A\""));
+        assert!(md.contains("- Input 2: `clip-title` \"Title\""));
+
+        // Markers sorted ascending by time.
+        let beat_pos = md.find("1.25s — Beat").expect("Beat marker present");
+        let outro_pos = md.find("4.5s — Outro").expect("Outro marker present");
+        assert!(beat_pos < outro_pos);
     }
 }

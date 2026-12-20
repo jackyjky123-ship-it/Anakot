@@ -10,15 +10,19 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { useAgentActivityStore } from "../store/useAgentActivityStore";
 import { useEditorStore } from "../store/useEditorStore";
 import { DEMO_PROJECT_ID } from "../templates/demoProject";
+import type { AgentChatEvent } from "../types/agent";
 import type { MotionFileEntry, ProjectManifest } from "../types/project";
 
 const bridgeMock = vi.hoisted(() => ({
   externalUpdateHandlers: new Set<(manifest: ProjectManifest) => void>(),
   motionFileHandlers: new Set<(entry: MotionFileEntry) => void>(),
+  chatEventHandlers: new Set<(event: AgentChatEvent) => void>(),
   saveProject: vi.fn(async () => "/tmp/cutcode-demo/project.json"),
   readMotionFiles: vi.fn(async () => [] as MotionFileEntry[]),
+  agentSendPrompt: vi.fn(async (req: { runId?: string }) => req.runId ?? "run-demo-1"),
 }));
 
 // Terminal needs a DOM/canvas backend that jsdom does not provide.
@@ -51,6 +55,7 @@ vi.mock("../lib/tauriBridge", async (importOriginal) => {
     ...actual,
     saveProject: bridgeMock.saveProject,
     readMotionFiles: bridgeMock.readMotionFiles,
+    agentSendPrompt: bridgeMock.agentSendPrompt,
     onProjectExternalUpdate: vi.fn(
       (handler: (manifest: ProjectManifest) => void) => {
         bridgeMock.externalUpdateHandlers.add(handler);
@@ -63,6 +68,12 @@ vi.mock("../lib/tauriBridge", async (importOriginal) => {
       bridgeMock.motionFileHandlers.add(handler);
       return Promise.resolve(() => {
         bridgeMock.motionFileHandlers.delete(handler);
+      });
+    }),
+    onAgentChatEvent: vi.fn((handler: (event: AgentChatEvent) => void) => {
+      bridgeMock.chatEventHandlers.add(handler);
+      return Promise.resolve(() => {
+        bridgeMock.chatEventHandlers.delete(handler);
       });
     }),
   };
@@ -79,10 +90,13 @@ function renderStudio() {
 describe("anakot AppIntegration", () => {
   beforeEach(() => {
     useEditorStore.getState().reset();
+    useAgentActivityStore.getState().reset();
     bridgeMock.externalUpdateHandlers.clear();
     bridgeMock.motionFileHandlers.clear();
+    bridgeMock.chatEventHandlers.clear();
     bridgeMock.saveProject.mockClear();
     bridgeMock.readMotionFiles.mockClear();
+    bridgeMock.agentSendPrompt.mockClear();
 
     // jsdom lacks canvas/media implementations; guard so components take
     // their real browser fallback paths without noisy console errors.
@@ -384,5 +398,119 @@ describe("anakot AppIntegration", () => {
     expect(
       await screen.findByRole("option", { name: "motion/agent-glow.ts" }),
     ).toBeInTheDocument();
+  });
+
+  it("renders demo markers on the ruler, channel numbers, and Effect Strip properties when selecting an effect strip", () => {
+    renderStudio();
+
+    const timeline = screen.getByTestId("timeline-panel");
+    expect(within(timeline).getByRole("button", { name: "Marker Hook" })).toBeInTheDocument();
+    expect(within(timeline).getByRole("button", { name: "Marker Beat" })).toBeInTheDocument();
+
+    // Channels 4..1 are shown on the four default tracks.
+    expect(within(timeline).getByTestId("track-row-motion_gfx")).toHaveTextContent("4");
+    expect(within(timeline).getByTestId("track-row-b_cut")).toHaveTextContent("3");
+    expect(within(timeline).getByTestId("track-row-a_cut")).toHaveTextContent("2");
+    expect(within(timeline).getByTestId("track-row-voice")).toHaveTextContent("1");
+
+    // Selecting the demo crossfade effect strip opens the Effect Strip section in the right inspector.
+    act(() => {
+      useEditorStore.getState().selectClip("clip-demo-crossfade");
+    });
+
+    const inspector = screen.getByTestId("right-studio-panel");
+    expect(within(inspector).getByText("Effect Strip")).toBeInTheDocument();
+    expect(within(inspector).getByTestId("effect-type-label")).toHaveTextContent(
+      "Crossfade",
+    );
+    expect(within(inspector).getByText("Host A-Roll")).toBeInTheDocument();
+    expect(within(inspector).getByText("Screen Capture")).toBeInTheDocument();
+  });
+
+  it("creates a color strip from Timeline Add -> Color and updates active clip count", () => {
+    renderStudio();
+
+    const before = clipCount();
+    const timeline = screen.getByTestId("timeline-panel");
+    fireEvent.click(within(timeline).getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Color" }));
+
+    expect(clipCount()).toBe(before + 1);
+    const clips = useEditorStore.getState().manifest?.clips ?? [];
+    const added = clips[clips.length - 1];
+    expect(added.stripType).toBe("color");
+    expect(useEditorStore.getState().selectedClipIds).toContain(added.id);
+  });
+
+  it("renders Claude Desktop-style user bubbles and assistant prose rows in the left AI chat transcript", async () => {
+    renderStudio();
+
+    await waitFor(() => {
+      expect(bridgeMock.chatEventHandlers.size).toBeGreaterThan(0);
+    });
+
+    const workbench = screen.getByLabelText("AI Workbench");
+    const promptInput = within(workbench).getByLabelText("Prompt");
+    fireEvent.change(promptInput, {
+      target: { value: "Drop a marker at the playhead named 'Beat'" },
+    });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /send prompt/i }),
+    );
+
+    await waitFor(() => {
+      expect(bridgeMock.agentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const runId =
+      (bridgeMock.agentSendPrompt.mock.calls[0]?.[0] as { runId?: string })
+        ?.runId ?? "run-demo-1";
+
+    // Switch back to Assistant tab (LeftWorkbenchPanel brings Terminal forward on run start).
+    fireEvent.click(within(workbench).getByRole("tab", { name: "Assistant" }));
+
+    act(() => {
+      const timestamp = "2026-12-20T00:00:00Z";
+      for (const handler of bridgeMock.chatEventHandlers) {
+        handler({ runId, providerId: "claude", kind: "started", timestamp });
+        handler({
+          runId,
+          providerId: "claude",
+          kind: "tool_use",
+          toolName: "Edit",
+          text: "project.json — adding marker 'Beat'",
+          timestamp,
+        });
+        handler({
+          runId,
+          providerId: "claude",
+          kind: "delta",
+          text: "Added marker 'Beat' at the playhead.",
+          timestamp,
+        });
+        handler({
+          runId,
+          providerId: "claude",
+          kind: "completed",
+          timestamp,
+        });
+      }
+    });
+
+    const userRow = await within(workbench).findByTestId("transcript-user-row");
+    expect(userRow).toHaveClass("justify-end");
+    expect(userRow).not.toHaveTextContent(">");
+    expect(userRow).toHaveTextContent(
+      "Drop a marker at the playhead named 'Beat'",
+    );
+
+    const assistantRow = within(workbench).getByTestId(
+      "transcript-assistant-row",
+    );
+    expect(assistantRow).not.toHaveTextContent("⏺");
+    expect(assistantRow).toHaveTextContent("Claude Code");
+    expect(assistantRow).toHaveTextContent("Edit");
+    expect(assistantRow).toHaveTextContent(
+      "Added marker 'Beat' at the playhead.",
+    );
   });
 });

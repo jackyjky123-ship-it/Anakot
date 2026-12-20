@@ -743,6 +743,9 @@ describe("Task 03 — snap settings", () => {
         snapToMarkers: true,
         snapToCurrentFrame: false,
         ignoreMuted: false,
+        snapToFrameRange: false,
+        allChannels: true,
+        ignoreSound: false,
       });
       useEditorStore.getState().setSnapSetting("ignoreMuted", true);
       expect(useEditorStore.getState().snapSettings.ignoreMuted).toBe(true);
@@ -752,6 +755,9 @@ describe("Task 03 — snap settings", () => {
         snapToMarkers: true,
         snapToCurrentFrame: false,
         ignoreMuted: true,
+        snapToFrameRange: false,
+        allChannels: true,
+        ignoreSound: false,
       });
       // Does not touch manifest or history.
       expect(useEditorStore.getState().canUndo()).toBe(false);
@@ -1292,6 +1298,272 @@ describe("Task 03 — markers, locks, normalized invariant", () => {
     state.setClipLocked("a", true);
     state.updateMarker("m", { name: "x" });
     state.deleteMarker("m");
+    state.renameTrack("track-bcut", "Renamed");
     expect(useEditorStore.getState().manifest).toBeNull();
+  });
+
+  it("renameTrack renames a track with undo/redo and ignores empty or no-op names", () => {
+    load([]);
+    const pastBefore = useEditorStore.getState().history.past.length;
+
+    useEditorStore.getState().renameTrack("track-bcut", "   ");
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore);
+
+    useEditorStore.getState().renameTrack("track-bcut", "  Overlay Footage  ");
+    expect(
+      useEditorStore
+        .getState()
+        .manifest?.tracks.find((track) => track.id === "track-bcut")?.name
+    ).toBe("Overlay Footage");
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore + 1);
+
+    // Repeating same name is a no-op
+    useEditorStore.getState().renameTrack("track-bcut", "Overlay Footage");
+    expect(useEditorStore.getState().history.past.length).toBe(pastBefore + 1);
+
+    // Undo restores previous name
+    useEditorStore.getState().undo();
+    expect(
+      useEditorStore
+        .getState()
+        .manifest?.tracks.find((track) => track.id === "track-bcut")?.name
+    ).toBe("b_cut");
+  });
+});
+
+describe("Wave A — Blender VSE state, selection, operators & auto-keying", () => {
+  it("tracks activeClipId across multi-select, selectedHandle, and VSE UI preferences", () => {
+    load([
+      makeClip({ id: "a", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "b", timelineStart: 3, duration: 2 }),
+    ]);
+
+    const store = useEditorStore.getState();
+    store.selectClip("a");
+    expect(useEditorStore.getState().activeClipId).toBe("a");
+
+    store.selectClip("b", true);
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a", "b"]);
+    expect(useEditorStore.getState().activeClipId).toBe("b");
+
+    store.selectHandle({ clipId: "a", side: "right" });
+    expect(useEditorStore.getState().selectedHandle).toEqual({
+      clipId: "a",
+      side: "right",
+    });
+
+    store.setOverlapMode("overwrite");
+    store.setSequencerOverlay("showSeconds", false);
+    store.setPreviewDisplayMode("luma_waveform");
+    store.setPreviewChannelView("alpha");
+    store.setPreviewSoloChannel(2);
+    store.setPreviewOverlay("safeAreas", true);
+    store.setShowGizmos(false);
+    store.setCursor2D({ x: 120, y: -40 });
+    store.setPlaybackReverse(true);
+    store.setPlaybackSync("drop_frames");
+    store.setAudioScrubbing(false);
+    store.setFollowPlayhead(true);
+    store.setActiveWorkspace("rendering");
+    store.setToolMode("blade");
+
+    const next = useEditorStore.getState();
+    expect(next.overlapMode).toBe("overwrite");
+    expect(next.sequencerOverlays.showSeconds).toBe(false);
+    expect(next.previewDisplayMode).toBe("luma_waveform");
+    expect(next.previewChannelView).toBe("alpha");
+    expect(next.previewSoloChannel).toBe(2);
+    expect(next.previewOverlays.safeAreas).toBe(true);
+    expect(next.showGizmos).toBe(false);
+    expect(next.cursor2D).toEqual({ x: 120, y: -40 });
+    expect(next.playbackReverse).toBe(true);
+    expect(next.playbackSync).toBe("drop_frames");
+    expect(next.audioScrubbing).toBe(false);
+    expect(next.followPlayhead).toBe(true);
+    expect(next.activeWorkspace).toBe("rendering");
+    expect(next.toolMode).toBe("blade");
+  });
+
+  it("supports selection operators, navigation jumps, mute/lock, and scene/previewRange settings", () => {
+    load([
+      makeClip({
+        id: "a",
+        trackId: "track-bcut",
+        timelineStart: 0,
+        duration: 2,
+        colorTag: "red",
+        keyframes: { opacity: [{ id: "k1", time: 1, value: 0.5, easing: "linear" }] },
+      }),
+      makeClip({
+        id: "b",
+        trackId: "track-acut",
+        timelineStart: 4,
+        duration: 2,
+        colorTag: "red",
+      }),
+      makeClip({
+        id: "c",
+        trackId: "track-bcut",
+        timelineStart: 8,
+        duration: 2,
+        colorTag: "blue",
+      }),
+    ]);
+
+    const s = useEditorStore.getState();
+    s.selectAllClips();
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a", "b", "c"]);
+
+    s.selectClip("a");
+    s.invertSelection();
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["b", "c"]);
+
+    s.setCurrentTime(3);
+    s.selectSideOfPlayhead("left");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a"]);
+    s.selectSideOfPlayhead("right");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["b", "c"]);
+
+    s.selectChannelClips("track-bcut");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a", "c"]);
+
+    s.selectClip("a");
+    s.selectGroupedClips("color_tag");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a", "b"]);
+
+    s.boxSelectClips({ startTime: 3.5, endTime: 6.5 });
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["b"]);
+
+    // Jump strip edge & keyframe
+    s.setCurrentTime(0);
+    s.jumpStripEdge("next");
+    expect(useEditorStore.getState().currentTime).toBe(2);
+    s.jumpStripEdge("prev");
+    expect(useEditorStore.getState().currentTime).toBe(0);
+
+    s.selectAllClips();
+    s.jumpKeyframe("next");
+    expect(useEditorStore.getState().currentTime).toBe(1);
+
+    // Mute / lock
+    s.selectClip("a");
+    s.muteSelectedClips();
+    expect(useEditorStore.getState().manifest?.clips[0].muted).toBe(true);
+    s.unmuteSelectedClips();
+    expect(useEditorStore.getState().manifest?.clips[0].muted).toBe(false);
+    s.muteUnselectedClips();
+    expect(useEditorStore.getState().manifest?.clips[1].muted).toBe(true);
+    expect(useEditorStore.getState().manifest?.clips[0].muted).toBe(false);
+
+    s.lockSelectedClips();
+    expect(useEditorStore.getState().manifest?.clips[0].locked).toBe(true);
+    s.unlockSelectedClips();
+    expect(useEditorStore.getState().manifest?.clips[0].locked).toBe(false);
+
+    // Scene settings & preview range (undoable)
+    s.updateSceneSettings({
+      width: 3840,
+      height: 2160,
+      fps: 24,
+      startFrame: 1,
+      endFrame: 250,
+      colorManagement: { viewTransform: "agx", exposure: 0.5, gamma: 1.1 },
+    });
+    expect(useEditorStore.getState().manifest?.width).toBe(3840);
+    expect(useEditorStore.getState().manifest?.startFrame).toBe(1);
+    expect(useEditorStore.getState().manifest?.colorManagement?.viewTransform).toBe("agx");
+
+    s.setPreviewRange(1, 5, true);
+    expect(useEditorStore.getState().manifest?.previewRange).toEqual({
+      enabled: true,
+      start: 1,
+      end: 5,
+    });
+    s.clearPreviewRange();
+    expect(useEditorStore.getState().manifest?.previewRange).toBeUndefined();
+    s.undo();
+    expect(useEditorStore.getState().manifest?.previewRange?.end).toBe(5);
+  });
+
+  it("wires undoable ripple/gap/slip/fade/meta/modifier/connect actions and auto-keying", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-bcut", timelineStart: 0, duration: 2, sourceDuration: 10 }),
+      makeClip({ id: "b", trackId: "track-bcut", timelineStart: 2, duration: 2 }),
+      makeClip({ id: "c", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+    ]);
+
+    const s = useEditorStore.getState();
+
+    // Connect / disconnect
+    s.selectClip(["a", "b"]);
+    s.connectSelectedClips();
+    const gid = useEditorStore.getState().manifest?.clips[0].connectedGroupId;
+    expect(gid).toBeTruthy();
+    expect(useEditorStore.getState().manifest?.clips[1].connectedGroupId).toBe(gid);
+    s.disconnectSelectedClips();
+    expect(useEditorStore.getState().manifest?.clips[0].connectedGroupId).toBeUndefined();
+
+    // Slip & fade
+    s.slipClip("a", 1.5);
+    expect(useEditorStore.getState().manifest?.clips[0].sourceIn).toBeCloseTo(1.5, 6);
+    s.selectClip("a");
+    s.addFadeToSelected("in", { duration: 0.5 });
+    expect(useEditorStore.getState().manifest?.clips[0].fadeIn).toBe(0.5);
+
+    // Auto-keying on transform & volume
+    s.setAutoKeying(true);
+    s.setCurrentTime(1);
+    s.updateClipTransform("a", { x: 42 });
+    s.updateClip("a", { volume: 0.6 });
+    const autoClip = useEditorStore.getState().manifest?.clips[0]!;
+    expect(autoClip.keyframes?.x?.some((k) => k.time === 1 && k.value === 42)).toBe(true);
+    expect(autoClip.keyframes?.volume?.some((k) => k.time === 1 && k.value === 0.6)).toBe(true);
+    s.setAutoKeying(false);
+
+    // Modifiers reorder & copy
+    const m1 = s.addClipModifier("a", "color_balance")!;
+    const m2 = s.addClipModifier("a", "blur")!;
+    s.reorderClipModifier("a", 0, 1);
+    expect(
+      useEditorStore.getState().manifest?.clips[0].modifiers?.map((m) => m.id)
+    ).toEqual([m2.id, m1.id]);
+    s.copyModifiersToSelected("a", ["a", "b"]);
+    expect(useEditorStore.getState().manifest?.clips[1].modifiers).toHaveLength(2);
+
+    // Meta strip make / toggle / unmeta
+    s.selectClip(["a", "b"]);
+    const meta = s.makeMetaStrip();
+    expect(meta?.stripType).toBe("meta");
+    s.toggleMetaEdit(meta!.id);
+    expect(useEditorStore.getState().activeMetaClipId).toBe(meta!.id);
+    s.toggleMetaEdit();
+    expect(useEditorStore.getState().activeMetaClipId).toBeNull();
+    s.unmetaStrip(meta!.id);
+    expect(useEditorStore.getState().manifest?.clips.some((c) => c.id === "a")).toBe(true);
+
+    // Snap to playhead, ripple delete, insert/remove gap
+    s.selectClip("b");
+    s.rippleDeleteSelected();
+    expect(
+      useEditorStore.getState().manifest?.clips.find((c) => c.id === "c")?.timelineStart
+    ).toBeCloseTo(2, 6);
+
+    s.setCurrentTime(2);
+    s.insertGapAtPlayhead(3);
+    expect(
+      useEditorStore.getState().manifest?.clips.find((c) => c.id === "c")?.timelineStart
+    ).toBeCloseTo(5, 6);
+
+    s.setCurrentTime(3);
+    s.removeGapAtPlayhead();
+    expect(
+      useEditorStore.getState().manifest?.clips.find((c) => c.id === "c")?.timelineStart
+    ).toBeCloseTo(2, 6);
+
+    s.selectClip("c");
+    s.snapSelectedToPlayhead(1);
+    expect(
+      useEditorStore.getState().manifest?.clips.find((c) => c.id === "c")?.timelineStart
+    ).toBeCloseTo(1, 6);
   });
 });

@@ -383,17 +383,70 @@ describe("VideoStage & PreviewPanel", () => {
     expect(hud).toHaveTextContent(/active/);
 
     const rail = screen.getByRole("toolbar", { name: "Viewport tools" });
-    fireEvent.click(within(rail).getByRole("button", { name: "Split" }));
+    const selectBtn = within(rail).getByRole("button", { name: "Select" });
+    const moveBtn = within(rail).getByRole("button", { name: "Move" });
+    const rotateBtn = within(rail).getByRole("button", { name: "Rotate" });
+    const scaleBtn = within(rail).getByRole("button", { name: "Scale" });
+    const splitBtn = within(rail).getByRole("button", { name: "Split" });
+
+    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(splitBtn);
     expect(useEditorStore.getState().toolMode).toBe("split");
-    fireEvent.click(within(rail).getByRole("button", { name: "Select" }));
+    expect(splitBtn).toHaveAttribute("aria-pressed", "true");
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(selectBtn);
+    expect(useEditorStore.getState().toolMode).toBe("select");
+    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(moveBtn);
+    expect(onFocusTransformField).toHaveBeenCalledWith("x");
+    expect(moveBtn).toHaveAttribute("aria-pressed", "true");
+    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
     expect(useEditorStore.getState().toolMode).toBe("select");
 
-    fireEvent.click(within(rail).getByRole("button", { name: "Move" }));
-    expect(onFocusTransformField).toHaveBeenCalledWith("x");
-    fireEvent.click(within(rail).getByRole("button", { name: "Rotate" }));
+    fireEvent.click(rotateBtn);
     expect(onFocusTransformField).toHaveBeenCalledWith("rotation");
-    fireEvent.click(within(rail).getByRole("button", { name: "Scale" }));
+    expect(rotateBtn).toHaveAttribute("aria-pressed", "true");
+    expect(moveBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(scaleBtn);
     expect(onFocusTransformField).toHaveBeenCalledWith("scale");
+    expect(scaleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(rotateBtn).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("supports the Blender-style View dropdown menu and Overlays toggle button", () => {
+    loadProject([makeClip({ duration: 5 })], { width: 1920, height: 1080, fps: 30 });
+    render(<PreviewPanel />);
+
+    const frame = screen.getByTestId("video-stage-frame");
+    const overlaysBtn = screen.getByRole("button", { name: "Toggle overlays" });
+    expect(overlaysBtn).toHaveAttribute("aria-pressed", "true");
+    expect(frame).toHaveAttribute("data-overlays", "true");
+
+    fireEvent.click(overlaysBtn);
+    expect(overlaysBtn).toHaveAttribute("aria-pressed", "false");
+    expect(frame).toHaveAttribute("data-overlays", "false");
+
+    // Open View menu and toggle Zoom 50%, Safe Areas, Show Overlays, Metadata HUD
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Zoom 50%" }));
+    expect(frame).toHaveAttribute("data-zoom", "50");
+
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Safe Areas" }));
+    expect(frame).toHaveAttribute("data-safe-zones", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show Overlays" }));
+    expect(frame).toHaveAttribute("data-overlays", "true");
+    expect(overlaysBtn).toHaveAttribute("aria-pressed", "true");
+
+    expect(screen.getByTestId("preview-diagnostics")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Metadata HUD" }));
+    expect(screen.queryByTestId("preview-diagnostics")).not.toBeInTheDocument();
   });
 
   it("omits the transport bar when hideTransport is set while keeping header zoom", () => {

@@ -81,7 +81,16 @@ export interface EvaluatedLayer {
   /** Compositing opacity (`state.transform.opacity`, Blender `blend_alpha`). */
   opacity: number;
   blendMode: BlendMode;
-  transform: { x: number; y: number; scale: number; rotation: number };
+  transform: {
+    x: number;
+    y: number;
+    scale: number;
+    scaleX?: number;
+    scaleY?: number;
+    rotation: number;
+    originX?: number;
+    originY?: number;
+  };
   crop: StripCrop;
   flipX: boolean;
   flipY: boolean;
@@ -93,6 +102,8 @@ export interface EvaluatedLayer {
   sources?: { input1?: EvaluatedLayer; input2?: EvaluatedLayer };
   /** True when the strip itself is muted (visuals keep `track.muted` separate). */
   muted: boolean;
+  /** True when the strip evaluates frames in reverse order. */
+  reverseFrames?: boolean;
   sourcePath?: string;
   motionModule?: string;
   text?: TextStripData;
@@ -184,8 +195,11 @@ function safeFilter(filter: StripFilter | undefined): StripFilter {
     : "bilinear";
 }
 
-function safeTransform(transform: ResolvedClipState["transform"]) {
-  return {
+function safeTransform(
+  transform: ResolvedClipState["transform"],
+  sourceTransform?: Clip["transform"]
+) {
+  const base: EvaluatedLayer["transform"] = {
     x: Number.isFinite(transform.x) ? transform.x : 0,
     y: Number.isFinite(transform.y) ? transform.y : 0,
     scale: Number.isFinite(transform.scale) && transform.scale > 0
@@ -193,6 +207,33 @@ function safeTransform(transform: ResolvedClipState["transform"]) {
       : 1,
     rotation: Number.isFinite(transform.rotation) ? transform.rotation : 0,
   };
+  if (
+    typeof sourceTransform?.scaleX === "number" &&
+    Number.isFinite(sourceTransform.scaleX) &&
+    sourceTransform.scaleX > 0
+  ) {
+    base.scaleX = sourceTransform.scaleX;
+  }
+  if (
+    typeof sourceTransform?.scaleY === "number" &&
+    Number.isFinite(sourceTransform.scaleY) &&
+    sourceTransform.scaleY > 0
+  ) {
+    base.scaleY = sourceTransform.scaleY;
+  }
+  if (
+    typeof sourceTransform?.originX === "number" &&
+    Number.isFinite(sourceTransform.originX)
+  ) {
+    base.originX = sourceTransform.originX;
+  }
+  if (
+    typeof sourceTransform?.originY === "number" &&
+    Number.isFinite(sourceTransform.originY)
+  ) {
+    base.originY = sourceTransform.originY;
+  }
+  return base;
 }
 
 function safeColorMatrix(clip: Clip): { saturation: number; multiply: number } {
@@ -561,6 +602,28 @@ export function canvasFilterFor(
         if (radius > 1e-6) {
           parts.push(`blur(${formatFilterNumber(radius)}px)`);
         }
+      } else if (mod.type === "hue_correct") {
+        const hue =
+          typeof mod.hueShift === "number" && Number.isFinite(mod.hueShift)
+            ? mod.hueShift
+            : 0;
+        const sat =
+          typeof mod.satShift === "number" && Number.isFinite(mod.satShift)
+            ? mod.satShift
+            : 0;
+        const val =
+          typeof mod.valShift === "number" && Number.isFinite(mod.valShift)
+            ? mod.valShift
+            : 0;
+        if (Math.abs(hue) > 1e-6) {
+          parts.push(`hue-rotate(${formatFilterNumber(hue)}deg)`);
+        }
+        if (Math.abs(sat) > 1e-6) {
+          parts.push(`saturate(${formatFilterNumber(Math.max(0, 1 + sat))})`);
+        }
+        if (Math.abs(val) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(Math.max(0, 1 + val))})`);
+        }
       }
     }
   }
@@ -657,10 +720,15 @@ function buildEvaluatedLayer(
   overrideLocalTime?: number
 ): EvaluatedLayer | null {
   const stripType = stripTypeOf(clip);
-  const rawLocal =
+  const duration = safeDuration(clip);
+  const rawForward =
     overrideLocalTime !== undefined
       ? overrideLocalTime
       : time - safeStart(clip);
+  const rawLocal =
+    clip.reverseFrames && overrideLocalTime === undefined && duration > 0
+      ? clamp(duration - rawForward, 0, duration)
+      : rawForward;
   const localTime = Number.isFinite(rawLocal)
     ? Object.is(rawLocal, -0)
       ? 0
@@ -669,7 +737,7 @@ function buildEvaluatedLayer(
 
   const state = resolveLayerState(clip, localTime);
   const opacity = clamp(state.transform.opacity, 0, 1);
-  const transform = safeTransform(state.transform);
+  const transform = safeTransform(state.transform, clip.transform);
   const colorMatrix = safeColorMatrix(clip);
   const canvasFilter = canvasFilterFor(clip, state);
 
@@ -695,6 +763,7 @@ function buildEvaluatedLayer(
     colorMatrix,
     canvasFilter,
     muted: Boolean(clip.muted),
+    ...(clip.reverseFrames ? { reverseFrames: true } : {}),
     ...(typeof clip.sourcePath === "string"
       ? { sourcePath: clip.sourcePath }
       : {}),
@@ -803,6 +872,146 @@ function buildEvaluatedLayer(
   return layer;
 }
 
+function flattenMetaStripLayers(
+  metaClip: Clip,
+  channel: number,
+  time: number,
+  channelStack: readonly ChannelClips[],
+  channelByTrackId: ReadonlyMap<string, number>,
+  diagnostics: SequencerDiagnostic[],
+  visiting: Set<string>
+): EvaluatedLayer[] {
+  if (visiting.has(metaClip.id)) {
+    diagnostics.push({
+      stripId: metaClip.id,
+      message: `Circular meta strip reference detected at "${metaClip.id}"`,
+    });
+    return [];
+  }
+
+  const nestedClips = Array.isArray(metaClip.metaClips)
+    ? metaClip.metaClips
+    : [];
+  if (nestedClips.length === 0) return [];
+
+  const duration = safeDuration(metaClip);
+  const forwardLocal = time - safeStart(metaClip);
+  const metaLocalTime =
+    metaClip.reverseFrames && duration > 0
+      ? clamp(duration - forwardLocal, 0, duration)
+      : forwardLocal;
+
+  const metaState = resolveLayerState(metaClip, metaLocalTime);
+  const metaOpacity = clamp(metaState.transform.opacity, 0, 1);
+  const metaMuted = Boolean(metaClip.muted);
+  const metaBlend = safeBlendMode(metaClip.blendMode);
+
+  // Order nested clips bottom-to-top using their original track channel when available.
+  const orderedNested = nestedClips
+    .map((nested, index) => ({
+      nested,
+      nestedChannel: channelByTrackId.get(nested.trackId) ?? index + 1,
+      index,
+    }))
+    .sort((a, b) => {
+      if (a.nestedChannel !== b.nestedChannel) {
+        return a.nestedChannel - b.nestedChannel;
+      }
+      return compareClipsByStartThenId(a.nested, b.nested);
+    });
+
+  // Build a local channel stack for effect strips nested inside the meta strip.
+  const nestedByTrack = new Map<string, { channel: number; clips: Clip[] }>();
+  for (const item of orderedNested) {
+    const existing = nestedByTrack.get(item.nested.trackId);
+    if (existing) {
+      existing.clips.push(item.nested);
+    } else {
+      nestedByTrack.set(item.nested.trackId, {
+        channel: item.nestedChannel,
+        clips: [item.nested],
+      });
+    }
+  }
+  const nestedStack: ChannelClips[] = Array.from(nestedByTrack.entries())
+    .sort((a, b) => a[1].channel - b[1].channel)
+    .map(([trackId, info]) => {
+      const existingTrack = channelStack.find((c) => c.track.id === trackId)?.track;
+      return {
+        track: existingTrack ?? {
+          id: trackId,
+          kind: "channel",
+          name: `Meta Channel ${info.channel}`,
+          muted: false,
+          hidden: false,
+          locked: false,
+          order: 0,
+          channel: info.channel,
+        },
+        channel: info.channel,
+        clips: info.clips,
+      };
+    });
+
+  visiting.add(metaClip.id);
+  const flattened: EvaluatedLayer[] = [];
+
+  for (const { nested } of orderedNested) {
+    if (!isStripActive(nested, metaLocalTime)) continue;
+    if (!isVisualStrip(nested)) continue;
+    const nestedType = stripTypeOf(nested);
+    if (nestedType === "meta") {
+      const subLayers = flattenMetaStripLayers(
+        nested,
+        channel,
+        metaLocalTime,
+        nestedStack,
+        channelByTrackId,
+        diagnostics,
+        visiting
+      );
+      for (const sub of subLayers) {
+        flattened.push({
+          ...sub,
+          channel,
+          opacity: clamp(sub.opacity * metaOpacity, 0, 1),
+          muted: sub.muted || metaMuted,
+          blendMode:
+            sub.blendMode === "normal" && metaBlend !== "normal"
+              ? metaBlend
+              : sub.blendMode,
+        });
+      }
+      continue;
+    }
+
+    const evaluated = buildEvaluatedLayer(
+      nested,
+      channel,
+      metaLocalTime,
+      nestedStack,
+      channelByTrackId,
+      diagnostics,
+      visiting
+    );
+    if (evaluated) {
+      flattened.push({
+        ...evaluated,
+        channel,
+        opacity: clamp(evaluated.opacity * metaOpacity, 0, 1),
+        muted: evaluated.muted || metaMuted,
+        blendMode:
+          evaluated.blendMode === "normal" && metaBlend !== "normal"
+            ? metaBlend
+            : evaluated.blendMode,
+      });
+    }
+  }
+
+  visiting.delete(metaClip.id);
+  return flattened;
+}
+
 /**
  * Pure, deterministic evaluation of a `ProjectManifest` at timeline `time`.
  * Orders renderable (non-hidden) channels bottom -> top (ascending channel),
@@ -850,6 +1059,19 @@ export function evaluateFrame(
     for (const clip of entry.clips) {
       if (!isStripActive(clip, safeTime)) continue;
       if (!isVisualStrip(clip)) continue;
+      if (stripTypeOf(clip) === "meta") {
+        const metaLayers = flattenMetaStripLayers(
+          clip,
+          entry.channel,
+          safeTime,
+          renderableChannels,
+          channelByTrackId,
+          diagnostics,
+          new Set<string>()
+        );
+        layers.push(...metaLayers);
+        continue;
+      }
       const layer = buildEvaluatedLayer(
         clip,
         entry.channel,

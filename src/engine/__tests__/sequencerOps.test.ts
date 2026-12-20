@@ -4,7 +4,10 @@ import {
   DEFAULT_STRIP_DURATION,
   addChannelToManifest,
   addEffectStripToManifest,
+  addFadeToClip,
   addMarker,
+  applyOverlapMode,
+  copyModifiersToSelected,
   createAdjustmentStrip,
   createColorStrip,
   createImageStrip,
@@ -16,11 +19,19 @@ import {
   deleteMarker,
   duplicateClips,
   findFreeChannelForRange,
+  insertGapAtTime,
+  makeMetaStrip,
   moveClipToChannel,
   nextMarker,
   normalizeClipDuration,
   prevMarker,
   removeChannelFromManifest,
+  removeGapAtTime,
+  reorderClipModifier,
+  rippleDeleteClips,
+  slipClip,
+  swapEffectInputs,
+  unmetaStrip,
   updateMarker,
 } from "../sequencerOps";
 import { channelOfTrack, normalizeManifest } from "../normalizeManifest";
@@ -562,5 +573,198 @@ describe("markers and effect-ref cleanup", () => {
     expect(fx.effect?.input2).toBe("b");
     // inputs are not mutated
     expect(clips[1].effect?.input1).toBe("a");
+  });
+
+  describe("Wave A Blender VSE pure operators", () => {
+    it("rippleDeleteClips removes clips and closes their time gap downstream", () => {
+      const manifest = makeManifest({
+        clips: [
+          makeClip({ id: "c1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+          makeClip({ id: "c2", trackId: "track-bcut", timelineStart: 2, duration: 3 }),
+          makeClip({ id: "c3", trackId: "track-bcut", timelineStart: 6, duration: 2 }),
+          makeClip({ id: "c4", trackId: "track-acut", timelineStart: 6, duration: 2 }),
+        ],
+      });
+      const next = rippleDeleteClips(manifest, ["c2"]);
+      expect(next.clips.map((c) => c.id)).toEqual(["c1", "c3", "c4"]);
+      expect(next.clips.find((c) => c.id === "c3")?.timelineStart).toBeCloseTo(3, 6);
+      expect(next.clips.find((c) => c.id === "c4")?.timelineStart).toBeCloseTo(6, 6);
+    });
+
+    it("removeGapAtTime and insertGapAtTime close and open timeline gaps", () => {
+      const manifest = makeManifest({
+        clips: [
+          makeClip({ id: "c1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+          makeClip({ id: "c2", trackId: "track-bcut", timelineStart: 5, duration: 2 }),
+        ],
+      });
+      const closed = removeGapAtTime(manifest, 3.5);
+      expect(closed.clips.find((c) => c.id === "c2")?.timelineStart).toBeCloseTo(2, 6);
+
+      const opened = insertGapAtTime(closed, 2, 1.5);
+      expect(opened.clips.find((c) => c.id === "c1")?.timelineStart).toBeCloseTo(0, 6);
+      expect(opened.clips.find((c) => c.id === "c2")?.timelineStart).toBeCloseTo(3.5, 6);
+    });
+
+    it("slipClip slides sourceIn within bounds without changing timeline placement", () => {
+      const clip = makeClip({
+        id: "c1",
+        timelineStart: 4,
+        duration: 3,
+        sourceIn: 1,
+        sourceDuration: 10,
+      });
+      const forward = slipClip(clip, 2.5);
+      expect(forward.timelineStart).toBe(4);
+      expect(forward.duration).toBe(3);
+      expect(forward.sourceIn).toBeCloseTo(3.5, 6);
+
+      const clampedMax = slipClip(clip, 50);
+      expect(clampedMax.sourceIn).toBeCloseTo(7, 6);
+
+      const clampedMin = slipClip(clip, -20);
+      expect(clampedMin.sourceIn).toBe(0);
+    });
+
+    it("swapEffectInputs swaps input1 and input2 on unlocked effect strips", () => {
+      const manifest = makeManifest({
+        clips: [
+          makeClip({
+            id: "fx",
+            stripType: "effect",
+            effect: { type: "crossfade", input1: "a", input2: "b" },
+          }),
+        ],
+      });
+      const swapped = swapEffectInputs(manifest, "fx");
+      expect(swapped.clips[0].effect?.input1).toBe("b");
+      expect(swapped.clips[0].effect?.input2).toBe("a");
+    });
+
+    it("addFadeToClip handles all 6 fade modes on visual and sound strips", () => {
+      const visual = makeClip({ id: "v", timelineStart: 2, duration: 4, stripType: "movie" });
+      const inOut = addFadeToClip(visual, "in_out", { duration: 1 });
+      expect(inOut.fadeIn).toBe(1);
+      expect(inOut.fadeOut).toBe(1);
+      expect(inOut.keyframes?.opacity?.map((k) => [k.time, k.value])).toEqual([
+        [0, 0],
+        [1, 1],
+        [3, 1],
+        [4, 0],
+      ]);
+
+      const fromPlayhead = addFadeToClip(visual, "from_playhead", { playheadTime: 4.5 });
+      expect(fromPlayhead.fadeOut).toBeCloseTo(1.5, 6);
+      expect(fromPlayhead.keyframes?.opacity?.map((k) => [k.time, k.value])).toEqual([
+        [2.5, 1],
+        [4, 0],
+      ]);
+
+      const toPlayhead = addFadeToClip(visual, "to_playhead", { playheadTime: 3.5 });
+      expect(toPlayhead.fadeIn).toBeCloseTo(1.5, 6);
+      expect(toPlayhead.keyframes?.opacity?.map((k) => [k.time, k.value])).toEqual([
+        [0, 0],
+        [1.5, 1],
+      ]);
+
+      const cleared = addFadeToClip(inOut, "clear");
+      expect(cleared.fadeIn).toBeUndefined();
+      expect(cleared.fadeOut).toBeUndefined();
+      expect(cleared.keyframes).toBeUndefined();
+
+      const sound = makeClip({
+        id: "s",
+        trackId: "track-voice",
+        kind: "voice",
+        stripType: "sound",
+        duration: 4,
+        volume: 0.8,
+      });
+      const soundFadeIn = addFadeToClip(sound, "in", { duration: 0.5 });
+      expect(soundFadeIn.keyframes?.volume?.map((k) => [k.time, k.value])).toEqual([
+        [0, 0],
+        [0.5, 0.8],
+      ]);
+    });
+
+    it("makeMetaStrip and unmetaStrip round-trip strips with relative offsets", () => {
+      const manifest = makeManifest({
+        clips: [
+          makeClip({ id: "a", trackId: "track-acut", timelineStart: 2, duration: 3 }),
+          makeClip({ id: "b", trackId: "track-bcut", timelineStart: 4, duration: 4 }),
+        ],
+      });
+      const made = makeMetaStrip(manifest, ["a", "b"], "Scene 1");
+      expect(made).not.toBeNull();
+      expect(made!.clip.stripType).toBe("meta");
+      expect(made!.clip.timelineStart).toBe(2);
+      expect(made!.clip.duration).toBe(6);
+      expect(made!.clip.metaClips?.map((c) => [c.id, c.timelineStart])).toEqual([
+        ["a", 0],
+        ["b", 2],
+      ]);
+
+      const movedMeta: ProjectManifest = {
+        ...made!.manifest,
+        clips: made!.manifest.clips.map((c) =>
+          c.id === made!.clip.id ? { ...c, timelineStart: 10 } : c
+        ),
+      };
+      const restored = unmetaStrip(movedMeta, made!.clip.id);
+      expect(restored).not.toBeNull();
+      expect(restored!.manifest.clips.map((c) => [c.id, c.timelineStart])).toEqual([
+        ["a", 10],
+        ["b", 12],
+      ]);
+    });
+
+    it("applyOverlapMode supports expand, shuffle, and overwrite", () => {
+      const base = makeManifest({
+        clips: [
+          makeClip({ id: "base", trackId: "track-bcut", timelineStart: 0, duration: 6 }),
+          makeClip({ id: "moved", trackId: "track-bcut", timelineStart: 2, duration: 2 }),
+        ],
+      });
+
+      const expanded = applyOverlapMode(base, "moved", "expand");
+      expect(expanded.clips.find((c) => c.id === "moved")?.trackId).not.toBe("track-bcut");
+
+      const shuffled = applyOverlapMode(base, "moved", "shuffle");
+      expect(shuffled.clips.find((c) => c.id === "base")?.timelineStart).toBeCloseTo(4, 6);
+
+      const overwritten = applyOverlapMode(base, "moved", "overwrite");
+      const pieces = overwritten.clips
+        .filter((c) => c.id !== "moved")
+        .sort((a, b) => a.timelineStart - b.timelineStart);
+      expect(pieces).toHaveLength(2);
+      expect(pieces[0].timelineStart).toBeCloseTo(0, 6);
+      expect(pieces[0].duration).toBeCloseTo(2, 6);
+      expect(pieces[1].timelineStart).toBeCloseTo(4, 6);
+      expect(pieces[1].duration).toBeCloseTo(2, 6);
+    });
+
+    it("reorderClipModifier and copyModifiersToSelected preserve immutability and fresh IDs", () => {
+      const source = makeClip({
+        id: "src",
+        modifiers: [
+          { id: "m1", type: "brightness_contrast", enabled: true, brightness: 0.2 },
+          { id: "m2", type: "blur", enabled: true, blur: 6 },
+        ],
+      });
+      const reordered = reorderClipModifier(source, 0, 1);
+      expect(reordered.modifiers?.map((m) => m.id)).toEqual(["m2", "m1"]);
+
+      const manifest = makeManifest({
+        clips: [
+          reordered,
+          makeClip({ id: "dst", timelineStart: 5 }),
+        ],
+      });
+      const copied = copyModifiersToSelected(manifest, "src", ["src", "dst"]);
+      const dst = copied.clips.find((c) => c.id === "dst")!;
+      expect(dst.modifiers).toHaveLength(2);
+      expect(dst.modifiers?.map((m) => m.type)).toEqual(["blur", "brightness_contrast"]);
+      expect(dst.modifiers?.[0].id).not.toBe("m2");
+    });
   });
 });

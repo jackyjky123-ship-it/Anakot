@@ -481,6 +481,11 @@ describe("agent guide generator", () => {
     expect(guide).toContain("prop.<key>");
     expect(guide).toContain("easeInOut");
     expect(guide).toContain("spring");
+    expect(guide).toContain("sequencer-and-effects.md");
+    expect(guide).toContain("blendMode");
+    expect(guide).toContain("stripType");
+    expect(guide).toContain("modifiers");
+    expect(guide).toContain("markers");
   });
 
   it("lists all six built-in template ids and metadata", () => {

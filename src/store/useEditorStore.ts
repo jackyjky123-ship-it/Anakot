@@ -5,14 +5,26 @@ import {
   type BlendMode,
   type Clip,
   type ClipTransform,
+  type ColorManagementSettings,
+  type Cursor2D,
   type EasingType,
   type EffectStripType,
+  type FadeMode,
   type Keyframe,
   type KeyframableProperty,
   type Marker,
   type MediaMetadata,
+  type OverlapMode,
+  type PlaybackSyncMode,
+  type PreviewChannelView,
+  type PreviewDisplayMode,
+  type PreviewOverlays,
+  type PreviewRange,
   type ProjectManifest,
   type PropValue,
+  type SelectedHandle,
+  type SelectGroupedCriterion,
+  type SequencerOverlays,
   type StripColorTag,
   type StripEffect,
   type StripModifier,
@@ -21,14 +33,19 @@ import {
   type ToolMode,
   type Track,
   type TrackKind,
+  type WorkspaceId,
 } from "../types/project";
 import { importMedia } from "../lib/tauriBridge";
-import { normalizeManifest } from "../engine/normalizeManifest";
+import { channelOfTrack, normalizeManifest } from "../engine/normalizeManifest";
+import { stripTypeOf } from "../engine/sequencer";
 import {
   addChannelToManifest,
   addEffectStripToManifest,
+  addFadeToClip,
   addMarker as addMarkerToManifest,
+  applyOverlapMode as applyOverlapModePure,
   cloneClip,
+  copyModifiersToSelected as copyModifiersToSelectedPure,
   createAdjustmentStrip,
   createColorStrip,
   createMediaStrip,
@@ -38,20 +55,45 @@ import {
   duplicateClips,
   generateId,
   getTimelineDuration,
+  insertGapAtTime,
   isClipLocked,
+  makeMetaStrip as makeMetaStripPure,
   moveClip as moveClipPure,
   moveClipToChannel as moveClipToChannelPure,
   modifierDefaults,
   isValidModifierType,
   removeChannelFromManifest,
+  removeGapAtTime,
   removeKeyframe as removeKeyframePure,
+  reorderClipModifier as reorderClipModifierPure,
   retimeKeyframe as retimeKeyframePure,
+  rippleDeleteClips,
+  slipClip as slipClipPure,
   splitClipAtTime,
+  swapEffectInputs as swapEffectInputsPure,
   trimClipEdge,
+  unmetaStrip as unmetaStripPure,
   updateMarker as updateMarkerInManifest,
   upsertKeyframe,
+  type RemoveChannelOptions,
   type TrimOptions,
 } from "../engine/timelineOps";
+
+export type {
+  ColorManagementSettings,
+  Cursor2D,
+  FadeMode,
+  OverlapMode,
+  PlaybackSyncMode,
+  PreviewChannelView,
+  PreviewDisplayMode,
+  PreviewOverlays,
+  PreviewRange,
+  SelectedHandle,
+  SelectGroupedCriterion,
+  SequencerOverlays,
+  WorkspaceId,
+};
 
 export const MIN_ZOOM = 10;
 export const MAX_ZOOM = 400;
@@ -64,12 +106,41 @@ export interface SnapSettings {
   snapToMarkers: boolean;
   snapToCurrentFrame: boolean;
   ignoreMuted: boolean;
+  snapToFrameRange: boolean;
+  allChannels: boolean;
+  ignoreSound: boolean;
 }
 
 export const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   snapToMarkers: true,
   snapToCurrentFrame: false,
   ignoreMuted: false,
+  snapToFrameRange: false,
+  allChannels: true,
+  ignoreSound: false,
+};
+
+export const DEFAULT_SEQUENCER_OVERLAYS: SequencerOverlays = {
+  showGrid: true,
+  showThumbnails: true,
+  showWaveforms: "strip",
+  halfWaveforms: false,
+  showOffsets: true,
+  showFcurves: true,
+  showStripName: true,
+  showStripSource: false,
+  showStripDuration: true,
+  showColorTags: true,
+  showSeconds: true,
+};
+
+export const DEFAULT_PREVIEW_OVERLAYS: PreviewOverlays = {
+  enabled: true,
+  safeAreas: false,
+  outline: true,
+  metadata: true,
+  cursor: false,
+  annotations: true,
 };
 
 export const SNAP_SETTINGS_STORAGE_KEY = "cutcode.snap.v1";
@@ -95,6 +166,18 @@ function readStoredSnapSettings(): SnapSettings {
         typeof parsed.ignoreMuted === "boolean"
           ? parsed.ignoreMuted
           : fallback.ignoreMuted,
+      snapToFrameRange:
+        typeof parsed.snapToFrameRange === "boolean"
+          ? parsed.snapToFrameRange
+          : fallback.snapToFrameRange,
+      allChannels:
+        typeof parsed.allChannels === "boolean"
+          ? parsed.allChannels
+          : fallback.allChannels,
+      ignoreSound:
+        typeof parsed.ignoreSound === "boolean"
+          ? parsed.ignoreSound
+          : fallback.ignoreSound,
     };
   } catch {
     return fallback;
@@ -141,6 +224,9 @@ export interface EditorState {
 
   // Selections & tools
   selectedClipIds: string[];
+  activeClipId: string | null;
+  selectedHandle: SelectedHandle | null;
+  activeMetaClipId: string | null;
   selectedKeyframe: SelectedKeyframe | null;
   toolMode: ToolMode;
   magnetEnabled: boolean;
@@ -148,6 +234,50 @@ export interface EditorState {
   zoom: number;
   snapSettings: SnapSettings;
   setSnapSetting: (key: keyof SnapSettings, value: boolean) => void;
+
+  // VSE UI & playback preferences
+  overlapMode: OverlapMode;
+  setOverlapMode: (mode: OverlapMode) => void;
+  sequencerOverlays: SequencerOverlays;
+  setSequencerOverlay: <K extends keyof SequencerOverlays>(
+    key: K,
+    value: SequencerOverlays[K]
+  ) => void;
+  updateSequencerOverlays: (patch: Partial<SequencerOverlays>) => void;
+  previewDisplayMode: PreviewDisplayMode;
+  setPreviewDisplayMode: (mode: PreviewDisplayMode) => void;
+  previewChannelView: PreviewChannelView;
+  setPreviewChannelView: (view: PreviewChannelView) => void;
+  previewSoloChannel: number;
+  setPreviewSoloChannel: (channel: number) => void;
+  previewOverlays: PreviewOverlays;
+  setPreviewOverlay: <K extends keyof PreviewOverlays>(
+    key: K,
+    value: PreviewOverlays[K]
+  ) => void;
+  updatePreviewOverlays: (patch: Partial<PreviewOverlays>) => void;
+  showGizmos: boolean;
+  setShowGizmos: (show: boolean) => void;
+  toggleGizmos: (show?: boolean) => void;
+  cursor2D: Cursor2D;
+  setCursor2D: (cursor: Cursor2D) => void;
+  resetCursor2D: () => void;
+  autoKeying: boolean;
+  setAutoKeying: (enabled: boolean) => void;
+  toggleAutoKeying: (enabled?: boolean) => void;
+  playbackReverse: boolean;
+  setPlaybackReverse: (reverse: boolean) => void;
+  togglePlaybackReverse: () => void;
+  playbackSync: PlaybackSyncMode;
+  setPlaybackSync: (sync: PlaybackSyncMode) => void;
+  audioScrubbing: boolean;
+  setAudioScrubbing: (enabled: boolean) => void;
+  toggleAudioScrubbing: (enabled?: boolean) => void;
+  followPlayhead: boolean;
+  setFollowPlayhead: (enabled: boolean) => void;
+  toggleFollowPlayhead: (enabled?: boolean) => void;
+  activeWorkspace: WorkspaceId;
+  setActiveWorkspace: (workspace: WorkspaceId) => void;
 
   // Clipboard & history
   clipboard: Clip[];
@@ -188,7 +318,33 @@ export interface EditorState {
 
   // Selection
   selectClip: (ids: string | string[], additive?: boolean) => void;
+  setActiveClipId: (clipId: string | null) => void;
+  selectHandle: (handle: SelectedHandle | null) => void;
+  setActiveMetaClipId: (clipId: string | null) => void;
+  selectAllClips: () => void;
   clearSelection: () => void;
+  invertSelection: () => void;
+  selectSideOfPlayhead: (
+    side: "left" | "right" | "current",
+    opts?: { additive?: boolean; time?: number }
+  ) => void;
+  selectChannelClips: (
+    trackIdOrChannel: string | number,
+    opts?: { additive?: boolean }
+  ) => void;
+  selectGroupedClips: (
+    criterion: SelectGroupedCriterion,
+    referenceClipId?: string
+  ) => void;
+  boxSelectClips: (
+    range: {
+      startTime: number;
+      endTime: number;
+      trackIds?: string[];
+      channels?: number[];
+    },
+    additive?: boolean
+  ) => void;
   selectKeyframe: (
     clipIdOrSelection: string | SelectedKeyframe | null,
     property?: KeyframableProperty,
@@ -219,7 +375,11 @@ export interface EditorState {
     newTime: number,
     opts?: TrimOptions
   ) => void;
-  moveClip: (clipId: string, newStart: number) => void;
+  moveClip: (
+    clipId: string,
+    newStart: number,
+    opts?: { applyOverlap?: boolean }
+  ) => void;
   updateClip: (
     clipId: string,
     patch: Partial<Clip> | ((clip: Clip) => Clip)
@@ -227,11 +387,35 @@ export interface EditorState {
   updateClipTransform: (clipId: string, patch: Partial<ClipTransform>) => void;
   updateClipProp: (clipId: string, key: string, value: PropValue) => void;
 
+  // Scene & preview range
+  updateSceneSettings: (
+    patch: Partial<
+      Pick<
+        ProjectManifest,
+        | "name"
+        | "width"
+        | "height"
+        | "fps"
+        | "startFrame"
+        | "endFrame"
+        | "colorManagement"
+      >
+    >
+  ) => void;
+  setPreviewRange: (start: number, end: number, enabled?: boolean) => void;
+  clearPreviewRange: () => void;
+
   // Sequencer: channels, strips, effects, markers, modifiers
   addChannel: () => Track | null;
-  removeChannel: (trackId: string) => void;
-  moveClipToChannel: (clipId: string, channel: number) => void;
+  removeChannel: (trackId: string, options?: RemoveChannelOptions) => void;
+  renameTrack: (trackId: string, name: string) => void;
+  moveClipToChannel: (
+    clipId: string,
+    channel: number,
+    opts?: { applyOverlap?: boolean }
+  ) => void;
   setClipChannel: (clipId: string, channel: number) => void;
+  applyOverlapMode: (clipId: string, mode?: OverlapMode) => void;
   addStripFromMedia: (
     sourcePath: string,
     mediaKind: "video" | "image" | "sound",
@@ -281,6 +465,42 @@ export interface EditorState {
   ) => void;
   deleteMarker: (markerId: string) => void;
 
+  // Blender VSE strip operators (Wave A)
+  muteSelectedClips: () => void;
+  unmuteSelectedClips: () => void;
+  muteUnselectedClips: () => void;
+  lockSelectedClips: () => void;
+  unlockSelectedClips: () => void;
+  snapSelectedToPlayhead: (atTime?: number) => void;
+  jumpStripEdge: (direction: "prev" | "next") => void;
+  jumpKeyframe: (direction: "prev" | "next") => void;
+  rippleDeleteSelected: (opts?: { allTracks?: boolean }) => void;
+  removeGapAtPlayhead: (opts?: { trackId?: string; atTime?: number }) => void;
+  insertGapAtPlayhead: (
+    gapDuration?: number,
+    opts?: { trackId?: string; atTime?: number }
+  ) => void;
+  slipClip: (clipId: string, delta: number) => void;
+  addFadeToSelected: (
+    mode: FadeMode,
+    opts?: { duration?: number; playheadTime?: number }
+  ) => void;
+  swapEffectInputs: (clipId?: string) => void;
+  makeMetaStrip: (clipIds?: string[], name?: string) => Clip | null;
+  unmetaStrip: (metaClipId?: string) => void;
+  toggleMetaEdit: (metaClipId?: string) => void;
+  reorderClipModifier: (
+    clipId: string,
+    fromIndex: number,
+    toIndex: number
+  ) => void;
+  copyModifiersToSelected: (
+    sourceClipId?: string,
+    targetClipIds?: string[]
+  ) => void;
+  connectSelectedClips: () => void;
+  disconnectSelectedClips: () => void;
+
   // Keyframes
   addKeyframeForProperty: (
     clipId: string,
@@ -309,12 +529,29 @@ function createInitialData() {
     currentTime: 0,
     isPlaying: false,
     selectedClipIds: [] as string[],
+    activeClipId: null as string | null,
+    selectedHandle: null as SelectedHandle | null,
+    activeMetaClipId: null as string | null,
     selectedKeyframe: null as SelectedKeyframe | null,
     toolMode: "select" as ToolMode,
     magnetEnabled: true,
     showKeyframes: true,
     zoom: DEFAULT_ZOOM,
     snapSettings: { ...DEFAULT_SNAP_SETTINGS } as SnapSettings,
+    overlapMode: "expand" as OverlapMode,
+    sequencerOverlays: { ...DEFAULT_SEQUENCER_OVERLAYS } as SequencerOverlays,
+    previewDisplayMode: "image" as PreviewDisplayMode,
+    previewChannelView: "color_alpha" as PreviewChannelView,
+    previewSoloChannel: 0,
+    previewOverlays: { ...DEFAULT_PREVIEW_OVERLAYS } as PreviewOverlays,
+    showGizmos: true,
+    cursor2D: { x: 0, y: 0 } as Cursor2D,
+    autoKeying: false,
+    playbackReverse: false,
+    playbackSync: "av_sync" as PlaybackSyncMode,
+    audioScrubbing: true,
+    followPlayhead: false,
+    activeWorkspace: "video_editing" as WorkspaceId,
     clipboard: [] as Clip[],
     history: { past: [] as ProjectManifest[], future: [] as ProjectManifest[] },
     loop: false,
@@ -380,6 +617,10 @@ function manifestComparable(manifest: ProjectManifest): unknown {
     clips: manifest.clips,
     templates: manifest.templates,
     markers: manifest.markers,
+    startFrame: manifest.startFrame,
+    endFrame: manifest.endFrame,
+    previewRange: manifest.previewRange,
+    colorManagement: manifest.colorManagement,
     createdAt: manifest.createdAt,
   };
 }
@@ -402,14 +643,40 @@ function clampZoom(zoom: number): number {
 function pruneSelection(
   manifest: ProjectManifest | null,
   selectedClipIds: string[],
-  selectedKeyframe: SelectedKeyframe | null
+  selectedKeyframe: SelectedKeyframe | null,
+  activeClipId: string | null = null,
+  selectedHandle: SelectedHandle | null = null,
+  activeMetaClipId: string | null = null
 ): {
   selectedClipIds: string[];
+  activeClipId: string | null;
+  selectedHandle: SelectedHandle | null;
+  activeMetaClipId: string | null;
   selectedKeyframe: SelectedKeyframe | null;
 } {
-  if (!manifest) return { selectedClipIds: [], selectedKeyframe: null };
+  if (!manifest) {
+    return {
+      selectedClipIds: [],
+      activeClipId: null,
+      selectedHandle: null,
+      activeMetaClipId: null,
+      selectedKeyframe: null,
+    };
+  }
   const byId = new Map(manifest.clips.map((clip) => [clip.id, clip]));
   const nextIds = selectedClipIds.filter((id) => byId.has(id));
+  const nextActive =
+    activeClipId && byId.has(activeClipId) && nextIds.includes(activeClipId)
+      ? activeClipId
+      : nextIds.length > 0
+        ? nextIds[nextIds.length - 1]
+        : null;
+  const nextHandle =
+    selectedHandle && byId.has(selectedHandle.clipId) ? selectedHandle : null;
+  const nextMeta =
+    activeMetaClipId && byId.get(activeMetaClipId)?.stripType === "meta"
+      ? activeMetaClipId
+      : null;
   let nextKeyframe = selectedKeyframe;
   if (nextKeyframe) {
     const clip = byId.get(nextKeyframe.clipId);
@@ -419,7 +686,34 @@ function pruneSelection(
       nextKeyframe = null;
     }
   }
-  return { selectedClipIds: nextIds, selectedKeyframe: nextKeyframe };
+  return {
+    selectedClipIds: nextIds,
+    activeClipId: nextActive,
+    selectedHandle: nextHandle,
+    activeMetaClipId: nextMeta,
+    selectedKeyframe: nextKeyframe,
+  };
+}
+
+function autoKeyClipProperty(
+  clip: Clip,
+  property: KeyframableProperty,
+  value: number,
+  currentTime: number
+): Clip {
+  if (!Number.isFinite(value) || !Number.isFinite(currentTime)) return clip;
+  const localTime = currentTime - clip.timelineStart;
+  if (localTime < -1e-6 || localTime > clip.duration + 1e-6) return clip;
+  const clampedLocal = Math.min(clip.duration, Math.max(0, localTime));
+  const existing = clip.keyframes?.[property]?.find(
+    (kf) => Math.abs(kf.time - clampedLocal) <= 1e-4
+  );
+  return upsertKeyframe(clip, property, {
+    id: existing?.id ?? generateId("kf"),
+    time: clampedLocal,
+    value,
+    easing: existing?.easing ?? "linear",
+  });
 }
 
 export const useEditorStore = create<EditorState>()((set, get) => {
@@ -439,7 +733,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     const pruned = pruneSelection(
       nextManifest,
       state.selectedClipIds,
-      state.selectedKeyframe
+      state.selectedKeyframe,
+      state.activeClipId,
+      state.selectedHandle,
+      state.activeMetaClipId
     );
 
     set({
@@ -449,6 +746,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       currentTime: clampTime(state.currentTime, duration),
       history: { past, future: [] },
       selectedClipIds: pruned.selectedClipIds,
+      activeClipId: pruned.activeClipId,
+      selectedHandle: pruned.selectedHandle,
+      activeMetaClipId: pruned.activeMetaClipId,
       selectedKeyframe: pruned.selectedKeyframe,
       ...extra,
     });
@@ -533,7 +833,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         const pruned = pruneSelection(
           nextManifest,
           state.selectedClipIds,
-          state.selectedKeyframe
+          state.selectedKeyframe,
+          state.activeClipId,
+          state.selectedHandle,
+          state.activeMetaClipId
         );
         set({
           manifest: nextManifest,
@@ -541,6 +844,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           duration,
           currentTime: clampTime(state.currentTime, duration),
           selectedClipIds: pruned.selectedClipIds,
+          activeClipId: pruned.activeClipId,
+          selectedHandle: pruned.selectedHandle,
+          activeMetaClipId: pruned.activeMetaClipId,
           selectedKeyframe: pruned.selectedKeyframe,
         });
         return;
@@ -555,7 +861,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const pruned = pruneSelection(
         nextManifest,
         state.selectedClipIds,
-        state.selectedKeyframe
+        state.selectedKeyframe,
+        state.activeClipId,
+        state.selectedHandle,
+        state.activeMetaClipId
       );
       set({
         manifest: nextManifest,
@@ -564,6 +873,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         currentTime: clampTime(state.currentTime, duration),
         history: { past, future: [] },
         selectedClipIds: pruned.selectedClipIds,
+        activeClipId: pruned.activeClipId,
+        selectedHandle: pruned.selectedHandle,
+        activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
       });
     },
@@ -630,6 +942,64 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       persistSnapSettings(next);
     },
 
+    // VSE UI & playback preferences
+    setOverlapMode: (mode) => set({ overlapMode: mode }),
+    setSequencerOverlay: (key, value) =>
+      set((state) => ({
+        sequencerOverlays: { ...state.sequencerOverlays, [key]: value },
+      })),
+    updateSequencerOverlays: (patch) =>
+      set((state) => ({
+        sequencerOverlays: { ...state.sequencerOverlays, ...patch },
+      })),
+    setPreviewDisplayMode: (mode) => set({ previewDisplayMode: mode }),
+    setPreviewChannelView: (view) => set({ previewChannelView: view }),
+    setPreviewSoloChannel: (channel) => {
+      const safe = Number.isFinite(channel) ? Math.max(0, Math.floor(channel)) : 0;
+      set({ previewSoloChannel: safe });
+    },
+    setPreviewOverlay: (key, value) =>
+      set((state) => ({
+        previewOverlays: { ...state.previewOverlays, [key]: value },
+      })),
+    updatePreviewOverlays: (patch) =>
+      set((state) => ({
+        previewOverlays: { ...state.previewOverlays, ...patch },
+      })),
+    setShowGizmos: (show) => set({ showGizmos: Boolean(show) }),
+    toggleGizmos: (show) =>
+      set((state) => ({
+        showGizmos: typeof show === "boolean" ? show : !state.showGizmos,
+      })),
+    setCursor2D: (cursor) => {
+      const x = Number.isFinite(cursor.x) ? cursor.x : 0;
+      const y = Number.isFinite(cursor.y) ? cursor.y : 0;
+      set({ cursor2D: { x, y } });
+    },
+    resetCursor2D: () => set({ cursor2D: { x: 0, y: 0 } }),
+    setAutoKeying: (enabled) => set({ autoKeying: Boolean(enabled) }),
+    toggleAutoKeying: (enabled) =>
+      set((state) => ({
+        autoKeying: typeof enabled === "boolean" ? enabled : !state.autoKeying,
+      })),
+    setPlaybackReverse: (reverse) => set({ playbackReverse: Boolean(reverse) }),
+    togglePlaybackReverse: () =>
+      set((state) => ({ playbackReverse: !state.playbackReverse })),
+    setPlaybackSync: (sync) => set({ playbackSync: sync }),
+    setAudioScrubbing: (enabled) => set({ audioScrubbing: Boolean(enabled) }),
+    toggleAudioScrubbing: (enabled) =>
+      set((state) => ({
+        audioScrubbing:
+          typeof enabled === "boolean" ? enabled : !state.audioScrubbing,
+      })),
+    setFollowPlayhead: (enabled) => set({ followPlayhead: Boolean(enabled) }),
+    toggleFollowPlayhead: (enabled) =>
+      set((state) => ({
+        followPlayhead:
+          typeof enabled === "boolean" ? enabled : !state.followPlayhead,
+      })),
+    setActiveWorkspace: (workspace) => set({ activeWorkspace: workspace }),
+
     selectClip: (ids, additive = false) => {
       const state = get();
       const rawIds = Array.isArray(ids) ? ids : [ids];
@@ -640,15 +1010,249 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const nextIds = additive
         ? Array.from(new Set([...state.selectedClipIds, ...incoming]))
         : Array.from(new Set(incoming));
+      const nextActive =
+        incoming.length > 0
+          ? incoming[incoming.length - 1]
+          : nextIds.length > 0
+            ? state.activeClipId && nextIds.includes(state.activeClipId)
+              ? state.activeClipId
+              : nextIds[nextIds.length - 1]
+            : null;
       let nextKeyframe = state.selectedKeyframe;
       if (nextKeyframe && !nextIds.includes(nextKeyframe.clipId)) {
         nextKeyframe = null;
       }
-      set({ selectedClipIds: nextIds, selectedKeyframe: nextKeyframe });
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: nextActive,
+        selectedHandle: null,
+        selectedKeyframe: nextKeyframe,
+      });
+    },
+
+    setActiveClipId: (clipId) => {
+      const state = get();
+      if (clipId === null) {
+        set({ activeClipId: null });
+        return;
+      }
+      const exists = state.manifest?.clips.some((clip) => clip.id === clipId);
+      if (!exists) return;
+      const nextIds = state.selectedClipIds.includes(clipId)
+        ? state.selectedClipIds
+        : [...state.selectedClipIds, clipId];
+      set({ activeClipId: clipId, selectedClipIds: nextIds });
+    },
+
+    selectHandle: (handle) => {
+      if (handle === null) {
+        set({ selectedHandle: null });
+        return;
+      }
+      const state = get();
+      const exists = state.manifest?.clips.some(
+        (clip) => clip.id === handle.clipId
+      );
+      if (!exists) return;
+      set({
+        selectedHandle: { ...handle },
+        activeClipId: handle.clipId,
+        selectedClipIds: state.selectedClipIds.includes(handle.clipId)
+          ? state.selectedClipIds
+          : [handle.clipId],
+      });
+    },
+
+    setActiveMetaClipId: (clipId) => {
+      if (clipId === null) {
+        set({ activeMetaClipId: null });
+        return;
+      }
+      const clip = get().manifest?.clips.find((c) => c.id === clipId);
+      if (!clip || clip.stripType !== "meta") return;
+      set({ activeMetaClipId: clipId });
+    },
+
+    selectAllClips: () => {
+      const state = get();
+      if (!state.manifest) return;
+      const allIds = state.manifest.clips.map((clip) => clip.id);
+      const nextActive =
+        state.activeClipId && allIds.includes(state.activeClipId)
+          ? state.activeClipId
+          : allIds.length > 0
+            ? allIds[allIds.length - 1]
+            : null;
+      set({
+        selectedClipIds: allIds,
+        activeClipId: nextActive,
+        selectedHandle: null,
+      });
     },
 
     clearSelection: () =>
-      set({ selectedClipIds: [], selectedKeyframe: null }),
+      set({
+        selectedClipIds: [],
+        activeClipId: null,
+        selectedHandle: null,
+        selectedKeyframe: null,
+      }),
+
+    invertSelection: () => {
+      const state = get();
+      if (!state.manifest) return;
+      const selected = new Set(state.selectedClipIds);
+      const inverted = state.manifest.clips
+        .filter((clip) => !selected.has(clip.id))
+        .map((clip) => clip.id);
+      const nextActive =
+        inverted.length > 0 ? inverted[inverted.length - 1] : null;
+      let nextKeyframe = state.selectedKeyframe;
+      if (nextKeyframe && !inverted.includes(nextKeyframe.clipId)) {
+        nextKeyframe = null;
+      }
+      set({
+        selectedClipIds: inverted,
+        activeClipId: nextActive,
+        selectedHandle: null,
+        selectedKeyframe: nextKeyframe,
+      });
+    },
+
+    selectSideOfPlayhead: (side, opts) => {
+      const state = get();
+      if (!state.manifest) return;
+      const time = opts?.time ?? state.currentTime;
+      const matching = state.manifest.clips
+        .filter((clip) => {
+          const start = clip.timelineStart;
+          const end = clip.timelineStart + clip.duration;
+          if (side === "left") return start < time - 1e-9;
+          if (side === "right") return end > time + 1e-9;
+          return start <= time + 1e-9 && end >= time - 1e-9;
+        })
+        .map((clip) => clip.id);
+      const nextIds = opts?.additive
+        ? Array.from(new Set([...state.selectedClipIds, ...matching]))
+        : matching;
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
+        selectedHandle: null,
+      });
+    },
+
+    selectChannelClips: (trackIdOrChannel, opts) => {
+      const state = get();
+      if (!state.manifest) return;
+      const tracks = state.manifest.tracks;
+      const track =
+        typeof trackIdOrChannel === "number"
+          ? tracks.find((t) => channelOfTrack(t, tracks) === trackIdOrChannel)
+          : tracks.find((t) => t.id === trackIdOrChannel);
+      if (!track) return;
+      const matching = state.manifest.clips
+        .filter((clip) => clip.trackId === track.id)
+        .map((clip) => clip.id);
+      const nextIds = opts?.additive
+        ? Array.from(new Set([...state.selectedClipIds, ...matching]))
+        : matching;
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
+        selectedHandle: null,
+      });
+    },
+
+    selectGroupedClips: (criterion, referenceClipId) => {
+      const state = get();
+      if (!state.manifest) return;
+      const refId =
+        referenceClipId ??
+        state.activeClipId ??
+        state.selectedClipIds[state.selectedClipIds.length - 1];
+      if (!refId) return;
+      const refClip = state.manifest.clips.find((c) => c.id === refId);
+      if (!refClip) return;
+
+      const refType = stripTypeOf(refClip);
+      const refTag = refClip.colorTag ?? "none";
+      const refStart = refClip.timelineStart;
+      const refEnd = refClip.timelineStart + refClip.duration;
+
+      const matching = state.manifest.clips
+        .filter((clip) => {
+          switch (criterion) {
+            case "type":
+              return stripTypeOf(clip) === refType;
+            case "color_tag":
+              return (clip.colorTag ?? "none") === refTag;
+            case "channel":
+              return clip.trackId === refClip.trackId;
+            case "connected":
+              return Boolean(
+                refClip.connectedGroupId &&
+                  clip.connectedGroupId === refClip.connectedGroupId
+              );
+            case "effect":
+              return Boolean(
+                refClip.effect?.type &&
+                  clip.effect?.type === refClip.effect.type
+              );
+            case "overlap": {
+              const start = clip.timelineStart;
+              const end = clip.timelineStart + clip.duration;
+              return start < refEnd - 1e-9 && end > refStart + 1e-9;
+            }
+          }
+        })
+        .map((clip) => clip.id);
+
+      const nextIds = matching.includes(refClip.id)
+        ? matching
+        : [...matching, refClip.id];
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: refClip.id,
+        selectedHandle: null,
+      });
+    },
+
+    boxSelectClips: (range, additive = false) => {
+      const state = get();
+      if (!state.manifest) return;
+      const minT = Math.min(range.startTime, range.endTime);
+      const maxT = Math.max(range.startTime, range.endTime);
+      const trackSet = range.trackIds ? new Set(range.trackIds) : null;
+      const channelSet = range.channels ? new Set(range.channels) : null;
+      const tracks = state.manifest.tracks;
+      const channelByTrack = new Map(
+        tracks.map((t) => [t.id, channelOfTrack(t, tracks)])
+      );
+
+      const matching = state.manifest.clips
+        .filter((clip) => {
+          const start = clip.timelineStart;
+          const end = clip.timelineStart + clip.duration;
+          if (end < minT - 1e-9 || start > maxT + 1e-9) return false;
+          if (trackSet && !trackSet.has(clip.trackId)) return false;
+          if (channelSet) {
+            const ch = channelByTrack.get(clip.trackId);
+            if (ch === undefined || !channelSet.has(ch)) return false;
+          }
+          return true;
+        })
+        .map((clip) => clip.id);
+
+      const nextIds = additive
+        ? Array.from(new Set([...state.selectedClipIds, ...matching]))
+        : matching;
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
+        selectedHandle: null,
+      });
+    },
 
     selectKeyframe: (clipIdOrSelection, property, keyframeId) => {
       if (clipIdOrSelection === null) {
@@ -685,7 +1289,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const pruned = pruneSelection(
         previous,
         state.selectedClipIds,
-        state.selectedKeyframe
+        state.selectedKeyframe,
+        state.activeClipId,
+        state.selectedHandle,
+        state.activeMetaClipId
       );
       set({
         manifest: previous,
@@ -694,6 +1301,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         currentTime: clampTime(state.currentTime, duration),
         history: { past, future },
         selectedClipIds: pruned.selectedClipIds,
+        activeClipId: pruned.activeClipId,
+        selectedHandle: pruned.selectedHandle,
+        activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
       });
     },
@@ -711,7 +1321,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const pruned = pruneSelection(
         nextManifest,
         state.selectedClipIds,
-        state.selectedKeyframe
+        state.selectedKeyframe,
+        state.activeClipId,
+        state.selectedHandle,
+        state.activeMetaClipId
       );
       set({
         manifest: nextManifest,
@@ -720,6 +1333,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         currentTime: clampTime(state.currentTime, duration),
         history: { past, future },
         selectedClipIds: pruned.selectedClipIds,
+        activeClipId: pruned.activeClipId,
+        selectedHandle: pruned.selectedHandle,
+        activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
       });
     },
@@ -820,7 +1436,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (pasted.length === 0) return;
       commitNextManifest(
         { ...manifest, clips: [...manifest.clips, ...pasted] },
-        { selectedClipIds: newIds, selectedKeyframe: null }
+        {
+          selectedClipIds: newIds,
+          activeClipId: newIds[newIds.length - 1] ?? null,
+          selectedKeyframe: null,
+        }
       );
     },
 
@@ -919,7 +1539,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       replaceClip(index, trimmed);
     },
 
-    moveClip: (clipId, newStart) => {
+    moveClip: (clipId, newStart, opts) => {
       const state = get();
       if (!state.manifest) return;
       const index = state.manifest.clips.findIndex(
@@ -929,8 +1549,19 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const current = state.manifest.clips[index];
       if (isClipLocked(state.manifest, current)) return;
       const moved = moveClipPure(current, newStart);
-      if (moved.timelineStart === current.timelineStart) return;
-      replaceClip(index, moved);
+      if (moved.timelineStart === current.timelineStart && !opts?.applyOverlap) {
+        return;
+      }
+      const clips = [...state.manifest.clips];
+      clips[index] = moved;
+      const nextManifest: ProjectManifest = { ...state.manifest, clips };
+      if (opts?.applyOverlap) {
+        commitNormalizedManifest(
+          applyOverlapModePure(nextManifest, clipId, state.overlapMode)
+        );
+      } else {
+        commitClips(clips);
+      }
     },
 
     updateClip: (clipId, patch) => {
@@ -959,6 +1590,30 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           if (cloned.keyframes) next.keyframes = cloned.keyframes;
           else delete next.keyframes;
         }
+        if (state.autoKeying) {
+          if (typeof patch.volume === "number" && Number.isFinite(patch.volume)) {
+            next = autoKeyClipProperty(
+              next,
+              "volume",
+              patch.volume,
+              state.currentTime
+            );
+          }
+          if (patch.transform) {
+            const keyable: Array<
+              keyof Pick<
+                ClipTransform,
+                "x" | "y" | "scale" | "rotation" | "opacity"
+              >
+            > = ["x", "y", "scale", "rotation", "opacity"];
+            for (const prop of keyable) {
+              const val = patch.transform[prop];
+              if (typeof val === "number" && Number.isFinite(val)) {
+                next = autoKeyClipProperty(next, prop, val, state.currentTime);
+              }
+            }
+          }
+        }
       }
       if (deepEqual(next, current)) return;
       replaceClip(index, next);
@@ -973,8 +1628,22 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (index < 0) return;
       const current = state.manifest.clips[index];
       if (isClipLocked(state.manifest, current)) return;
-      const next = cloneClip(current);
+      let next = cloneClip(current);
       next.transform = { ...current.transform, ...patch };
+      if (state.autoKeying) {
+        const keyable: Array<
+          keyof Pick<
+            ClipTransform,
+            "x" | "y" | "scale" | "rotation" | "opacity"
+          >
+        > = ["x", "y", "scale", "rotation", "opacity"];
+        for (const prop of keyable) {
+          const val = patch[prop];
+          if (typeof val === "number" && Number.isFinite(val)) {
+            next = autoKeyClipProperty(next, prop, val, state.currentTime);
+          }
+        }
+      }
       if (deepEqual(next, current)) return;
       replaceClip(index, next);
     },
@@ -994,6 +1663,72 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       replaceClip(index, next);
     },
 
+    // --- Scene & preview range ---
+
+    updateSceneSettings: (patch) => {
+      const state = get();
+      if (!state.manifest) return;
+      const next: ProjectManifest = { ...state.manifest };
+      if (typeof patch.name === "string" && patch.name.trim().length > 0) {
+        next.name = patch.name.trim();
+      }
+      if (
+        typeof patch.width === "number" &&
+        Number.isFinite(patch.width) &&
+        patch.width > 0
+      ) {
+        next.width = Math.round(patch.width);
+      }
+      if (
+        typeof patch.height === "number" &&
+        Number.isFinite(patch.height) &&
+        patch.height > 0
+      ) {
+        next.height = Math.round(patch.height);
+      }
+      if (
+        typeof patch.fps === "number" &&
+        Number.isFinite(patch.fps) &&
+        patch.fps > 0
+      ) {
+        next.fps = patch.fps;
+      }
+      if (typeof patch.startFrame === "number" && Number.isFinite(patch.startFrame)) {
+        next.startFrame = Math.max(0, Math.floor(patch.startFrame));
+      }
+      if (typeof patch.endFrame === "number" && Number.isFinite(patch.endFrame)) {
+        next.endFrame = Math.max(
+          next.startFrame ?? 0,
+          Math.floor(patch.endFrame)
+        );
+      }
+      if (patch.colorManagement !== undefined) {
+        next.colorManagement = { ...patch.colorManagement };
+      }
+      commitNormalizedManifest(next);
+    },
+
+    setPreviewRange: (start, end, enabled = true) => {
+      const state = get();
+      if (!state.manifest) return;
+      const safeStart = Number.isFinite(start) ? Math.max(0, start) : 0;
+      const safeEnd = Number.isFinite(end) ? Math.max(safeStart, end) : safeStart;
+      const previewRange: PreviewRange = {
+        enabled: Boolean(enabled),
+        start: safeStart,
+        end: safeEnd,
+      };
+      commitNormalizedManifest({ ...state.manifest, previewRange });
+    },
+
+    clearPreviewRange: () => {
+      const state = get();
+      if (!state.manifest || !state.manifest.previewRange) return;
+      const next = { ...state.manifest };
+      delete next.previewRange;
+      commitNormalizedManifest(next);
+    },
+
     // --- Sequencer: channels, strips, effects, markers, modifiers ---
 
     addChannel: () => {
@@ -1007,24 +1742,54 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       return stored ?? result.track;
     },
 
-    removeChannel: (trackId) => {
+    removeChannel: (trackId, options) => {
       const state = get();
       if (!state.manifest) return;
-      const next = removeChannelFromManifest(state.manifest, trackId);
+      const next = removeChannelFromManifest(state.manifest, trackId, options);
       if (next === state.manifest) return;
       commitNormalizedManifest(next);
     },
 
-    moveClipToChannel: (clipId, channel) => {
+    renameTrack: (trackId, name) => {
       const state = get();
       if (!state.manifest) return;
-      const next = moveClipToChannelPure(state.manifest, clipId, channel);
-      if (next === state.manifest) return;
+      const trimmed = name.trim();
+      if (trimmed.length === 0) return;
+      const track = state.manifest.tracks.find(
+        (candidate) => candidate.id === trackId
+      );
+      if (!track || track.name === trimmed) return;
+      const nextTracks = state.manifest.tracks.map((candidate) =>
+        candidate.id === trackId ? { ...candidate, name: trimmed } : candidate
+      );
+      commitNormalizedManifest({ ...state.manifest, tracks: nextTracks });
+    },
+
+    moveClipToChannel: (clipId, channel, opts) => {
+      const state = get();
+      if (!state.manifest) return;
+      const moved = moveClipToChannelPure(state.manifest, clipId, channel);
+      if (moved === state.manifest && !opts?.applyOverlap) return;
+      const next = opts?.applyOverlap
+        ? applyOverlapModePure(moved, clipId, state.overlapMode)
+        : moved;
       commitNormalizedManifest(next);
     },
 
     setClipChannel: (clipId, channel) => {
       get().moveClipToChannel(clipId, channel);
+    },
+
+    applyOverlapMode: (clipId, mode) => {
+      const state = get();
+      if (!state.manifest) return;
+      const next = applyOverlapModePure(
+        state.manifest,
+        clipId,
+        mode ?? state.overlapMode
+      );
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
     },
 
     addStripFromMedia: async (sourcePath, mediaKind, opts) => {
@@ -1066,6 +1831,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return null;
       const committed = commitNormalizedManifest(result.manifest, {
         selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
         selectedKeyframe: null,
       });
       if (!committed) return null;
@@ -1086,6 +1852,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return null;
       const committed = commitNormalizedManifest(result.manifest, {
         selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
         selectedKeyframe: null,
       });
       if (!committed) return null;
@@ -1106,6 +1873,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return null;
       const committed = commitNormalizedManifest(result.manifest, {
         selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
         selectedKeyframe: null,
       });
       if (!committed) return null;
@@ -1125,6 +1893,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return null;
       const committed = commitNormalizedManifest(result.manifest, {
         selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
         selectedKeyframe: null,
       });
       if (!committed) return null;
@@ -1143,6 +1912,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return null;
       const committed = commitNormalizedManifest(result.manifest, {
         selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
         selectedKeyframe: null,
       });
       if (!committed) return null;
@@ -1159,6 +1929,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!result) return;
       commitNormalizedManifest(result.manifest, {
         selectedClipIds: result.clipIds,
+        activeClipId: result.clipIds[result.clipIds.length - 1] ?? null,
         selectedKeyframe: null,
       });
     },
@@ -1346,6 +2117,363 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const next = deleteMarkerFromManifest(state.manifest, markerId);
       if (next === state.manifest) return;
       commitNormalizedManifest(next);
+    },
+
+    // --- Blender VSE strip operators (Wave A) ---
+
+    muteSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || isClipLocked(state.manifest!, clip)) {
+          return clip;
+        }
+        if (clip.muted === true) return clip;
+        changed = true;
+        return { ...cloneClip(clip), muted: true };
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    unmuteSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || isClipLocked(state.manifest!, clip)) {
+          return clip;
+        }
+        if (!clip.muted) return clip;
+        changed = true;
+        return { ...cloneClip(clip), muted: false };
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    muteUnselectedClips: () => {
+      const state = get();
+      if (!state.manifest) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (selected.has(clip.id) || isClipLocked(state.manifest!, clip)) {
+          return clip;
+        }
+        if (clip.muted === true) return clip;
+        changed = true;
+        return { ...cloneClip(clip), muted: true };
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    lockSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || clip.locked === true) return clip;
+        changed = true;
+        return { ...cloneClip(clip), locked: true };
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    unlockSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || !clip.locked) return clip;
+        changed = true;
+        return { ...cloneClip(clip), locked: false };
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    snapSelectedToPlayhead: (atTime) => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const targetTime = Math.max(0, atTime ?? state.currentTime);
+      const selected = new Set(state.selectedClipIds);
+      const unlocked = state.manifest.clips.filter(
+        (clip) => selected.has(clip.id) && !isClipLocked(state.manifest!, clip)
+      );
+      if (unlocked.length === 0) return;
+      const minStart = Math.min(...unlocked.map((c) => c.timelineStart));
+      const delta = targetTime - minStart;
+      if (Math.abs(delta) <= 1e-9) return;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || isClipLocked(state.manifest!, clip)) {
+          return clip;
+        }
+        return moveClipPure(clip, Math.max(0, clip.timelineStart + delta));
+      });
+      commitClips(nextClips);
+    },
+
+    jumpStripEdge: (direction) => {
+      const state = get();
+      if (!state.manifest || state.manifest.clips.length === 0) return;
+      const eps = 1e-6;
+      const edges = new Set<number>([0]);
+      for (const clip of state.manifest.clips) {
+        if (Number.isFinite(clip.timelineStart)) {
+          edges.add(Math.max(0, clip.timelineStart));
+        }
+        const end = clip.timelineStart + clip.duration;
+        if (Number.isFinite(end)) {
+          edges.add(Math.max(0, end));
+        }
+      }
+      const sorted = Array.from(edges).sort((a, b) => a - b);
+      const now = state.currentTime;
+      if (direction === "next") {
+        const next = sorted.find((t) => t > now + eps);
+        if (next !== undefined) get().setCurrentTime(next);
+      } else {
+        for (let i = sorted.length - 1; i >= 0; i--) {
+          if (sorted[i] < now - eps) {
+            get().setCurrentTime(sorted[i]);
+            return;
+          }
+        }
+      }
+    },
+
+    jumpKeyframe: (direction) => {
+      const state = get();
+      if (!state.manifest) return;
+      const eps = 1e-6;
+      const scope =
+        state.selectedClipIds.length > 0
+          ? state.manifest.clips.filter((c) =>
+              state.selectedClipIds.includes(c.id)
+            )
+          : state.manifest.clips;
+      const times = new Set<number>();
+      for (const clip of scope) {
+        if (!clip.keyframes) continue;
+        for (const frames of Object.values(clip.keyframes)) {
+          if (!frames) continue;
+          for (const kf of frames) {
+            const absTime = clip.timelineStart + kf.time;
+            if (Number.isFinite(absTime)) times.add(Math.max(0, absTime));
+          }
+        }
+      }
+      if (times.size === 0) return;
+      const sorted = Array.from(times).sort((a, b) => a - b);
+      const now = state.currentTime;
+      if (direction === "next") {
+        const next = sorted.find((t) => t > now + eps);
+        if (next !== undefined) get().setCurrentTime(next);
+      } else {
+        for (let i = sorted.length - 1; i >= 0; i--) {
+          if (sorted[i] < now - eps) {
+            get().setCurrentTime(sorted[i]);
+            return;
+          }
+        }
+      }
+    },
+
+    rippleDeleteSelected: (opts) => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const next = rippleDeleteClips(
+        state.manifest,
+        state.selectedClipIds,
+        opts
+      );
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
+    },
+
+    removeGapAtPlayhead: (opts) => {
+      const state = get();
+      if (!state.manifest) return;
+      const time = opts?.atTime ?? state.currentTime;
+      const next = removeGapAtTime(state.manifest, time, {
+        trackId: opts?.trackId,
+      });
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
+    },
+
+    insertGapAtPlayhead: (gapDuration = 1, opts) => {
+      const state = get();
+      if (!state.manifest) return;
+      const time = opts?.atTime ?? state.currentTime;
+      const next = insertGapAtTime(state.manifest, time, gapDuration, {
+        trackId: opts?.trackId,
+      });
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
+    },
+
+    slipClip: (clipId, delta) => {
+      const state = get();
+      if (!state.manifest) return;
+      const entry = editableClip(state.manifest, clipId);
+      if (!entry) return;
+      const slipped = slipClipPure(entry.clip, delta);
+      if (deepEqual(slipped, entry.clip)) return;
+      replaceClipNormalized(entry.index, slipped);
+    },
+
+    addFadeToSelected: (mode, opts) => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (!selected.has(clip.id) || isClipLocked(state.manifest!, clip)) {
+          return clip;
+        }
+        const faded = addFadeToClip(clip, mode, {
+          duration: opts?.duration,
+          playheadTime: opts?.playheadTime ?? state.currentTime,
+        });
+        if (!deepEqual(faded, clip)) changed = true;
+        return faded;
+      });
+      if (changed) commitClips(nextClips);
+    },
+
+    swapEffectInputs: (clipId) => {
+      const state = get();
+      if (!state.manifest) return;
+      const targetId =
+        clipId ??
+        state.activeClipId ??
+        state.selectedClipIds[state.selectedClipIds.length - 1];
+      if (!targetId) return;
+      const next = swapEffectInputsPure(state.manifest, targetId);
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
+    },
+
+    makeMetaStrip: (clipIds, name) => {
+      const state = get();
+      if (!state.manifest) return null;
+      const ids = clipIds ?? state.selectedClipIds;
+      const result = makeMetaStripPure(state.manifest, ids, name);
+      if (!result) return null;
+      const committed = commitNormalizedManifest(result.manifest, {
+        selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
+        selectedKeyframe: null,
+      });
+      if (!committed) return null;
+      return (
+        get().manifest?.clips.find((clip) => clip.id === result.clip.id) ??
+        result.clip
+      );
+    },
+
+    unmetaStrip: (metaClipId) => {
+      const state = get();
+      if (!state.manifest) return;
+      const targetId =
+        metaClipId ??
+        state.activeMetaClipId ??
+        state.activeClipId ??
+        state.selectedClipIds[state.selectedClipIds.length - 1];
+      if (!targetId) return;
+      const result = unmetaStripPure(state.manifest, targetId);
+      if (!result) return;
+      commitNormalizedManifest(result.manifest, {
+        selectedClipIds: result.clipIds,
+        activeClipId: result.clipIds[result.clipIds.length - 1] ?? null,
+        activeMetaClipId:
+          state.activeMetaClipId === targetId ? null : state.activeMetaClipId,
+        selectedKeyframe: null,
+      });
+    },
+
+    toggleMetaEdit: (metaClipId) => {
+      const state = get();
+      if (!state.manifest) return;
+      if (state.activeMetaClipId && (!metaClipId || metaClipId === state.activeMetaClipId)) {
+        set({ activeMetaClipId: null });
+        return;
+      }
+      const targetId =
+        metaClipId ??
+        state.activeClipId ??
+        state.selectedClipIds[state.selectedClipIds.length - 1];
+      if (!targetId) return;
+      const clip = state.manifest.clips.find((c) => c.id === targetId);
+      if (!clip || clip.stripType !== "meta") return;
+      set({ activeMetaClipId: clip.id });
+    },
+
+    reorderClipModifier: (clipId, fromIndex, toIndex) => {
+      const state = get();
+      if (!state.manifest) return;
+      const entry = editableClip(state.manifest, clipId);
+      if (!entry) return;
+      const reordered = reorderClipModifierPure(entry.clip, fromIndex, toIndex);
+      if (deepEqual(reordered, entry.clip)) return;
+      replaceClipNormalized(entry.index, reordered);
+    },
+
+    copyModifiersToSelected: (sourceClipId, targetClipIds) => {
+      const state = get();
+      if (!state.manifest) return;
+      const srcId =
+        sourceClipId ??
+        state.activeClipId ??
+        state.selectedClipIds[state.selectedClipIds.length - 1];
+      if (!srcId) return;
+      const targets = targetClipIds ?? state.selectedClipIds;
+      const next = copyModifiersToSelectedPure(state.manifest, srcId, targets);
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
+    },
+
+    connectSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length < 2) return;
+      const selected = new Set(state.selectedClipIds);
+      const unlocked = state.manifest.clips.filter(
+        (clip) => selected.has(clip.id) && !isClipLocked(state.manifest!, clip)
+      );
+      if (unlocked.length < 2) return;
+      const groupId = generateId("group");
+      const unlockedSet = new Set(unlocked.map((c) => c.id));
+      const nextClips = state.manifest.clips.map((clip) =>
+        unlockedSet.has(clip.id)
+          ? { ...cloneClip(clip), connectedGroupId: groupId }
+          : clip
+      );
+      commitClips(nextClips);
+    },
+
+    disconnectSelectedClips: () => {
+      const state = get();
+      if (!state.manifest || state.selectedClipIds.length === 0) return;
+      const selected = new Set(state.selectedClipIds);
+      let changed = false;
+      const nextClips = state.manifest.clips.map((clip) => {
+        if (
+          !selected.has(clip.id) ||
+          isClipLocked(state.manifest!, clip) ||
+          !clip.connectedGroupId
+        ) {
+          return clip;
+        }
+        changed = true;
+        const next = cloneClip(clip);
+        delete next.connectedGroupId;
+        return next;
+      });
+      if (changed) commitClips(nextClips);
     },
 
     addKeyframeForProperty: (clipId, property, keyframeInput) => {

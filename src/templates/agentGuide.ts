@@ -73,6 +73,8 @@ Before editing a project, read \`.ai-editor/skills/cutcode-video-editor/SKILL.md
 and load the relevant reference in
 \`.ai-editor/skills/cutcode-video-editor/references/\`:
 
+- \`sequencer-and-effects.md\` — Blender-style channels, strip types, effect
+  strips, blend modes, modifiers, crops/flips/filters, and timeline markers.
 - \`footage-editing.md\` — cut/trim/split/layer footage, audio, captions, and
   matching a reference storyboard.
 - \`motion-graphics.md\` — Canvas2D motion-graphics contract, helpers, and recipes.
@@ -84,15 +86,35 @@ and load the relevant reference in
 
 ## project.json rules
 
-- JSON is **camelCase** (\`rootDir\`, \`timelineStart\`, \`sourceIn\`, ...).
-- \`track.kind\` is one of \`"motion_gfx"\`, \`"b_cut"\`, \`"a_cut"\`, \`"voice"\`.
-- \`clip.kind\` mirrors its track kind. \`clip.trackId\` must reference an existing track.
-- Keep \`rootDir\` pointing at this folder and keep existing ids stable.
+- JSON is **camelCase** (\`rootDir\`, \`timelineStart\`, \`sourceIn\`, \`stripType\`,
+  \`blendMode\`, \`colorTag\`, \`flipX\`, \`flipY\`, \`wrapWidth\`, ...).
+- Tracks are 1-based sequencer **channels** (\`track.channel >= 1\`; **higher
+  channel composites on top**). \`track.kind\` is presentation only:
+  \`"motion_gfx"\`, \`"b_cut"\`, \`"a_cut"\`, \`"voice"\`, or \`"channel"\`. Legacy
+  manifests without \`channel\` derive it from \`order\`.
+- Clips are **strips**. \`clip.trackId\` must reference an existing track.
+  Optional \`stripType\` is one of \`"movie"\`, \`"image"\`, \`"sound"\`, \`"text"\`,
+  \`"color"\`, \`"adjustment"\`, \`"effect"\`, \`"motion"\` (inferred from \`kind\` /
+  \`sourcePath\` when absent).
+- Optional sequencer fields on clips: \`blendMode\` (14 modes, default
+  \`"normal"\`), \`effect\` (12 effect types: \`crossfade\`, \`gamma_cross\`, \`wipe\`,
+  \`add\`, \`subtract\`, \`multiply\`, \`alpha_over\`, \`alpha_under\`, \`color_mix\`,
+  \`glow\`, \`gaussian_blur\`, \`speed\`), \`text\`, \`modifiers[]\`
+  (\`brightness_contrast\`, \`blur\`), \`crop\`, \`flipX\`/\`flipY\`, \`filter\`
+  (\`nearest\`/\`bilinear\`/\`bicubic\`), \`saturation\`, \`multiply\`, \`color\` (fill
+  color for \`color\` strips), \`colorTag\`, \`locked\`, \`muted\`. See
+  \`references/sequencer-and-effects.md\` for exact wire values and examples.
+- Top-level \`markers[]\` stores timeline markers:
+  \`{ "id", "name", "time", "color?" }\`.
+- Keep \`rootDir\` pointing at this folder, keep existing ids stable, and do not
+  edit or delete locked clips (\`clip.locked: true\`) or tracks
+  (\`track.locked: true\`) unless asked.
 - Times are seconds (\`f64\`); \`fps\` is a float (23.976 / 29.97 / 59.94 are valid).
-- Clip transforms: \`{ "x", "y", "scale", "rotation", "opacity" }\`.
-- Motion-graphics clips live on the **\`motion_gfx\`** track. They point at a
-  module with \`clip.motionModule\` (e.g. \`"motion/my-module.ts"\`) and
-  store template values in \`clip.props\`.
+- Clip transforms: \`{ "x", "y", "scale", "rotation", "opacity" }\` (\`opacity\` is
+  the strip's blend opacity, \`0..1\`).
+- Motion-graphics clips live on a \`motion_gfx\` (or \`channel\`) track with
+  \`clip.motionModule\` (e.g. \`"motion/my-module.ts"\`) and store
+  template values in \`clip.props\`.
 - Template metadata lives in \`project.json\`'s \`templates\` array using
   \`TemplateMeta\`: \`id\`, \`name\`, \`description\`, \`defaultDuration\`,
   \`modulePath\`, \`propSchema\`, \`tags\`.
@@ -156,9 +178,13 @@ Each template id maps to \`motion/<id>.ts\` and can be inserted on the
   hot-reload poll) to refresh the preview.
 - Validate a module quickly by rendering it at \`progress = 0, 0.5, 1.0\`; a
   compile or runtime error will appear as a red "MOTION ERROR" diagnostic badge.
-- Export limits: \`motion_gfx\` overlays and static audio \`volume\`/\`fadeIn\`/
-  \`fadeOut\` are rendered into the exported MP4; A/B transforms/keyframes and
-  \`volume\` keyframes are preview-only. Use a short \`motion_gfx\` overlay for
+- Export limits: the extended sequencer pipeline exports channels, strip types
+  (\`movie\`/\`image\`/\`color\`/\`text\`/\`adjustment\`/\`effect\`/\`motion\`), blend
+  modes, modifiers, static transforms/crop/flip, and static audio
+  (\`volume\`/\`fadeIn\`/\`fadeOut\` + \`speed\` \`atempo\`); animated non-motion
+  keyframes (transform/opacity/volume) are preview-only (\`motion\` keyframes
+  export via the overlay PNG pass). Use native \`effect\` strips
+  (\`crossfade\`/\`gamma_cross\`/\`wipe\`) or a short \`motion_gfx\` overlay for
   exported transitions.
 `;
 

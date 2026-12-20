@@ -247,6 +247,11 @@ function normalizeModifiers(
     if (next.blur !== undefined) {
       next.blur = Number.isFinite(next.blur) ? clamp(next.blur, 0, 100) : 0;
     }
+    if (next.maskInfluence !== undefined) {
+      next.maskInfluence = Number.isFinite(next.maskInfluence)
+        ? clamp(next.maskInfluence, 0, 1)
+        : 1;
+    }
     kept.push(next);
   }
 
@@ -280,6 +285,26 @@ function normalizeClip(clip: Clip): Clip {
       ? clamp(transform.opacity, 0, 1)
       : 1,
   };
+  if (transform.scaleX !== undefined) {
+    next.transform.scaleX = Number.isFinite(transform.scaleX)
+      ? Math.max(MIN_SCALE, transform.scaleX)
+      : 1;
+  }
+  if (transform.scaleY !== undefined) {
+    next.transform.scaleY = Number.isFinite(transform.scaleY)
+      ? Math.max(MIN_SCALE, transform.scaleY)
+      : 1;
+  }
+  if (transform.originX !== undefined) {
+    next.transform.originX = Number.isFinite(transform.originX)
+      ? transform.originX
+      : 0.5;
+  }
+  if (transform.originY !== undefined) {
+    next.transform.originY = Number.isFinite(transform.originY)
+      ? transform.originY
+      : 0.5;
+  }
 
   // Enum validation / fallback
   if (
@@ -348,6 +373,44 @@ function normalizeClip(clip: Clip): Clip {
       : 1;
   }
 
+  if (clip.pan !== undefined) {
+    next.pan = Number.isFinite(clip.pan) ? clamp(clip.pan, -2, 2) : 0;
+  }
+
+  if (clip.strobe !== undefined) {
+    next.strobe = Number.isFinite(clip.strobe) ? Math.max(1, clip.strobe) : 1;
+  }
+
+  if (clip.holdStart !== undefined) {
+    next.holdStart = Number.isFinite(clip.holdStart)
+      ? Math.max(0, clip.holdStart)
+      : 0;
+  }
+
+  if (clip.holdEnd !== undefined) {
+    next.holdEnd = Number.isFinite(clip.holdEnd)
+      ? Math.max(0, clip.holdEnd)
+      : 0;
+  }
+
+  if (clip.colorWidth !== undefined) {
+    next.colorWidth = Number.isFinite(clip.colorWidth)
+      ? Math.max(1, clip.colorWidth)
+      : undefined;
+    if (next.colorWidth === undefined) delete next.colorWidth;
+  }
+
+  if (clip.colorHeight !== undefined) {
+    next.colorHeight = Number.isFinite(clip.colorHeight)
+      ? Math.max(1, clip.colorHeight)
+      : undefined;
+    if (next.colorHeight === undefined) delete next.colorHeight;
+  }
+
+  if (Array.isArray(clip.metaClips)) {
+    next.metaClips = clip.metaClips.map(normalizeClip);
+  }
+
   return next;
 }
 
@@ -379,6 +442,50 @@ export function normalizeManifest(manifest: ProjectManifest): ProjectManifest {
     const markers = normalizeMarkers(manifest.markers);
     if (markers !== undefined) next.markers = markers;
     else delete next.markers;
+  }
+
+  if (manifest.startFrame !== undefined) {
+    next.startFrame = Number.isFinite(manifest.startFrame)
+      ? Math.max(0, Math.floor(manifest.startFrame))
+      : 0;
+  }
+
+  if (manifest.endFrame !== undefined) {
+    const minEnd = next.startFrame ?? 0;
+    next.endFrame = Number.isFinite(manifest.endFrame)
+      ? Math.max(minEnd, Math.floor(manifest.endFrame))
+      : minEnd;
+  }
+
+  if (manifest.previewRange && typeof manifest.previewRange === "object") {
+    const start = Number.isFinite(manifest.previewRange.start)
+      ? Math.max(0, manifest.previewRange.start)
+      : 0;
+    const end = Number.isFinite(manifest.previewRange.end)
+      ? Math.max(start, manifest.previewRange.end)
+      : start;
+    next.previewRange = {
+      enabled: Boolean(manifest.previewRange.enabled),
+      start,
+      end,
+    };
+  }
+
+  if (manifest.colorManagement && typeof manifest.colorManagement === "object") {
+    const rawVt = manifest.colorManagement.viewTransform;
+    const viewTransform =
+      rawVt === "agx" || rawVt === "filmic" || rawVt === "standard"
+        ? rawVt
+        : "standard";
+    next.colorManagement = {
+      viewTransform,
+      exposure: Number.isFinite(manifest.colorManagement.exposure)
+        ? clamp(manifest.colorManagement.exposure, -10, 10)
+        : 0,
+      gamma: Number.isFinite(manifest.colorManagement.gamma)
+        ? clamp(manifest.colorManagement.gamma, 0.1, 5)
+        : 1,
+    };
   }
 
   return next;

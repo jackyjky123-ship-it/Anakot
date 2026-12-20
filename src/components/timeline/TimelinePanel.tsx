@@ -1,12 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { Plus } from "lucide-react";
+import { channelOfTrack } from "../../engine/normalizeManifest";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
   TRACK_KIND_ORDER,
   type Clip,
+  type Marker,
   type Track,
   type TrackKind,
 } from "../../types/project";
+import type { ChannelHitResult } from "./ClipBlock";
 import { getKeyframedProperties } from "./KeyframeLane";
 import { TimeRuler, TIME_RULER_HEIGHT } from "./TimeRuler";
 import { TimelineToolbar } from "./TimelineToolbar";
@@ -34,6 +38,7 @@ function createFallbackTracks(): Track[] {
       hidden: false,
       locked: false,
       order,
+      channel: TRACK_KIND_ORDER.length - order,
     };
   });
 }
@@ -69,10 +74,18 @@ export function TimelinePanel({
   const showKeyframes = useEditorStore((s) => s.showKeyframes);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
+  const addChannel = useEditorStore((s) => s.addChannel);
+  const updateMarker = useEditorStore((s) => s.updateMarker);
+  const deleteMarker = useEditorStore((s) => s.deleteMarker);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const [viewportWidth, setViewportWidth] = useState(1000);
   const [snapGuides, setSnapGuides] = useState<number[]>([]);
+  const [dragTargetChannel, setDragTargetChannel] = useState<number | null>(
+    null
+  );
+  const [renamingMarkerId, setRenamingMarkerId] = useState<string | null>(null);
   const [collapsedKeyframeIds, setCollapsedKeyframeIds] = useState<
     Set<string>
   >(() => new Set());
@@ -102,16 +115,18 @@ export function TimelinePanel({
     };
   }, []);
 
-  const clips = useMemo<Clip[]>(
-    () => manifest?.clips ?? [],
-    [manifest]
-  );
+  const clips = useMemo<Clip[]>(() => manifest?.clips ?? [], [manifest]);
 
   const tracks = useMemo<Track[]>(() => {
     if (manifest && manifest.tracks.length > 0) {
       return [...manifest.tracks].sort((a, b) => a.order - b.order);
     }
     return createFallbackTracks();
+  }, [manifest]);
+
+  const markers = useMemo<Marker[]>(() => {
+    const raw = manifest?.markers ?? [];
+    return [...raw].sort((a, b) => a.time - b.time);
   }, [manifest]);
 
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
@@ -155,6 +170,33 @@ export function TimelinePanel({
     setSnapGuides(guideTime === null ? [] : [guideTime]);
   };
 
+  const resolveChannelAtClientY = useCallback(
+    (clientY: number): ChannelHitResult | null => {
+      for (const track of tracks) {
+        const el = laneRefs.current.get(track.id);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        if (clientY >= rect.top && clientY <= rect.bottom) {
+          return {
+            channel: channelOfTrack(track, tracks),
+            locked: track.locked,
+          };
+        }
+      }
+      return null;
+    },
+    [tracks]
+  );
+
+  const registerLaneRef = useCallback(
+    (trackId: string) => (el: HTMLDivElement | null) => {
+      if (el) laneRefs.current.set(trackId, el);
+      else laneRefs.current.delete(trackId);
+    },
+    []
+  );
+
   return (
     <section
       aria-label="Timeline"
@@ -169,6 +211,7 @@ export function TimelinePanel({
       <TimelineToolbar
         onOpenSpeech={onOpenSpeech}
         onOpenTemplates={onOpenTemplates}
+        onRequestRenameMarker={(markerId) => setRenamingMarkerId(markerId)}
         viewportWidth={laneViewportWidth}
       />
 
@@ -187,7 +230,7 @@ export function TimelinePanel({
         >
           <div className="flex">
             <div
-              className="sticky left-0 z-30 flex shrink-0 items-center justify-between border-r border-b px-2.5"
+              className="sticky left-0 z-30 flex shrink-0 items-center justify-between gap-1 border-r border-b px-2"
               style={{
                 width: TRACK_HEADER_WIDTH,
                 height: TIME_RULER_HEIGHT,
@@ -195,14 +238,28 @@ export function TimelinePanel({
                 borderColor: "var(--border-subtle)",
               }}
             >
+              <div className="flex min-w-0 items-center gap-1">
+                <span
+                  className="truncate text-xs font-semibold"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Timeline
+                </span>
+                <button
+                  type="button"
+                  aria-label="Add Channel"
+                  title="Add Channel"
+                  data-testid="add-channel-btn"
+                  disabled={!manifest}
+                  onClick={() => addChannel()}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  <Plus size={11} aria-hidden="true" />
+                </button>
+              </div>
               <span
-                className="text-xs font-semibold"
-                style={{ color: "var(--text-muted)" }}
-              >
-                Timeline
-              </span>
-              <span
-                className="tabular-nums text-[11px]"
+                className="shrink-0 tabular-nums text-[10px]"
                 style={{
                   color: "var(--accent-amber)",
                   fontFamily: "var(--font-mono)",
@@ -211,39 +268,49 @@ export function TimelinePanel({
                 {formatPlayheadTime(currentTime)}
               </span>
             </div>
-            <div
-              className="shrink-0"
-              style={{ width: timelineWidth }}
-            >
+            <div className="shrink-0" style={{ width: timelineWidth }}>
               <TimeRuler
                 zoom={safeZoom}
                 duration={rulerDuration}
                 currentTime={currentTime}
                 fps={manifest?.fps ?? 30}
                 snapGuides={snapGuides}
+                markers={markers}
+                renamingMarkerId={renamingMarkerId}
                 onSeek={setCurrentTime}
+                onMarkerSeek={setCurrentTime}
+                onMarkerRename={(id, name) => updateMarker(id, { name })}
+                onMarkerDelete={(id) => deleteMarker(id)}
+                onRenameComplete={() => setRenamingMarkerId(null)}
               />
             </div>
           </div>
 
-          {tracks.map((track, index) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              channelNumber={tracks.length - index}
-              clips={clips.filter((clip) => clip.trackId === track.id)}
-              allClips={clips}
-              zoom={safeZoom}
-              timelineWidth={timelineWidth}
-              selectedClipIds={selectedClipIds}
-              toolMode={toolMode}
-              magnetEnabled={magnetEnabled}
-              currentTime={currentTime}
-              isKeyframeLaneExpanded={isKeyframeLaneExpanded}
-              onToggleKeyframeLane={handleToggleKeyframeLane}
-              onSnapGuideChange={handleSnapGuideChange}
-            />
-          ))}
+          {tracks.map((track) => {
+            const channelNumber = channelOfTrack(track, tracks);
+            return (
+              <TrackRow
+                key={track.id}
+                track={track}
+                channelNumber={channelNumber}
+                clips={clips.filter((clip) => clip.trackId === track.id)}
+                allClips={clips}
+                zoom={safeZoom}
+                timelineWidth={timelineWidth}
+                selectedClipIds={selectedClipIds}
+                toolMode={toolMode}
+                magnetEnabled={magnetEnabled}
+                currentTime={currentTime}
+                isDropTarget={dragTargetChannel === channelNumber}
+                laneRef={registerLaneRef(track.id)}
+                isKeyframeLaneExpanded={isKeyframeLaneExpanded}
+                onToggleKeyframeLane={handleToggleKeyframeLane}
+                onSnapGuideChange={handleSnapGuideChange}
+                resolveChannelAtClientY={resolveChannelAtClientY}
+                onDragChannelHover={setDragTargetChannel}
+              />
+            );
+          })}
 
           <div
             data-testid="timeline-playhead"

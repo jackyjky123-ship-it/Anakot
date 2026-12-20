@@ -25,6 +25,7 @@ next to it in `.ai-editor/skills/cutcode-video-editor/references/`:
 
 | Task | Reference |
 | :--- | :--- |
+| Add Blender-style strips, channels, transitions/effects, blend modes, modifiers, markers | `references/sequencer-and-effects.md` |
 | Cut / trim / split / ripple / layer footage, B-roll, audio, captions, transitions | `references/footage-editing.md` |
 | Write or modify Canvas2D motion graphics (`motion/*.ts`) | `references/motion-graphics.md` |
 | Animate transforms, props, or volume with keyframes | `references/keyframes.md` |
@@ -83,16 +84,17 @@ assets/refs/                     Reference videos for inspiration
   "height": 1080,
   "fps": 30,
   "tracks": [
-    { "id": "track-motion", "kind": "motion_gfx", "name": "Motion GFX", "muted": false, "hidden": false, "locked": false, "order": 0 },
-    { "id": "track-bcut",   "kind": "b_cut",      "name": "B-Cut",      "muted": false, "hidden": false, "locked": false, "order": 1 },
-    { "id": "track-acut",   "kind": "a_cut",      "name": "A-Cut",      "muted": false, "hidden": false, "locked": false, "order": 2 },
-    { "id": "track-voice",  "kind": "voice",      "name": "Voice",      "muted": false, "hidden": false, "locked": false, "order": 3 }
+    { "id": "track-motion", "kind": "motion_gfx", "name": "Motion GFX", "muted": false, "hidden": false, "locked": false, "order": 0, "channel": 4 },
+    { "id": "track-bcut",   "kind": "b_cut",      "name": "B-Cut",      "muted": false, "hidden": false, "locked": false, "order": 1, "channel": 3 },
+    { "id": "track-acut",   "kind": "a_cut",      "name": "A-Cut",      "muted": false, "hidden": false, "locked": false, "order": 2, "channel": 2 },
+    { "id": "track-voice",  "kind": "voice",      "name": "Voice",      "muted": false, "hidden": false, "locked": false, "order": 3, "channel": 1 }
   ],
   "clips": [
     {
       "id": "clip-intro",
       "trackId": "track-acut",
       "kind": "a_cut",
+      "stripType": "movie",
       "name": "Intro A-Roll",
       "timelineStart": 0,
       "duration": 5,
@@ -103,6 +105,7 @@ assets/refs/                     Reference videos for inspiration
       "muted": false,
       "fadeIn": 0.2,
       "fadeOut": 0.3,
+      "blendMode": "normal",
       "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
       "keyframes": {
         "opacity": [
@@ -114,6 +117,9 @@ assets/refs/                     Reference videos for inspiration
       "notes": "optional"
     }
   ],
+  "markers": [
+    { "id": "marker-1", "name": "Beat", "time": 3.2, "color": "#F59E0B" }
+  ],
   "templates": [],
   "createdAt": "...",
   "updatedAt": "..."
@@ -122,17 +128,30 @@ assets/refs/                     Reference videos for inspiration
 
 Hard schema rules:
 
-- `track.kind` and `clip.kind` are one of `"motion_gfx"`, `"b_cut"`, `"a_cut"`, `"voice"`.
+- `track.kind` and `clip.kind` are one of `"motion_gfx"`, `"b_cut"`, `"a_cut"`,
+  `"voice"`, or `"channel"` (generic stacked channel).
+- `track.channel` is a 1-based positive integer (**higher channel composites on
+  top**). When omitted on legacy manifests, it is derived from `order`.
 - Every `clip.trackId` must reference an existing track id; ids are unique.
 - `timelineStart >= 0`, `duration > 0` (practical minimum 0.05s), `fps > 0`.
 - `rootDir` must stay pointing at the project folder.
 - Clip fields are camelCase: `trackId`, `timelineStart`, `sourcePath`, `sourceIn`,
   `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`, `waveformPeaks`,
-  `keyframes`, `propSchema`, `defaultDuration`, `modulePath`, `defaultValue`.
-- `motion_gfx` clips point at a module with `motionModule` (e.g.
+  `keyframes`, `stripType`, `blendMode`, `colorTag`, `locked`, `effect`, `text`,
+  `modifiers`, `crop`, `flipX`, `flipY`, `filter`, `saturation`, `multiply`,
+  `propSchema`, `defaultDuration`, `modulePath`, `defaultValue`.
+- Optional sequencer strip fields: `stripType` (`movie`, `image`, `sound`,
+  `text`, `color`, `adjustment`, `effect`, `motion`), `blendMode` (14 modes,
+  default `"normal"`), `effect`, `text`, `modifiers[]`, `crop`, `flipX`/`flipY`,
+  `filter` (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`,
+  `colorTag`, `locked`, and top-level `markers[]` (`{ id, name, time, color? }`).
+  See `references/sequencer-and-effects.md` for exact schemas.
+- `motion_gfx` / `motion` clips point at a module with `motionModule` (e.g.
   `"motion/my-title.ts"`) and store template values in `props`.
-- Do not invent extra clip properties for effects the editor does not have
-  (there is no `crop`, `speed`, `filter`, or `transition` field).
+- Respect `clip.locked: true` and `track.locked: true` — do not edit or delete
+  locked strips unless explicitly asked to unlock them.
+- Do not invent unsupported v1 features (no Multicam, Meta/Scene/Mask strips,
+  retiming keys, proxy settings, compositor node modifiers, or audio modifiers).
 
 ## Footage editing essentials
 
@@ -277,24 +296,37 @@ them.
 ## Capabilities & limits (be accurate)
 
 - **Exported MP4** goes through FFmpeg in the Rust backend:
-  - A-cut/B-cut footage is trimmed by `sourceIn` + `duration` at
-    `timelineStart`, scaled/padded to project size, A-cut below B-cut,
-    followed by the rendered `motion_gfx` transparent PNG overlay sequence.
+  - **Extended sequencer pipeline** (used automatically whenever the manifest
+    uses `channel` tracks, custom channel ordering, explicit non-inferred
+    `stripType`, `blendMode`, `effect`, `text`, `modifiers`, `crop`,
+    `flipX`/`flipY`, non-`bilinear` `filter`, or `saturation`/`multiply !== 1`):
+    composites channels bottom → top and exports `movie`, `image`, `color`,
+    `text`, `adjustment`, all 12 `effect` types (`crossfade`, `gamma_cross`,
+    `wipe`, `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`,
+    `color_mix`, `glow`, `gaussian_blur`, `speed`), all 14 `blendMode`s,
+    `modifiers` (`brightness_contrast`, `blur`), static `transform`
+    (`x/y/scale/rotation/opacity`), `crop`, `flipX`/`flipY`, `filter`,
+    `saturation`, `multiply`, rendered `motion` PNG overlays, and audio from
+    any `sound`/`movie` strip (including `speed` `atempo`).
+  - **Legacy fast path** (manifests using only legacy A-cut/B-cut/Voice/Motion
+    without sequencer extensions): A/B footage is trimmed and scaled/padded
+    full-frame without A/B transforms, followed by the `motion_gfx` PNG overlay
+    pass.
   - Audio uses static `clip.volume`, `fadeIn`, `fadeOut`, `muted`, and track
     mute state.
-  - **Preview-only today:** A/B clip transforms (`x/y/scale/rotation/opacity`),
-    A/B keyframes (including opacity crossfades) and `volume` keyframes animate
-    the live preview, while the current FFmpeg export ignores them for A/B
-    footage and audio. `motion_gfx` transforms/keyframes ARE exported (the
-    overlay PNG pass renders them). To get an exported transition, place a
-    short `motion_gfx` wipe/flash/mask clip over the cut; to get exported audio
-    changes use static `volume` + `fadeIn`/`fadeOut`. Do not promise an exported
-    camera move/keyframed B-roll zoom or crossfade from A/B fields alone.
+  - **Preview-only today:** animated `transform`/`opacity` keyframes on
+    non-motion strips and `volume` keyframes animate the live preview, while
+    FFmpeg export uses static strip values (only `motion` strip keyframes are
+    baked into the overlay PNG pass). For exported transitions, use a native
+    `effect` strip (`crossfade`, `gamma_cross`, `wipe`) on a higher channel or
+    a short `motion_gfx` overlay; for exported audio changes use static
+    `volume` + `fadeIn`/`fadeOut`. See `references/sequencer-and-effects.md`
+    and `references/templates-and-export.md` for known approximations.
 - **No imports/assets in motion modules** — modules are pure Canvas2D code.
   They cannot `fetch`, load images, or use external packages.
-- **No playback rate, crop, arbitrary FFmpeg filters, nested sequences, or
-  timeline transitions fields.** For preview transitions overlap clips +
-  keyframe opacity; for exported transitions use a `motion_gfx` overlay.
+- **Out of scope in v1:** Multicam, Meta strips, Scene/Mask/MovieClip strips,
+  retiming keys, proxy/cache settings, compositor node modifiers, and sound
+  modifiers (EQ/pitch/echo).
 - **No export command needed** unless the user explicitly asks for an MP4;
   the studio's Export button handles preview overlay rendering + FFmpeg.
 
@@ -311,9 +343,10 @@ them.
    adding a template, add `motion/<id>.ts` plus template metadata and clip.
 5. **Validate mentally + with tools if available** (see
    `references/troubleshooting.md`):
-   - JSON parses; unique clip/track ids; every `trackId` exists; kinds match;
-     no negative starts/durations; `rootDir` untouched; keyframes sorted and
-     within `[0, duration]`.
+   - JSON parses; unique clip/track/marker/modifier ids; every `trackId` exists;
+     valid `kind`/`stripType`/`blendMode`/`effect.type`; no negative starts or
+     non-positive durations; `rootDir` untouched; locked clips/tracks left
+     untouched; keyframes sorted and within `[0, duration]`.
    - Motion module has `export function render`, no imports, restores context,
      reads props safely, uses no randomness/time.
 6. **Reply concisely:** list files changed, time ranges/clip ids touched, and

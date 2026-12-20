@@ -2,6 +2,7 @@ import {
   DEFAULT_CLIP_TRANSFORM,
   TRACK_KIND_ORDER,
   type Clip,
+  type Marker,
   type MotionFileEntry,
   type ProjectManifest,
   type PropValue,
@@ -24,11 +25,12 @@ const TRACK_DEFS: ReadonlyArray<{
   id: string;
   kind: TrackKind;
   name: string;
+  channel: number;
 }> = [
-  { id: "track-motion", kind: "motion_gfx", name: "Motion GFX" },
-  { id: "track-bcut", kind: "b_cut", name: "B-Cut" },
-  { id: "track-acut", kind: "a_cut", name: "A-Cut" },
-  { id: "track-voice", kind: "voice", name: "Voice" },
+  { id: "track-motion", kind: "motion_gfx", name: "Motion GFX", channel: 4 },
+  { id: "track-bcut", kind: "b_cut", name: "B-Cut", channel: 3 },
+  { id: "track-acut", kind: "a_cut", name: "A-Cut", channel: 2 },
+  { id: "track-voice", kind: "voice", name: "Voice", channel: 1 },
 ];
 
 function demoPeaks(): number[] {
@@ -84,6 +86,7 @@ function motionClip(
     id,
     trackId: "track-motion",
     kind: "motion_gfx",
+    stripType: "motion",
     name,
     timelineStart,
     duration,
@@ -134,6 +137,7 @@ export function createDemoManifest(
     hidden: false,
     locked: false,
     order,
+    channel: def.channel,
   }));
 
   const clips: Clip[] = [
@@ -150,6 +154,21 @@ export function createDemoManifest(
       },
       "Demo motion graphics clip; edit props in the inspector.",
     ),
+    makeClip({
+      id: "clip-demo-crossfade",
+      trackId: "track-motion",
+      kind: "motion_gfx",
+      stripType: "effect",
+      name: "Crossfade — A-Roll to Screen",
+      timelineStart: 4.5,
+      duration: 0.5,
+      effect: {
+        type: "crossfade",
+        input1: "clip-demo-acut-1",
+        input2: "clip-demo-broll-2",
+      },
+      notes: "Demo two-input crossfade transition bridging Channel 2 and Channel 3.",
+    }),
     motionClip(
       "clip-demo-metric",
       "metric-counter",
@@ -180,6 +199,7 @@ export function createDemoManifest(
       id: "clip-demo-broll-1",
       trackId: "track-bcut",
       kind: "b_cut",
+      stripType: "movie",
       name: "Studio Wide",
       timelineStart: 0,
       duration: 4,
@@ -192,18 +212,38 @@ export function createDemoManifest(
       id: "clip-demo-broll-2",
       trackId: "track-bcut",
       kind: "b_cut",
+      stripType: "movie",
       name: "Screen Capture",
-      timelineStart: 5,
-      duration: 4,
+      timelineStart: 4.5,
+      duration: 4.5,
       sourcePath: "assets/b-cut/screen-capture.mp4",
       sourceIn: 1,
       sourceDuration: 12,
       color: "#FB923C",
     }),
     makeClip({
+      id: "clip-demo-outro-text",
+      trackId: "track-bcut",
+      kind: "b_cut",
+      stripType: "text",
+      name: "Outro Caption",
+      timelineStart: 9.2,
+      duration: 2.6,
+      transform: { ...DEFAULT_CLIP_TRANSFORM, y: 380, opacity: 0.9 },
+      text: {
+        text: "Built with Blender-style VSE channels",
+        size: 28,
+        color: "#E6E6E6",
+        align: "center",
+        valign: "bottom",
+      },
+      notes: "Demo native text strip; edit text, alignment, and style in the inspector.",
+    }),
+    makeClip({
       id: "clip-demo-acut-1",
       trackId: "track-acut",
       kind: "a_cut",
+      stripType: "movie",
       name: "Host A-Roll",
       timelineStart: 0,
       duration: 5,
@@ -217,6 +257,7 @@ export function createDemoManifest(
       id: "clip-demo-acut-2",
       trackId: "track-acut",
       kind: "a_cut",
+      stripType: "movie",
       name: "Host A-Roll B",
       timelineStart: 5,
       duration: 7,
@@ -230,6 +271,7 @@ export function createDemoManifest(
       id: "clip-demo-voice",
       trackId: "track-voice",
       kind: "voice",
+      stripType: "sound",
       name: "Demo Voiceover",
       timelineStart: 0.4,
       duration: 11,
@@ -243,6 +285,11 @@ export function createDemoManifest(
     }),
   ];
 
+  const markers: Marker[] = [
+    { id: "marker-demo-hook", name: "Hook", time: 3.2 },
+    { id: "marker-demo-beat", name: "Beat", time: 5.0 },
+  ];
+
   return {
     version: "1.0.0",
     id: DEMO_PROJECT_ID,
@@ -254,6 +301,7 @@ export function createDemoManifest(
     tracks,
     clips,
     templates: BUILTIN_TEMPLATES.map(templateMeta),
+    markers,
     createdAt: DEMO_PROJECT_TIMESTAMP,
     updatedAt: DEMO_PROJECT_TIMESTAMP,
   };

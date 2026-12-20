@@ -30,6 +30,10 @@ pub const SKILL_FILES: &[(&str, &str)] = &[
         include_str!("../../../skills/cutcode-video-editor/SKILL.md"),
     ),
     (
+        "references/sequencer-and-effects.md",
+        include_str!("../../../skills/cutcode-video-editor/references/sequencer-and-effects.md"),
+    ),
+    (
         "references/footage-editing.md",
         include_str!("../../../skills/cutcode-video-editor/references/footage-editing.md"),
     ),
@@ -132,29 +136,36 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "the desktop studio watches the folder and updates its live preview).\n\n",
     "MANDATORY BEFORE EDITING:\n",
     "1. Read `.ai-editor/CONTEXT.md` for the live timeline snapshot, playhead/selection ",
-    "context, template catalog, and any attached reference storyboard frames.\n",
+    "context, markers, template catalog, and any attached reference storyboard frames.\n",
     "2. Read `.ai-editor/skills/cutcode-video-editor/SKILL.md`, then load the relevant ",
     "reference under `.ai-editor/skills/cutcode-video-editor/references/`: ",
+    "`sequencer-and-effects.md` (channels, strip types, effects/transitions, blend modes, modifiers, markers), ",
     "`footage-editing.md` (cut/trim/split/layer/pacing/audio/captions/reference workflow), ",
     "`motion-graphics.md` (Canvas2D module recipes and runtime contract), ",
     "`keyframes.md` (transform/prop/volume animation), ",
     "`templates-and-export.md` (built-in/custom templates and what the MP4 export supports), ",
     "`troubleshooting.md` (validation checklist and errors).\n\n",
     "KEY FACTS:\n",
-    "- `project.json` is the camelCase timeline manifest. Tracks are `motion_gfx`, `b_cut`, ",
-    "`a_cut`, `voice`; clips carry `id`, `trackId`, `kind`, `timelineStart`, `duration`, ",
+    "- `project.json` is the camelCase timeline manifest. Tracks are 1-based sequencer channels ",
+    "(higher `channel` composites on top) with kind `motion_gfx`, `b_cut`, `a_cut`, `voice`, or ",
+    "`channel`; clips are strips carrying `id`, `trackId`, `kind`, `timelineStart`, `duration`, ",
     "`sourcePath`/`sourceIn`, `motionModule`/`props`, `volume`/`muted`/`fadeIn`/`fadeOut`, ",
-    "`transform`, and `keyframes`. Keep it valid JSON and preserve existing ids.\n",
+    "`transform`, `keyframes`, and optional `stripType`, `blendMode`, `effect`, `text`, ",
+    "`modifiers`, `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply`, `colorTag`, ",
+    "`locked`; the manifest also supports `markers[]`. Keep it valid JSON, preserve existing ",
+    "ids, and do not modify locked strips/tracks unless asked.\n",
     "- `motion/<name>.ts` modules are self-contained Canvas2D code exporting ",
     "`export function render(ctx, state)`; no imports/React/DOM/network, no Math.random or ",
     "Date.now, deterministic from `state.time`/`state.progress`/`state.props`.\n",
     "- Times are seconds. Keyframe `time` and motion `state.time` are clip-local (0 = clip start).\n",
     "- Act on the files, don't just explain edits. Write `project.json` atomically (temp file + ",
     "rename), then report the files changed and the clip ids/time ranges touched.\n",
-    "- Export facts: `motion_gfx` overlays and static `volume`/`fadeIn`/`fadeOut` are rendered ",
-    "into the exported MP4; A/B clip transforms, A/B keyframes (including opacity crossfades), ",
-    "and `volume` keyframes are preview-only. Use a short `motion_gfx` overlay for exported ",
-    "transitions/frames."
+    "- Export facts: the extended sequencer export renders channels, strip types (movie/image/",
+    "color/text/adjustment/effect/motion), blend modes, modifiers, static transforms/crop/flip, ",
+    "and static audio (`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion ",
+    "keyframes (transform/opacity/volume) are preview-only (`motion` keyframes export via the ",
+    "overlay PNG pass). Use native `effect` strips (`crossfade`/`gamma_cross`/`wipe`) or a short ",
+    "`motion_gfx` overlay for exported transitions."
 );
 
 #[cfg(test)]
@@ -163,7 +174,7 @@ mod tests {
 
     #[test]
     fn bundled_skill_files_are_present_and_complete() {
-        assert_eq!(SKILL_FILES.len(), 6);
+        assert_eq!(SKILL_FILES.len(), 7);
         let skill = SKILL_FILES
             .iter()
             .find(|(path, _)| *path == "SKILL.md")
@@ -173,6 +184,7 @@ mod tests {
         assert!(skill.contains("export function render"));
         assert!(skill.contains("project.json"));
         for reference in [
+            "sequencer-and-effects.md",
             "footage-editing.md",
             "motion-graphics.md",
             "keyframes.md",
@@ -227,6 +239,7 @@ mod tests {
         assert!(prompt.contains(SKILL_ENTRY_RELATIVE));
         assert!(prompt.contains(".ai-editor/skills/cutcode-video-editor/references/"));
         assert!(prompt.contains("CONTEXT.md"));
+        assert!(prompt.contains("sequencer-and-effects.md"));
         assert!(prompt.contains("motion-graphics.md"));
         assert!(prompt.contains("footage-editing.md"));
         assert!(prompt.contains("export function render"));

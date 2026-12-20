@@ -284,6 +284,38 @@ export function TopBar({
         </nav>
 
         <span
+          aria-hidden="true"
+          className="mx-1 hidden h-4 w-px shrink-0 lg:inline-block"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
+        <div
+          role="tablist"
+          aria-label="Workspaces"
+          className="hidden items-center gap-0.5 lg:flex"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-testid="workspace-tab-video-editing"
+            className="relative inline-flex h-7 shrink-0 items-center overflow-hidden rounded-[4px] border px-2.5 text-[11px] font-medium focus:outline-none"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-0 top-0 h-[2px]"
+              style={{ backgroundColor: "var(--accent-blue)" }}
+            />
+            Video Editing
+          </button>
+        </div>
+
+        <span
           className="hidden h-1.5 w-1.5 shrink-0 rounded-full sm:inline-block"
           title={desktop ? "Desktop runtime" : "Browser preview"}
           data-testid="runtime-badge"

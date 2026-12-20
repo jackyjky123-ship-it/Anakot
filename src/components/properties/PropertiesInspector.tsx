@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ReactNode, Ref } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
@@ -18,15 +17,53 @@ import {
   type TemplateMeta,
 } from "../../types/project";
 import { findKeyframeAtTime } from "../../engine/keyframes";
+import { isVisualStrip, stripTypeOf } from "../../engine/sequencer";
+import { isClipLocked } from "../../engine/timelineOps";
 import { BUILTIN_TEMPLATES } from "../../templates/builtinTemplates";
 import { useEditorStore } from "../../store/useEditorStore";
 import { ScrubNumberInput } from "./ScrubNumberInput";
+import {
+  clamp,
+  decimalsForStep,
+  domId,
+  normalizeHexColor,
+  ReadOnlyRow,
+  Section,
+} from "./InspectorPrimitives";
+import { StripHeaderCard } from "./StripHeaderCard";
+import {
+  ColorSection,
+  CompositingSection,
+  EffectStripSection,
+  ModifiersSection,
+  TextStripSection,
+  TimeSection,
+  TransformSection,
+  VideoSourceSection,
+  type KeyframedScrubOptions,
+} from "./StripSections";
 
-export type PropertiesCategory = "transform" | "timing" | "template" | "audio";
+export type PropertiesCategory =
+  | "transform"
+  | "compositing"
+  | "timing"
+  | "effect"
+  | "text"
+  | "color"
+  | "source"
+  | "modifiers"
+  | "template"
+  | "audio";
 
 export type PropertiesSectionId =
   | "transform"
+  | "compositing"
   | "timing"
+  | "effect"
+  | "text"
+  | "color"
+  | "source"
+  | "modifiers"
   | "audio"
   | "template";
 
@@ -49,7 +86,13 @@ export interface PropertiesInspectorProps {
 
 const CATEGORY_SECTION: Record<PropertiesCategory, PropertiesSectionId> = {
   transform: "transform",
+  compositing: "compositing",
   timing: "timing",
+  effect: "effect",
+  text: "text",
+  color: "color",
+  source: "source",
+  modifiers: "modifiers",
   template: "template",
   audio: "audio",
 };
@@ -64,31 +107,41 @@ const EASING_LABELS: Record<EasingType, string> = {
 
 const KEYFRAME_TIME_TOLERANCE = 0.05;
 const TIME_EPSILON = 1e-4;
-const MIN_DURATION = 0.05;
 
-function domId(...parts: string[]): string {
-  return parts.join("-").replace(/[^a-zA-Z0-9_-]/g, "_");
+function defaultOpenSectionsForClip(
+  clip: Clip | null
+): Record<PropertiesSectionId, boolean> {
+  const stripType = clip ? stripTypeOf(clip) : null;
+  return {
+    transform: true,
+    compositing: true,
+    timing: true,
+    effect: stripType === "effect",
+    text: stripType === "text",
+    color: true,
+    source: stripType === "movie" || stripType === "image",
+    modifiers: true,
+    audio: true,
+    template: true,
+  };
 }
 
-function decimalsForStep(step: number | undefined): number {
-  if (typeof step !== "number" || !Number.isFinite(step) || step <= 0) {
-    return 0;
-  }
-  const text = step.toString();
-  if (text.includes("e-")) {
-    const exponent = Number(text.split("e-")[1]);
-    return Number.isFinite(exponent)
-      ? Math.min(4, Math.max(0, exponent))
-      : 0;
-  }
-  const dot = text.indexOf(".");
-  return dot >= 0 ? Math.min(4, text.length - dot - 1) : 0;
+function emptySectionRefs(): Record<PropertiesSectionId, HTMLElement | null> {
+  return {
+    transform: null,
+    compositing: null,
+    timing: null,
+    effect: null,
+    text: null,
+    color: null,
+    source: null,
+    modifiers: null,
+    audio: null,
+    template: null,
+  };
 }
 
-function matchesTemplate(
-  clip: Clip,
-  meta: TemplateMeta
-): boolean {
+function matchesTemplate(clip: Clip, meta: TemplateMeta): boolean {
   const modulePath = clip.motionModule?.trim();
   if (modulePath) {
     if (meta.modulePath) {
@@ -126,73 +179,6 @@ function resolveTemplate(
   return BUILTIN_TEMPLATES.find((meta) => matchesTemplate(clip, meta));
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-function normalizeHexColor(value: string): string {
-  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value;
-  if (/^#[0-9a-fA-F]{3}$/.test(value)) {
-    const [, r, g, b] = value;
-    return `#${r}${r}${g}${g}${b}${b}`;
-  }
-  return "#000000";
-}
-
-function Section({
-  title,
-  hint,
-  open,
-  onToggle,
-  sectionRef,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  open: boolean;
-  onToggle: () => void;
-  sectionRef?: Ref<HTMLElement>;
-  children: ReactNode;
-}) {
-  return (
-    <section
-      ref={sectionRef}
-      className="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-      data-section={title}
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none"
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <ChevronDown
-            className={`h-3 w-3 shrink-0 transition-transform ${
-              open ? "" : "-rotate-90"
-            }`}
-            aria-hidden="true"
-            style={{ color: "var(--text-muted)" }}
-          />
-          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            {title}
-          </span>
-        </span>
-        {hint ? (
-          <span className="truncate text-[10px] text-[var(--text-muted)]">
-            {hint}
-          </span>
-        ) : null}
-      </button>
-      {open ? (
-        <div className="space-y-2 border-t border-[var(--border-subtle)] px-2.5 py-2.5">
-          {children}
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
 export function PropertiesInspector({
   clipId,
   hidePanelTitle = false,
@@ -211,6 +197,19 @@ export function PropertiesInspector({
   );
   const updateClipProp = useEditorStore((state) => state.updateClipProp);
   const moveClip = useEditorStore((state) => state.moveClip);
+  const moveClipToChannel = useEditorStore((state) => state.moveClipToChannel);
+  const updateClipEffect = useEditorStore((state) => state.updateClipEffect);
+  const updateClipText = useEditorStore((state) => state.updateClipText);
+  const setClipBlend = useEditorStore((state) => state.setClipBlend);
+  const addClipModifier = useEditorStore((state) => state.addClipModifier);
+  const updateClipModifier = useEditorStore(
+    (state) => state.updateClipModifier
+  );
+  const removeClipModifier = useEditorStore(
+    (state) => state.removeClipModifier
+  );
+  const setClipColorTag = useEditorStore((state) => state.setClipColorTag);
+  const setClipLocked = useEditorStore((state) => state.setClipLocked);
   const addKeyframeForProperty = useEditorStore(
     (state) => state.addKeyframeForProperty
   );
@@ -218,35 +217,34 @@ export function PropertiesInspector({
   const setCurrentTime = useEditorStore((state) => state.setCurrentTime);
   const selectKeyframe = useEditorStore((state) => state.selectKeyframe);
 
-  const [openSections, setOpenSections] = useState<
-    Record<PropertiesSectionId, boolean>
-  >({
-    transform: true,
-    timing: true,
-    audio: true,
-    template: true,
-  });
-  const [pendingFocus, setPendingFocus] = useState<
-    TransformFocusRequest["field"] | null
-  >(null);
-  const sectionRefs = useRef<
-    Record<PropertiesSectionId, HTMLElement | null>
-  >({
-    transform: null,
-    timing: null,
-    audio: null,
-    template: null,
-  });
-
   const targetId =
-    clipId ??
-    (selectedClipIds.length === 1 ? selectedClipIds[0] : null);
+    clipId ?? (selectedClipIds.length === 1 ? selectedClipIds[0] : null);
   const clip =
     targetId && manifest
       ? manifest.clips.find((candidate) => candidate.id === targetId) ?? null
       : null;
 
   const activeClipId = clip?.id ?? null;
+
+  const [openSections, setOpenSections] = useState<
+    Record<PropertiesSectionId, boolean>
+  >(() => defaultOpenSectionsForClip(clip));
+  const [sceneOutputOpen, setSceneOutputOpen] = useState(true);
+  const [pendingFocus, setPendingFocus] = useState<
+    TransformFocusRequest["field"] | null
+  >(null);
+  const sectionRefs = useRef<Record<PropertiesSectionId, HTMLElement | null>>(
+    emptySectionRefs()
+  );
+  const prevClipIdRef = useRef<string | null>(activeClipId);
+
+  useEffect(() => {
+    if (prevClipIdRef.current !== activeClipId) {
+      prevClipIdRef.current = activeClipId;
+      setOpenSections(defaultOpenSectionsForClip(clip));
+    }
+  }, [activeClipId, clip]);
+
   useEffect(() => {
     if (selectedKeyframe && selectedKeyframe.clipId !== activeClipId) {
       selectKeyframe(null);
@@ -277,14 +275,15 @@ export function PropertiesInspector({
   useEffect(() => {
     if (!activeCategory) return;
     const sectionId = CATEGORY_SECTION[activeCategory];
+    const node = sectionRefs.current[sectionId];
+    if (!node) return;
     setOpenSections((prev) =>
       prev[sectionId] ? prev : { ...prev, [sectionId]: true }
     );
-    const node = sectionRefs.current[sectionId];
-    if (node && typeof node.scrollIntoView === "function") {
+    if (typeof node.scrollIntoView === "function") {
       node.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [activeCategory]);
+  }, [activeCategory, activeClipId]);
 
   const toggleSection = (sectionId: PropertiesSectionId) => {
     setOpenSections((prev) => ({
@@ -293,7 +292,7 @@ export function PropertiesInspector({
     }));
   };
 
-  if (!clip) {
+  if (!clip || !manifest) {
     let emptyMessage: string;
     if (!clipId && selectedClipIds.length > 1) {
       emptyMessage =
@@ -304,6 +303,9 @@ export function PropertiesInspector({
     } else {
       emptyMessage = "Selected clip was not found in the project.";
     }
+
+    const markerCount = manifest?.markers?.length ?? 0;
+
     return (
       <aside
         aria-label="Properties inspector"
@@ -326,38 +328,71 @@ export function PropertiesInspector({
             </h2>
           </header>
         ) : null}
-        <div className="flex flex-1 items-center justify-center px-5 py-8 text-center">
-          <p
-            role="status"
-            className="max-w-[220px] text-[13px] leading-relaxed text-[var(--text-muted)]"
-          >
-            {emptyMessage}
-          </p>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2.5">
+          <div className="flex flex-col items-center justify-center rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-4 py-5 text-center">
+            <p
+              role="status"
+              className="max-w-[230px] text-[12px] leading-relaxed text-[var(--text-muted)]"
+            >
+              {emptyMessage}
+            </p>
+          </div>
+          {manifest ? (
+            <div data-testid="sequencer-summary">
+              <Section
+                title="Scene / Output"
+                open={sceneOutputOpen}
+                onToggle={() => setSceneOutputOpen((prev) => !prev)}
+              >
+                <ReadOnlyRow
+                  label="Resolution"
+                  value={`${manifest.width}×${manifest.height} px`}
+                />
+                <ReadOnlyRow
+                  label="Frame Rate"
+                  value={`${manifest.fps} fps`}
+                />
+                <ReadOnlyRow
+                  label="Channels"
+                  value={String(manifest.tracks.length)}
+                />
+                <ReadOnlyRow
+                  label="Strips"
+                  value={String(manifest.clips.length)}
+                />
+                <ReadOnlyRow label="Markers" value={String(markerCount)} />
+              </Section>
+            </div>
+          ) : null}
         </div>
       </aside>
     );
   }
 
+  const stripType = stripTypeOf(clip);
+  const visual = isVisualStrip(clip);
+  const locked = isClipLocked(manifest, clip);
+  const trackLocked = Boolean(
+    manifest.tracks.find((track) => track.id === clip.trackId)?.locked
+  );
   const localTime = clamp(
     currentTime - clip.timelineStart,
     0,
     Math.max(0, clip.duration)
   );
-  const template = resolveTemplate(clip, manifest?.templates);
+  const template = resolveTemplate(clip, manifest.templates);
   const showAudio =
-    clip.kind === "voice" ||
-    clip.kind === "a_cut" ||
-    clip.kind === "b_cut" ||
-    Boolean(clip.sourcePath);
+    stripType === "sound" || stripType === "movie" || clip.kind === "voice";
+  const showSource = stripType === "movie" || stripType === "image";
+  const showEffect = stripType === "effect" && Boolean(clip.effect);
+  const showText = stripType === "text";
+
   const clipVolume =
     typeof clip.volume === "number" && Number.isFinite(clip.volume)
       ? clip.volume
       : 1;
 
-  const updateTransform = (
-    key: keyof ClipTransform,
-    value: number
-  ): void => {
+  const updateTransform = (key: keyof ClipTransform, value: number): void => {
     updateClipTransform(clip.id, {
       [key]: value,
     } as Partial<ClipTransform>);
@@ -379,19 +414,16 @@ export function PropertiesInspector({
       selectedKeyframe &&
       selectedKeyframe.clipId === clip.id &&
       selectedKeyframe.property === property
-        ? sortedFrames.find(
-            (kf) => kf.id === selectedKeyframe.keyframeId
-          )
+        ? sortedFrames.find((kf) => kf.id === selectedKeyframe.keyframeId)
         : undefined;
     const easingTarget = selectedForProperty ?? atTime;
     const previous = [...sortedFrames]
       .reverse()
       .find((kf) => kf.time < localTime - TIME_EPSILON);
-    const next = sortedFrames.find(
-      (kf) => kf.time > localTime + TIME_EPSILON
-    );
+    const next = sortedFrames.find((kf) => kf.time > localTime + TIME_EPSILON);
 
     const handleToggle = () => {
+      if (locked) return;
       if (atTime) {
         removeKeyframe(clip.id, property, atTime.id);
         return;
@@ -412,10 +444,8 @@ export function PropertiesInspector({
       setCurrentTime(clip.timelineStart + kf.time);
     };
 
-    const handleEasingChange = (
-      event: ChangeEvent<HTMLSelectElement>
-    ) => {
-      if (!easingTarget) return;
+    const handleEasingChange = (event: ChangeEvent<HTMLSelectElement>) => {
+      if (locked || !easingTarget) return;
       const easing = event.target.value as EasingType;
       addKeyframeForProperty(clip.id, property, {
         id: easingTarget.id,
@@ -433,6 +463,7 @@ export function PropertiesInspector({
         aria-label={`${label} keyframe`}
         aria-pressed={Boolean(atTime)}
         data-testid={`keyframe-toggle-${property}`}
+        disabled={locked}
         title={
           atTime
             ? "Remove keyframe at playhead"
@@ -442,7 +473,7 @@ export function PropertiesInspector({
         }
         onClick={handleToggle}
         className={[
-          "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[12px] leading-none transition-colors",
+          "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[12px] leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40",
           "focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]",
           atTime
             ? "bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]"
@@ -490,7 +521,7 @@ export function PropertiesInspector({
             aria-label={`${label} easing`}
             title="Keyframe easing"
             value={easingTarget?.easing ?? "linear"}
-            disabled={!easingTarget}
+            disabled={locked || !easingTarget}
             onChange={handleEasingChange}
             className="h-5 min-w-0 flex-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] outline-none focus:border-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -541,14 +572,7 @@ export function PropertiesInspector({
     label: string,
     value: number,
     onChange: (next: number) => void,
-    options: {
-      min?: number;
-      max?: number;
-      step?: number;
-      precision?: number;
-      suffix?: string;
-      id?: string;
-    } = {}
+    options: KeyframedScrubOptions = {}
   ): ReactNode => {
     const controls = keyframeControls(property, label, value);
     return (
@@ -565,6 +589,8 @@ export function PropertiesInspector({
               step={options.step}
               precision={options.precision}
               suffix={options.suffix}
+              disabled={options.disabled ?? locked}
+              labelWidthClass={options.labelWidthClass}
             />
           </div>
           {controls.inline}
@@ -573,32 +599,6 @@ export function PropertiesInspector({
       </div>
     );
   };
-
-  const renderPlainScrub = (
-    key: string,
-    label: string,
-    value: number,
-    onChange: (next: number) => void,
-    options: {
-      min?: number;
-      max?: number;
-      step?: number;
-      precision?: number;
-      suffix?: string;
-    } = {}
-  ): ReactNode => (
-    <ScrubNumberInput
-      key={`${clip.id}-${key}`}
-      label={label}
-      value={value}
-      onChange={onChange}
-      min={options.min}
-      max={options.max}
-      step={options.step}
-      precision={options.precision}
-      suffix={options.suffix}
-    />
-  );
 
   const renderTemplateField = (field: PropSchemaField): ReactNode => {
     const rawValue: PropValue =
@@ -628,10 +628,11 @@ export function PropertiesInspector({
               id={fieldId}
               type="text"
               value={String(rawValue)}
+              disabled={locked}
               onChange={(event) =>
                 updateClipProp(clip.id, field.key, event.target.value)
               }
-              className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-amber)]"
+              className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--accent-amber)] disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
         );
@@ -653,10 +654,11 @@ export function PropertiesInspector({
                 id={fieldId}
                 type="color"
                 value={normalizeHexColor(String(rawValue))}
+                disabled={locked}
                 onChange={(event) =>
                   updateClipProp(clip.id, field.key, event.target.value)
                 }
-                className="h-6 w-8 cursor-pointer rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 outline-none focus:border-[var(--accent-amber)]"
+                className="h-6 w-8 cursor-pointer rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 outline-none focus:border-[var(--accent-amber)] disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
           </div>
@@ -670,6 +672,7 @@ export function PropertiesInspector({
           max: field.max,
           step: field.step ?? 1,
           precision: decimalsForStep(field.step),
+          disabled: locked,
         };
         if (field.keyframable) {
           return renderScrubWithKeyframes(
@@ -704,18 +707,17 @@ export function PropertiesInspector({
               id={fieldId}
               type="checkbox"
               checked={Boolean(rawValue)}
+              disabled={locked}
               onChange={(event) =>
                 updateClipProp(clip.id, field.key, event.target.checked)
               }
-              className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-amber)]"
+              className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-amber)] disabled:cursor-not-allowed"
             />
           </label>
         );
 
       case "select": {
-        const options = Array.isArray(field.options)
-          ? [...field.options]
-          : [];
+        const options = Array.isArray(field.options) ? [...field.options] : [];
         const currentText = String(rawValue);
         if (!options.includes(currentText)) options.unshift(currentText);
         return (
@@ -729,10 +731,11 @@ export function PropertiesInspector({
             <select
               id={fieldId}
               value={currentText}
+              disabled={locked}
               onChange={(event) =>
                 updateClipProp(clip.id, field.key, event.target.value)
               }
-              className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-amber)]"
+              className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-amber)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {options.map((option) => (
                 <option key={option} value={option}>
@@ -749,27 +752,6 @@ export function PropertiesInspector({
     }
   };
 
-  const maxDuration =
-    typeof clip.sourceDuration === "number" &&
-    Number.isFinite(clip.sourceDuration)
-      ? Math.max(MIN_DURATION, clip.sourceDuration - clip.sourceIn)
-      : undefined;
-
-  const KIND_LABELS: Record<string, string> = {
-    motion_gfx: "Motion GFX",
-    b_cut: "B-Cut",
-    a_cut: "A-Cut",
-    voice: "Voice",
-  };
-  const KIND_COLORS: Record<string, string> = {
-    motion_gfx: "var(--accent-blue)",
-    b_cut: "var(--track-bcut-fill)",
-    a_cut: "var(--track-acut-fill)",
-    voice: "var(--track-voice-fill)",
-  };
-  const kindLabel = KIND_LABELS[clip.kind] ?? clip.kind.replace(/_/g, " ");
-  const kindColor = KIND_COLORS[clip.kind] ?? "var(--bg-elevated)";
-
   return (
     <aside
       aria-label="Properties inspector"
@@ -778,130 +760,145 @@ export function PropertiesInspector({
         className ?? "",
       ].join(" ")}
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-        <div className="min-w-0">
-          {!hidePanelTitle ? (
-            <div className="mb-0.5 flex items-center gap-2">
-              <SlidersHorizontal
-                size={13}
-                style={{ color: "var(--accent-blue)" }}
-              />
-              <h2 className="text-xs font-semibold text-[var(--text-secondary)]">
-                Properties
-              </h2>
-            </div>
-          ) : null}
-          <p className="truncate text-[13px] font-bold text-[var(--text-primary)]">
-            {clip.name}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span
-            className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-            style={{ backgroundColor: kindColor }}
+      <StripHeaderCard
+        clip={clip}
+        stripType={stripType}
+        localTime={localTime}
+        locked={locked}
+        trackLocked={trackLocked}
+        hidePanelTitle={hidePanelTitle}
+        onRename={(name) => updateClip(clip.id, { name })}
+        onToggleMute={() => updateClip(clip.id, { muted: !clip.muted })}
+        onToggleLock={() => setClipLocked(clip.id, !clip.locked)}
+        onSelectColorTag={(tag) => setClipColorTag(clip.id, tag)}
+      />
+
+      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-1.5">
+        {visual ? (
+          <CompositingSection
+            clip={clip}
+            locked={locked}
+            open={openSections.compositing}
+            onToggle={() => toggleSection("compositing")}
+            sectionRef={(node) => {
+              sectionRefs.current.compositing = node;
+            }}
+            renderScrubWithKeyframes={renderScrubWithKeyframes}
+            onSetClipBlend={setClipBlend}
+          />
+        ) : null}
+
+        {visual ? (
+          <TransformSection
+            clip={clip}
+            locked={locked}
+            open={openSections.transform}
+            onToggle={() => toggleSection("transform")}
+            sectionRef={(node) => {
+              sectionRefs.current.transform = node;
+            }}
+            renderScrubWithKeyframes={renderScrubWithKeyframes}
+            onUpdateTransform={updateTransform}
+            onUpdateClip={updateClip}
+          />
+        ) : null}
+
+        {showEffect ? (
+          <EffectStripSection
+            clip={clip}
+            manifest={manifest}
+            locked={locked}
+            open={openSections.effect}
+            onToggle={() => toggleSection("effect")}
+            sectionRef={(node) => {
+              sectionRefs.current.effect = node;
+            }}
+            onUpdateClipEffect={updateClipEffect}
+          />
+        ) : null}
+
+        {showText ? (
+          <TextStripSection
+            clip={clip}
+            manifest={manifest}
+            locked={locked}
+            open={openSections.text}
+            onToggle={() => toggleSection("text")}
+            sectionRef={(node) => {
+              sectionRefs.current.text = node;
+            }}
+            onUpdateClipText={updateClipText}
+          />
+        ) : null}
+
+        {template && template.propSchema.length > 0 ? (
+          <Section
+            title="Template properties"
+            hint={template.name}
+            open={openSections.template}
+            onToggle={() => toggleSection("template")}
+            sectionRef={(node) => {
+              sectionRefs.current.template = node;
+            }}
           >
-            {kindLabel}
-          </span>
-          <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-            {localTime.toFixed(2)}s
-          </span>
-        </div>
-      </header>
+            {template.propSchema.map((field) => renderTemplateField(field))}
+          </Section>
+        ) : null}
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
-        <Section
-          title="Transform"
-          open={openSections.transform}
-          onToggle={() => toggleSection("transform")}
-          sectionRef={(node) => {
-            sectionRefs.current.transform = node;
-          }}
-        >
-          {renderScrubWithKeyframes(
-            "x",
-            "X",
-            clip.transform.x,
-            (next) => updateTransform("x", next),
-            { step: 1, precision: 0, suffix: "px", id: "property-field-x" }
-          )}
-          {renderScrubWithKeyframes(
-            "y",
-            "Y",
-            clip.transform.y,
-            (next) => updateTransform("y", next),
-            { step: 1, precision: 0, suffix: "px" }
-          )}
-          {renderScrubWithKeyframes(
-            "scale",
-            "Scale",
-            clip.transform.scale,
-            (next) => updateTransform("scale", next),
-            { min: 0, step: 0.01, precision: 2, id: "property-field-scale" }
-          )}
-          {renderScrubWithKeyframes(
-            "rotation",
-            "Rotation",
-            clip.transform.rotation,
-            (next) => updateTransform("rotation", next),
-            {
-              step: 1,
-              precision: 0,
-              suffix: "°",
-              id: "property-field-rotation",
-            }
-          )}
-          {renderScrubWithKeyframes(
-            "opacity",
-            "Opacity",
-            clip.transform.opacity,
-            (next) => updateTransform("opacity", next),
-            { min: 0, max: 1, step: 0.01, precision: 2 }
-          )}
-        </Section>
+        {visual ? (
+          <ColorSection
+            clip={clip}
+            stripType={stripType}
+            locked={locked}
+            open={openSections.color}
+            onToggle={() => toggleSection("color")}
+            sectionRef={(node) => {
+              sectionRefs.current.color = node;
+            }}
+            onUpdateClip={updateClip}
+          />
+        ) : null}
 
-        <Section
-          title="Timing"
+        <TimeSection
+          clip={clip}
+          manifest={manifest}
+          currentTime={currentTime}
+          locked={locked}
           open={openSections.timing}
           onToggle={() => toggleSection("timing")}
           sectionRef={(node) => {
             sectionRefs.current.timing = node;
           }}
-        >
-          {renderPlainScrub(
-            "timelineStart",
-            "Start",
-            clip.timelineStart,
-            (next) => moveClip(clip.id, Math.max(0, next)),
-            { min: 0, step: 0.05, precision: 2, suffix: "s" }
-          )}
-          {renderPlainScrub(
-            "duration",
-            "Duration",
-            clip.duration,
-            (next) =>
-              updateClip(clip.id, {
-                duration: clamp(
-                  next,
-                  MIN_DURATION,
-                  maxDuration ?? Number.POSITIVE_INFINITY
-                ),
-              }),
-            {
-              min: MIN_DURATION,
-              max: maxDuration,
-              step: 0.05,
-              precision: 2,
-              suffix: "s",
-            }
-          )}
-          {renderPlainScrub(
-            "sourceIn",
-            "Source In",
-            clip.sourceIn,
-            (next) => updateClip(clip.id, { sourceIn: Math.max(0, next) }),
-            { min: 0, step: 0.05, precision: 2, suffix: "s" }
-          )}
-        </Section>
+          onMoveClip={moveClip}
+          onUpdateClip={updateClip}
+          onMoveClipToChannel={moveClipToChannel}
+        />
+
+        {showSource ? (
+          <VideoSourceSection
+            clip={clip}
+            open={openSections.source}
+            onToggle={() => toggleSection("source")}
+            sectionRef={(node) => {
+              sectionRefs.current.source = node;
+            }}
+          />
+        ) : null}
+
+        {visual ? (
+          <ModifiersSection
+            clip={clip}
+            locked={locked}
+            open={openSections.modifiers}
+            onToggle={() => toggleSection("modifiers")}
+            sectionRef={(node) => {
+              sectionRefs.current.modifiers = node;
+            }}
+            onAddModifier={addClipModifier}
+            onUpdateModifier={updateClipModifier}
+            onRemoveModifier={removeClipModifier}
+          />
+        ) : null}
 
         {showAudio ? (
           <Section
@@ -920,40 +917,38 @@ export function PropertiesInspector({
                 updateClip(clip.id, {
                   volume: clamp(next, 0, 1),
                 }),
-              { min: 0, max: 1, step: 0.01, precision: 2 }
+              { min: 0, max: 1, step: 0.01, precision: 2, disabled: locked }
             )}
-            {renderPlainScrub(
-              "fadeIn",
-              "Fade In",
-              clip.fadeIn ?? 0,
-              (next) =>
+            <ScrubNumberInput
+              label="Fade In"
+              value={clip.fadeIn ?? 0}
+              onChange={(next) =>
                 updateClip(clip.id, {
                   fadeIn: clamp(next, 0, clip.duration),
-                }),
-              {
-                min: 0,
-                max: clip.duration,
-                step: 0.05,
-                precision: 2,
-                suffix: "s",
+                })
               }
-            )}
-            {renderPlainScrub(
-              "fadeOut",
-              "Fade Out",
-              clip.fadeOut ?? 0,
-              (next) =>
+              min={0}
+              max={clip.duration}
+              step={0.05}
+              precision={2}
+              suffix="s"
+              disabled={locked}
+            />
+            <ScrubNumberInput
+              label="Fade Out"
+              value={clip.fadeOut ?? 0}
+              onChange={(next) =>
                 updateClip(clip.id, {
                   fadeOut: clamp(next, 0, clip.duration),
-                }),
-              {
-                min: 0,
-                max: clip.duration,
-                step: 0.05,
-                precision: 2,
-                suffix: "s",
+                })
               }
-            )}
+              min={0}
+              max={clip.duration}
+              step={0.05}
+              precision={2}
+              suffix="s"
+              disabled={locked}
+            />
             <label
               htmlFor={domId("mute", clip.id)}
               className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-xs font-medium text-[var(--text-secondary)]"
@@ -963,28 +958,13 @@ export function PropertiesInspector({
                 id={domId("mute", clip.id)}
                 type="checkbox"
                 checked={Boolean(clip.muted)}
+                disabled={locked}
                 onChange={(event) =>
                   updateClip(clip.id, { muted: event.target.checked })
                 }
-                className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-amber)]"
+                className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-amber)] disabled:cursor-not-allowed"
               />
             </label>
-          </Section>
-        ) : null}
-
-        {template && template.propSchema.length > 0 ? (
-          <Section
-            title="Template properties"
-            hint={template.name}
-            open={openSections.template}
-            onToggle={() => toggleSection("template")}
-            sectionRef={(node) => {
-              sectionRefs.current.template = node;
-            }}
-          >
-            {template.propSchema.map((field) =>
-              renderTemplateField(field)
-            )}
           </Section>
         ) : null}
       </div>

@@ -257,7 +257,7 @@ describe("PropertiesInspector transform, timing, and audio", () => {
     useEditorStore.getState().selectClip("clip-motion");
     render(<PropertiesInspector />);
 
-    fireEvent.change(screen.getByLabelText("Start"), {
+    fireEvent.change(screen.getByLabelText("Left Handle"), {
       target: { value: "3.5" },
     });
     expect(storeClip().timelineStart).toBe(3.5);
@@ -267,7 +267,7 @@ describe("PropertiesInspector transform, timing, and audio", () => {
     });
     expect(storeClip().duration).toBe(5.25);
 
-    fireEvent.change(screen.getByLabelText("Source In"), {
+    fireEvent.change(screen.getByLabelText("Content Start"), {
       target: { value: "1.5" },
     });
     expect(storeClip().sourceIn).toBe(1.5);
@@ -430,7 +430,8 @@ describe("PropertiesInspector keyframes", () => {
     });
     rerender(<PropertiesInspector />);
     expect(screen.getByText("Narration")).toBeInTheDocument();
-    expect(screen.getByLabelText("X")).toHaveValue("0");
+    expect(screen.queryByLabelText("X")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Left Handle")).toHaveValue("0.00");
     expect(screen.getByLabelText("Mute")).not.toBeChecked();
     expect(useEditorStore.getState().selectedKeyframe).toBeNull();
   });
@@ -488,6 +489,12 @@ describe("ScrubNumberInput", () => {
     expect(input).toHaveValue("100.0");
 
     fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onChange).toHaveBeenLastCalledWith(98);
+
+    // Hover micro-stepper buttons step by `step`
+    fireEvent.click(screen.getByTestId("scrub-decrement"));
+    expect(onChange).toHaveBeenLastCalledWith(96);
+    fireEvent.click(screen.getByTestId("scrub-increment"));
     expect(onChange).toHaveBeenLastCalledWith(98);
   });
 

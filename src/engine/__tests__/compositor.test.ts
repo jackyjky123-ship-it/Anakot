@@ -11,6 +11,7 @@ import {
   glowThreshold,
   layoutText,
   lerp,
+  mixRgbaPixels,
   resolveWipeMask,
   smoothingForFilter,
   subtractRgbaPixels,
@@ -676,6 +677,95 @@ describe("crossfade mixing", () => {
     subtractRgbaPixels(a, b);
     expect(Array.from(a)).toEqual([150, 0, 25, 255, 0, 15, 20, 255]);
   });
+
+  it("mixes RGBA pixels with premultiplied alpha and exact endpoints", () => {
+    const opaqueRed = new Uint8ClampedArray([255, 0, 0, 255]);
+    const transparent = new Uint8ClampedArray([0, 0, 0, 0]);
+    const half = mixRgbaPixels(
+      new Uint8ClampedArray(opaqueRed),
+      transparent,
+      0.5
+    );
+    // Fading alpha halves while keeping red straight (no dark fringe).
+    expect(Array.from(half)).toEqual([255, 0, 0, 128]);
+
+    const atStart = mixRgbaPixels(
+      new Uint8ClampedArray(opaqueRed),
+      new Uint8ClampedArray([0, 0, 255, 255]),
+      0
+    );
+    expect(Array.from(atStart)).toEqual([255, 0, 0, 255]);
+
+    const atEnd = mixRgbaPixels(
+      new Uint8ClampedArray([255, 0, 0, 255]),
+      new Uint8ClampedArray([0, 0, 0, 0]),
+      1
+    );
+    expect(Array.from(atEnd)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("uses pixel interpolation for crossfade on pixel-capable canvases", () => {
+    interface PixelCanvas {
+      canvas: HTMLCanvasElement;
+      data: Uint8ClampedArray;
+      draws: number;
+      ctx: CanvasRenderingContext2D;
+    }
+    const makePixelCanvas = (
+      width: number,
+      height: number,
+      pixels: number[]
+    ): PixelCanvas => {
+      const data = new Uint8ClampedArray(pixels);
+      let draws = 0;
+      const canvas = {
+        width,
+        height,
+        getContext() {
+          return ctx;
+        },
+      } as unknown as HTMLCanvasElement;
+      const ctx = {
+        canvas,
+        globalAlpha: 1,
+        globalCompositeOperation: "source-over",
+        filter: "none",
+        save() {},
+        restore() {},
+        drawImage() {
+          draws += 1;
+        },
+        getImageData() {
+          return {
+            data: new Uint8ClampedArray(data),
+            width,
+            height,
+          };
+        },
+        putImageData(image: { data: Uint8ClampedArray }) {
+          data.set(image.data);
+        },
+      } as unknown as CanvasRenderingContext2D;
+      return {
+        canvas,
+        get data() {
+          return data;
+        },
+        get draws() {
+          return draws;
+        },
+        ctx,
+      };
+    };
+
+    const a = makePixelCanvas(1, 1, [255, 0, 0, 255]);
+    const b = makePixelCanvas(1, 1, [0, 0, 0, 0]);
+    const target = makePixelCanvas(1, 1, [0, 0, 255, 255]);
+    compositeBuffers(target.ctx, a.canvas, b.canvas, "crossfade", 1);
+    // Progress 1 must yield input2 exactly (transparent), not input2 over input1.
+    expect(Array.from(target.data)).toEqual([0, 0, 0, 0]);
+    expect(target.draws).toBe(0);
+  });
 });
 
 /* ------------------------------------------------------------------------- */
@@ -1001,6 +1091,45 @@ describe("renderCompositedFrame", () => {
     expect(firstTranslate).toMatchObject({ x: 960 + 10, y: 540 - 20 });
   });
 
+  it("applies flip and crop geometry to text layers", () => {
+    const manifest = makeManifest(
+      [makeTrack("text", 1)],
+      [
+        makeClip({
+          id: "text-flip",
+          trackId: "text",
+          stripType: "text",
+          flipX: true,
+          crop: { left: 0.25, right: 0, top: 0, bottom: 0 },
+          text: {
+            text: "HI",
+            size: 100,
+            color: "#ffffff",
+            align: "left",
+            valign: "top",
+          },
+        }),
+      ]
+    );
+    const { created } = renderManifest(manifest);
+    const ops = allCanvasOps(created);
+    expect(
+      ops.some(
+        (entry) =>
+          entry.op.type === "rect" &&
+          entry.op.x === 480 &&
+          entry.op.width === 1440
+      )
+    ).toBe(true);
+    const fillText = ops.find((entry) => entry.op.type === "fillText");
+    expect(fillText).toBeTruthy();
+    expect(
+      (fillText!.op.transform as unknown[][]).some(
+        (entry) => entry[0] === "scale" && entry[1] === -1 && entry[2] === 1
+      )
+    ).toBe(true);
+  });
+
   it("renders text strips with wrap, alignment, outline and shadow", () => {
     const manifest = makeManifest(
       [makeTrack("text", 1)],
@@ -1255,6 +1384,49 @@ describe("renderCompositedFrame", () => {
         (entry) => entry.op.type === "fillRect" && entry.op.fillStyle === "#ff0000"
       )
     ).toBe(true);
+  });
+
+  it("keeps effect inputs drawn when an input media raster is unavailable", () => {
+    const manifest = makeManifest(
+      [makeTrack("color", 1), makeTrack("photo", 2), makeTrack("fx", 3)],
+      [
+        colorClip("red", "color", "#ff0000"),
+        makeClip({
+          id: "photo",
+          trackId: "photo",
+          stripType: "image",
+          sourcePath: "/media/missing.png",
+        }),
+        makeClip({
+          id: "cross",
+          trackId: "fx",
+          stripType: "effect",
+          effect: { type: "crossfade" },
+        }),
+      ]
+    );
+    const target = createFakeCanvas(160, 90);
+    const ctx = target.getContext("2d") as unknown as CanvasRenderingContext2D;
+    const harness = createPoolHarness();
+    const result = renderCompositedFrame({
+      ctx,
+      manifest,
+      time: 0,
+      width: manifest.width,
+      height: manifest.height,
+      bufferWidth: 160,
+      bufferHeight: 90,
+      pool: harness.pool,
+      getMediaElement: () => null,
+    });
+    // The crossfade cannot render without the image, so it must not consume the
+    // colour input into oblivion; the colour draws normally on its channel.
+    expect(
+      allCanvasOps(harness.created).some(
+        (entry) => entry.op.type === "fillRect" && entry.op.fillStyle === "#ff0000"
+      )
+    ).toBe(true);
+    expect(result.skippedEffects).toBeGreaterThanOrEqual(1);
   });
 
   it("reports motion diagnostics for missing motion sources", () => {

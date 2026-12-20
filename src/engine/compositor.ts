@@ -45,6 +45,9 @@
  *   - `crossfade` / `gamma_cross`: `lerp(input1, input2, progress)` in sRGB
  *     space (gamma crossfade approximates the same sRGB lerp; documented
  *     simplification). Optional `power` raises the progress (`progress^power`).
+ *     Pixel `getImageData`/`putImageData` mixing is premultiplied so alpha and
+ *     transparent endpoints stay exact; partial contexts fall back to layered
+ *     `drawImage` alpha.
  *   - `wipe`: `single` / `double` half-plane masks at `angle`, `iris` circle,
  *     `clock` radial sweep, compositing input2 over input1 through the mask.
  *   - `add` / `subtract` / `multiply` / `alpha_over` / `alpha_under` /
@@ -578,6 +581,45 @@ export function subtractRgbaPixels(
   return a;
 }
 
+/**
+ * Premultiplied per-pixel RGBA interpolation `a*(1 - mix) + b*mix`.
+ * Mutates `a` in place and returns it. Premultiplying avoids the dark halos
+ * and alpha errors of a `source-over` overlay when either input has
+ * transparent regions (endpoints stay exact: mix 0 -> `a`, mix 1 -> `b`).
+ */
+export function mixRgbaPixels(
+  a: Uint8ClampedArray,
+  b: Uint8ClampedArray,
+  mix: number
+): Uint8ClampedArray {
+  const t = clamp01(finiteNumber(mix, 0));
+  const length = Math.min(a.length, b.length);
+  if (t <= 0) return a;
+  if (t >= 1) {
+    for (let i = 0; i < length; i += 1) a[i] = b[i];
+    return a;
+  }
+  for (let i = 0; i + 3 < length; i += 4) {
+    const alphaA = a[i + 3] / 255;
+    const alphaB = b[i + 3] / 255;
+    const outAlpha = alphaA + (alphaB - alphaA) * t;
+    if (outAlpha <= 1e-6) {
+      a[i] = 0;
+      a[i + 1] = 0;
+      a[i + 2] = 0;
+      a[i + 3] = 0;
+      continue;
+    }
+    const weightA = alphaA * (1 - t);
+    const weightB = alphaB * t;
+    a[i] = (a[i] * weightA + b[i] * weightB) / outAlpha;
+    a[i + 1] = (a[i + 1] * weightA + b[i + 1] * weightB) / outAlpha;
+    a[i + 2] = (a[i + 2] * weightA + b[i + 2] * weightB) / outAlpha;
+    a[i + 3] = outAlpha * 255;
+  }
+  return a;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Text layout                                                                */
 /* ------------------------------------------------------------------------- */
@@ -778,7 +820,10 @@ export function resolveMotionSource(
   }
 
   if (manifest) {
-    const meta = manifest.templates.find((template) => {
+    const templates = Array.isArray(manifest.templates)
+      ? manifest.templates
+      : [];
+    const meta = templates.find((template) => {
       if (!template) return false;
       const metaPath = template.modulePath
         ? template.modulePath.replace(/\\/g, "/").replace(/^\.\//, "")
@@ -1117,16 +1162,18 @@ function acquireBuffer(
 function collectConsumed(
   layer: EvaluatedLayer,
   consumed: Set<string>,
+  rctx: RenderContext,
   visited: Set<string> = new Set()
 ): void {
   if (!layer || layer.kind !== "effect" || !layer.sources) return;
   if (visited.has(layer.stripId)) return;
+  if (!canRenderLayer(layer, rctx)) return;
   visited.add(layer.stripId);
   const inputs = [layer.sources.input1, layer.sources.input2];
   for (const input of inputs) {
     if (!input) continue;
     consumed.add(input.stripId);
-    collectConsumed(input, consumed, visited);
+    collectConsumed(input, consumed, rctx, visited);
   }
 }
 
@@ -1178,6 +1225,118 @@ function sourceDimensions(
     return { width, height };
   }
   return null;
+}
+
+function rasterGeometryFor(
+  layer: EvaluatedLayer,
+  frameWidth: number,
+  frameHeight: number
+): LayerGeometry {
+  return computeLayerGeometry({
+    frameWidth,
+    frameHeight,
+    sourceWidth: frameWidth,
+    sourceHeight: frameHeight,
+    transform: layer.transform,
+    crop: layer.crop,
+    flipX: layer.flipX,
+    flipY: layer.flipY,
+  });
+}
+
+function sourceForLayer(
+  layer: EvaluatedLayer,
+  rctx: RenderContext
+): { source: CanvasImageSource; dims: { width: number; height: number } } | null {
+  let source: CanvasImageSource | null = null;
+  try {
+    source = rctx.getMediaElement?.(layer) ?? null;
+  } catch {
+    return null;
+  }
+  if (!source) return null;
+  const dims = sourceDimensions(source, layer.stripType);
+  if (!dims) return null;
+  return { source, dims };
+}
+
+/**
+ * Non-mutating availability preflight used to decide whether an effect can
+ * consume its inputs. Inputs of an effect whose media/text raster cannot be
+ * drawn yet stay on their own channels (Task 04: skip the effect gracefully
+ * and keep inputs drawn normally).
+ */
+function canRenderLayer(
+  layer: EvaluatedLayer | undefined,
+  rctx: RenderContext,
+  depth = 0,
+  visiting: Set<string> = new Set()
+): boolean {
+  if (!layer || depth > MAX_EFFECT_DEPTH) return false;
+  if (layer.kind === "effect") {
+    const effectType = layer.effect?.type;
+    if (
+      typeof effectType !== "string" ||
+      !EFFECT_TYPE_SET.has(effectType) ||
+      visiting.has(layer.stripId)
+    ) {
+      return false;
+    }
+    const required = isSingleInputEffect(effectType as EffectStripType) ? 1 : 2;
+    const input1 = layer.sources?.input1;
+    const input2 = layer.sources?.input2;
+    if (!input1 || (required === 2 && !input2)) return false;
+    visiting.add(layer.stripId);
+    const ok =
+      canRenderLayer(input1, rctx, depth + 1, visiting) &&
+      (required === 1 || canRenderLayer(input2, rctx, depth + 1, visiting));
+    visiting.delete(layer.stripId);
+    return ok;
+  }
+  if (layer.kind !== "visual") return false;
+  switch (layer.stripType) {
+    case "movie":
+    case "image": {
+      const resolved = sourceForLayer(layer, rctx);
+      if (!resolved) return false;
+      const geometry = computeLayerGeometry({
+        frameWidth: rctx.frameWidth,
+        frameHeight: rctx.frameHeight,
+        sourceWidth: resolved.dims.width,
+        sourceHeight: resolved.dims.height,
+        transform: layer.transform,
+        crop: layer.crop,
+        flipX: layer.flipX,
+        flipY: layer.flipY,
+        fit: "contain",
+      });
+      return geometry.destRect.width > 0 && geometry.destRect.height > 0;
+    }
+    case "color": {
+      const geometry = rasterGeometryFor(
+        layer,
+        rctx.frameWidth,
+        rctx.frameHeight
+      );
+      return geometry.destRect.width > 0 && geometry.destRect.height > 0;
+    }
+    case "text": {
+      const data = layer.text;
+      if (!data || typeof data.text !== "string" || data.text.length === 0) {
+        return false;
+      }
+      const geometry = rasterGeometryFor(
+        layer,
+        rctx.frameWidth,
+        rctx.frameHeight
+      );
+      return geometry.destRect.width > 0 && geometry.destRect.height > 0;
+    }
+    case "motion":
+      return true;
+    default:
+      return false;
+  }
 }
 
 function withLayerTransform(
@@ -1255,6 +1414,42 @@ function textFont(fontSize: number): string {
   return `600 ${formatDecimal(fontSize)}px "Inter", system-ui, sans-serif`;
 }
 
+/**
+ * Apply a full-frame raster's crop rect (clip to `destRect`) and `flipX`/
+ * `flipY` (mirror around the raster's draw centre) before drawing text or
+ * motion content. Movie/image layers crop via their source rect instead.
+ */
+function applyRasterCropAndFlip(
+  ctx: CanvasRenderingContext2D,
+  geometry: LayerGeometry,
+  frameWidth: number,
+  frameHeight: number
+): void {
+  const dest = geometry.destRect;
+  const cropped =
+    Math.abs(dest.x) > 1e-6 ||
+    Math.abs(dest.y) > 1e-6 ||
+    dest.width < frameWidth - 1e-6 ||
+    dest.height < frameHeight - 1e-6;
+  if (
+    cropped &&
+    typeof ctx.beginPath === "function" &&
+    typeof ctx.rect === "function" &&
+    typeof ctx.clip === "function"
+  ) {
+    ctx.beginPath();
+    ctx.rect(dest.x, dest.y, dest.width, dest.height);
+    ctx.clip();
+  }
+  if (geometry.flipX || geometry.flipY) {
+    const cx = dest.x + dest.width / 2;
+    const cy = dest.y + dest.height / 2;
+    ctx.translate(cx, cy);
+    ctx.scale(geometry.flipX ? -1 : 1, geometry.flipY ? -1 : 1);
+    ctx.translate(-cx, -cy);
+  }
+}
+
 function drawVisualRaster(
   layer: EvaluatedLayer,
   surface: BufferSurface,
@@ -1265,10 +1460,9 @@ function drawVisualRaster(
   const frameHeight = rctx.frameHeight;
 
   if (layer.stripType === "movie" || layer.stripType === "image") {
-    const source = rctx.getMediaElement?.(layer) ?? null;
-    if (!source) return false;
-    const dims = sourceDimensions(source, layer.stripType);
-    if (!dims) return false;
+    const resolved = sourceForLayer(layer, rctx);
+    if (!resolved) return false;
+    const { source, dims } = resolved;
     const geometry = computeLayerGeometry({
       frameWidth,
       frameHeight,
@@ -1354,6 +1548,10 @@ function drawVisualRaster(
     if (!data || typeof data.text !== "string" || data.text.length === 0) {
       return false;
     }
+    const geometry = rasterGeometryFor(layer, frameWidth, frameHeight);
+    if (geometry.destRect.width <= 0 || geometry.destRect.height <= 0) {
+      return false;
+    }
     const layout = layoutText({
       frameWidth,
       frameHeight,
@@ -1371,6 +1569,7 @@ function drawVisualRaster(
     });
     try {
       withLayerTransform(ctx, layer, frameWidth, frameHeight, () => {
+        applyRasterCropAndFlip(ctx, geometry, frameWidth, frameHeight);
         ctx.font = textFont(layout.fontSize);
         ctx.textAlign = layout.align;
         ctx.textBaseline = "top";
@@ -1411,6 +1610,10 @@ function drawVisualRaster(
   }
 
   if (layer.stripType === "motion") {
+    const geometry = rasterGeometryFor(layer, frameWidth, frameHeight);
+    if (geometry.destRect.width <= 0 || geometry.destRect.height <= 0) {
+      return false;
+    }
     const clip = rctx.clipById.get(layer.stripId);
     const fallbackClip = {
       id: layer.stripId,
@@ -1429,6 +1632,7 @@ function drawVisualRaster(
     const clipName = effectiveClip.name || layer.stripId;
     if (!source) {
       withLayerTransform(ctx, layer, frameWidth, frameHeight, () => {
+        applyRasterCropAndFlip(ctx, geometry, frameWidth, frameHeight);
         drawMotionPlaceholder(
           ctx,
           frameWidth,
@@ -1473,6 +1677,7 @@ function drawVisualRaster(
       ctx.rotate((layer.transform.rotation * Math.PI) / 180);
       ctx.scale(layer.transform.scale, layer.transform.scale);
       ctx.translate(-frameWidth / 2, -frameHeight / 2);
+      applyRasterCropAndFlip(ctx, geometry, frameWidth, frameHeight);
       outcome = renderMotion(ctx, source, {
         width: frameWidth,
         height: frameHeight,
@@ -1620,6 +1825,50 @@ function tryPixelSubtract(
   }
 }
 
+function tryPixelCrossfade(
+  target: CanvasRenderingContext2D,
+  input1: CanvasImageSource,
+  input2: CanvasImageSource,
+  mix: number
+): boolean {
+  const canvas1 = canvasFromSource(input1);
+  const canvas2 = canvasFromSource(input2);
+  const targetCanvas = canvasFromSource(target.canvas);
+  if (!canvas1 || !canvas2 || !targetCanvas) return false;
+  const ctx1 = get2dContext(canvas1);
+  const ctx2 = get2dContext(canvas2);
+  if (
+    !ctx1 ||
+    !ctx2 ||
+    typeof ctx1.getImageData !== "function" ||
+    typeof ctx2.getImageData !== "function" ||
+    typeof target.putImageData !== "function"
+  ) {
+    return false;
+  }
+  const width = canvas1.width;
+  const height = canvas1.height;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    canvas2.width !== width ||
+    canvas2.height !== height ||
+    targetCanvas.width !== width ||
+    targetCanvas.height !== height
+  ) {
+    return false;
+  }
+  try {
+    const dataA = ctx1.getImageData(0, 0, width, height);
+    const dataB = ctx2.getImageData(0, 0, width, height);
+    mixRgbaPixels(dataA.data, dataB.data, mix);
+    target.putImageData(dataA, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface CompositeBuffersOptions {
   width?: number;
   height?: number;
@@ -1632,7 +1881,9 @@ export interface CompositeBuffersOptions {
  * - `add` -> `lighter`, `multiply` -> `multiply`
  * - `alpha_over` -> input2 over input1, `alpha_under` -> input1 over input2
  * - `color_mix` -> input2 mixed over input1 with factor `power ?? progress`
- * - `crossfade`/`gamma_cross` -> `computeCrossfadeMix(progress, power)`
+ * - `crossfade`/`gamma_cross` -> premultiplied per-pixel `lerp` with
+ *   `computeCrossfadeMix(progress, power)` when `getImageData` is available
+ *   (partial/fake contexts fall back to alpha overlays)
  * - `subtract` -> per-pixel `max(0, a - b)` via `getImageData` when possible,
  *   falling back to a Canvas2D `difference` composite.
  */
@@ -1707,6 +1958,10 @@ export function compositeBuffers(
     case "crossfade":
     case "gamma_cross": {
       const mix = computeCrossfadeMix(t, options.power);
+      if (input2 && tryPixelCrossfade(target, input1, input2, mix)) {
+        return;
+      }
+      // Partial contexts without pixel access fall back to alpha overlays.
       draw(input1, 1, "source-over");
       if (input2) draw(input2, mix, "source-over");
       return;
@@ -1765,13 +2020,21 @@ function renderEffectSurface(
       raw = a;
       break;
     case "crossfade":
-    case "gamma_cross": {
+    case "gamma_cross":
+    case "add":
+    case "subtract":
+    case "multiply":
+    case "alpha_over":
+    case "alpha_under":
+    case "color_mix": {
       if (!b) break;
       const out = acquireBuffer(rctx, `${prefix}:out`);
       if (!out) break;
-      const mix = computeCrossfadeMix(progress, effect.power);
-      drawSourceFull(out.ctx, a.canvas, rctx, 1, "source-over");
-      drawSourceFull(out.ctx, b.canvas, rctx, mix, "source-over");
+      compositeBuffers(out.ctx, a.canvas, b.canvas, effectType, progress, {
+        width: rctx.frameWidth,
+        height: rctx.frameHeight,
+        power: effect.power,
+      });
       raw = out;
       break;
     }
@@ -1807,23 +2070,6 @@ function renderEffectSurface(
           }
         }
       }
-      raw = out;
-      break;
-    }
-    case "add":
-    case "subtract":
-    case "multiply":
-    case "alpha_over":
-    case "alpha_under":
-    case "color_mix": {
-      if (!b) break;
-      const out = acquireBuffer(rctx, `${prefix}:out`);
-      if (!out) break;
-      compositeBuffers(out.ctx, a.canvas, b.canvas, effectType, progress, {
-        width: rctx.frameWidth,
-        height: rctx.frameHeight,
-        power: effect.power,
-      });
       raw = out;
       break;
     }
@@ -2132,7 +2378,7 @@ export function renderCompositedFrame(
   const consumed = new Set<string>();
   for (const channel of frame.channels) {
     for (const layer of channel.layers) {
-      collectConsumed(layer, consumed);
+      collectConsumed(layer, consumed, rctx);
     }
   }
 

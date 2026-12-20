@@ -14,6 +14,11 @@ export interface MotionCompileStatus {
   error: string | null;
 }
 
+export interface MotionFileOpenRequest {
+  path: string;
+  nonce: number;
+}
+
 export interface MotionCodeViewerProps {
   projectRoot: string;
   /** Controlled list of motion files. When omitted, files are loaded via `readMotionFiles`. */
@@ -21,7 +26,20 @@ export interface MotionCodeViewerProps {
   onMotionFilesChange?: (files: MotionFileEntry[]) => void;
   onSaveMotionFile?: (entry: MotionFileEntry) => void;
   onCompileStatusChange?: (status: MotionCompileStatus | null) => void;
+  /** Optional request to select a specific relative path when it exists in `motionFiles`. */
+  requestedFile?: MotionFileOpenRequest | null;
   className?: string;
+}
+
+function normalizeRequestedPath(rawPath: string, projectRoot: string): string {
+  const normalized = rawPath.trim().replace(/\\/g, "/");
+  if (!normalized) return "";
+  const cleanRoot = projectRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  let candidate = normalized;
+  if (cleanRoot && candidate.startsWith(`${cleanRoot}/`)) {
+    candidate = candidate.slice(cleanRoot.length + 1);
+  }
+  return candidate.replace(/^\.\//, "").replace(/^\/+/, "");
 }
 
 function formatError(error: unknown): string {
@@ -74,6 +92,7 @@ export function MotionCodeViewer({
   onMotionFilesChange,
   onSaveMotionFile,
   onCompileStatusChange,
+  requestedFile,
   className = "",
 }: MotionCodeViewerProps) {
   const isControlled = motionFiles !== undefined;
@@ -88,7 +107,7 @@ export function MotionCodeViewer({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "error" | "info";
     message: string;
   } | null>(null);
 
@@ -97,6 +116,7 @@ export function MotionCodeViewer({
   const onSaveFileRef = useRef(onSaveMotionFile);
   const onCompileStatusRef = useRef(onCompileStatusChange);
   const lastCompileKeyRef = useRef<string | null>(null);
+  const lastHandledRequestNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     onFilesChangeRef.current = onMotionFilesChange;
@@ -184,6 +204,37 @@ export function MotionCodeViewer({
       }
     };
   }, [updateFiles]);
+
+  useEffect(() => {
+    if (!requestedFile) return;
+    if (lastHandledRequestNonceRef.current === requestedFile.nonce) return;
+
+    const normalized = normalizeRequestedPath(requestedFile.path, projectRoot);
+    const match = localFiles.find((file) => {
+      const fileNorm = file.relativePath
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
+      return (
+        fileNorm === normalized ||
+        (normalized.length > 0 && normalized.endsWith(`/${fileNorm}`))
+      );
+    });
+
+    if (match) {
+      lastHandledRequestNonceRef.current = requestedFile.nonce;
+      setSelectedPath(match.relativePath);
+      setFeedback(null);
+      return;
+    }
+
+    if (!loading) {
+      lastHandledRequestNonceRef.current = requestedFile.nonce;
+      setFeedback({
+        kind: "info",
+        message: `${normalized || requestedFile.path} is not a motion module`,
+      });
+    }
+  }, [requestedFile, localFiles, projectRoot, loading]);
 
   useEffect(() => {
     if (localFiles.length === 0) {
@@ -535,7 +586,9 @@ export function MotionCodeViewer({
                 color:
                   feedback.kind === "error"
                     ? "var(--accent-danger)"
-                    : "var(--accent-success)",
+                    : feedback.kind === "success"
+                      ? "var(--accent-success)"
+                      : "var(--text-secondary)",
               }}
             >
               {feedback.message}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeMagneticSnap,
+  computeTrimSnap,
   pixelThresholdToSeconds,
   type MagneticSnapOptions,
 } from "../magnet";
@@ -358,5 +359,84 @@ describe("pixelThresholdToSeconds", () => {
     expect(pixelThresholdToSeconds(12, 120)).toBeCloseTo(0.1, 9);
     expect(pixelThresholdToSeconds(10, 0)).toBe(0);
     expect(pixelThresholdToSeconds(10, -5)).toBe(0);
+  });
+});
+
+describe("computeTrimSnap", () => {
+  it("snaps start and end trim edges with all VSE filters", () => {
+    const sameTrack: Clip = { ...makeClip("same", 10, 2), trackId: "track-a" };
+    const otherTrack: Clip = { ...makeClip("other", 6, 2), trackId: "track-b" };
+    const mutedClip: Clip = { ...makeClip("muted", 6.05, 1), trackId: "track-a", muted: true };
+    const soundClip: Clip = {
+      ...makeClip("sound", 6.02, 1),
+      trackId: "track-a",
+      kind: "voice",
+      stripType: "sound",
+    };
+
+    const trimStart = computeTrimSnap({
+      clipId: "dragged",
+      trackId: "track-a",
+      edge: "start",
+      rawTime: 5.9,
+      clips: [sameTrack, otherTrack, mutedClip, soundClip],
+      threshold: 0.25,
+      allChannels: false,
+      ignoreMuted: true,
+      ignoreSound: true,
+      snapToZero: false,
+    });
+    expect(trimStart.snapped).toBe(false);
+    expect(trimStart.time).toBeCloseTo(5.9, 9);
+
+    const trimStartAll = computeTrimSnap({
+      clipId: "dragged",
+      trackId: "track-a",
+      edge: "start",
+      rawTime: 5.9,
+      clips: [sameTrack, otherTrack, mutedClip, soundClip],
+      threshold: 0.25,
+      allChannels: true,
+      ignoreMuted: true,
+      ignoreSound: true,
+      snapToZero: false,
+    });
+    expect(trimStartAll.snapped).toBe(true);
+    expect(trimStartAll.targetClipId).toBe("other");
+    expect(trimStartAll.time).toBeCloseTo(6, 9);
+    expect(trimStartAll.edge).toBe("start");
+
+    const trimEndMarker = computeTrimSnap({
+      clipId: "dragged",
+      trackId: "track-a",
+      edge: "end",
+      rawTime: 14.9,
+      clips: [],
+      markers: [{ id: "m1", name: "Out", time: 15 }],
+      snapToMarkers: true,
+      snapToFrameRange: true,
+      frameRangeStart: 0,
+      frameRangeEnd: 20,
+      playheadTime: 19.9,
+      snapToCurrentFrame: true,
+      threshold: 0.25,
+    });
+    expect(trimEndMarker.snapped).toBe(true);
+    expect(trimEndMarker.targetType).toBe("marker");
+    expect(trimEndMarker.time).toBeCloseTo(15, 9);
+
+    const trimToRangeEnd = computeTrimSnap({
+      clipId: "dragged",
+      edge: "end",
+      rawTime: 19.95,
+      clips: [],
+      snapToFrameRange: true,
+      frameRangeStart: 0,
+      frameRangeEnd: 20,
+      threshold: 0.25,
+    });
+    expect(trimToRangeEnd.snapped).toBe(true);
+    expect(trimToRangeEnd.targetType).toBe("frameRange");
+    expect(trimToRangeEnd.time).toBeCloseTo(20, 9);
   });
 });

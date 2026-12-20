@@ -11,6 +11,7 @@ import { useEditorStore } from "../../store/useEditorStore";
 import { useAgentActivityStore } from "../../store/useAgentActivityStore";
 import type { AiProviderId } from "../../types/agent";
 import type { MotionFileEntry } from "../../types/project";
+import { WorkbenchOpenFileContext } from "../chat/TranscriptRow";
 import { AgentTerminal } from "./AgentTerminal";
 import {
   LiveTerminal,
@@ -19,6 +20,7 @@ import {
 import {
   MotionCodeViewer,
   type MotionCompileStatus,
+  type MotionFileOpenRequest,
 } from "./MotionCodeViewer";
 
 export type WorkbenchTab = "assistant" | "terminal" | "motion";
@@ -42,6 +44,10 @@ export interface LeftWorkbenchPanelProps {
   aiActive?: boolean;
   /** Initial tab, defaults to "terminal" (or "assistant" when provided). */
   defaultTab?: WorkbenchTab;
+  /** Optional external request to switch to the Code tab and open a relative path. */
+  openFileRequest?: MotionFileOpenRequest | null;
+  /** Called whenever a transcript file chip requests opening a file path. */
+  onOpenFile?: (filePath: string) => void;
   className?: string;
 }
 
@@ -57,6 +63,8 @@ export function LeftWorkbenchPanel({
   onProviderChange,
   aiActive = false,
   defaultTab = "terminal",
+  openFileRequest,
+  onOpenFile,
   className = "",
 }: LeftWorkbenchPanelProps) {
   const storeProjectRoot = useEditorStore((state) => state.projectRoot);
@@ -75,6 +83,29 @@ export function LeftWorkbenchPanel({
   const [terminalRunning, setTerminalRunning] = useState(false);
   const [compileStatus, setCompileStatus] =
     useState<MotionCompileStatus | null>(null);
+  const [requestedFile, setRequestedFile] =
+    useState<MotionFileOpenRequest | null>(null);
+  const openFileNonceRef = useRef(0);
+  const onOpenFileRef = useRef(onOpenFile);
+
+  useEffect(() => {
+    onOpenFileRef.current = onOpenFile;
+  }, [onOpenFile]);
+
+  const handleOpenFile = useCallback((filePath: string) => {
+    openFileNonceRef.current += 1;
+    setActiveTab("motion");
+    setRequestedFile({ path: filePath, nonce: openFileNonceRef.current });
+    onOpenFileRef.current?.(filePath);
+  }, []);
+
+  const handledExternalOpenNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openFileRequest) return;
+    if (handledExternalOpenNonceRef.current === openFileRequest.nonce) return;
+    handledExternalOpenNonceRef.current = openFileRequest.nonce;
+    handleOpenFile(openFileRequest.path);
+  }, [openFileRequest, handleOpenFile]);
 
   const agentRunNonce = useAgentActivityStore((state) => state.runNonce);
   const agentRunning = useAgentActivityStore(
@@ -264,7 +295,9 @@ export function LeftWorkbenchPanel({
               flexDirection: "column",
             }}
           >
-            {assistant}
+            <WorkbenchOpenFileContext.Provider value={handleOpenFile}>
+              {assistant}
+            </WorkbenchOpenFileContext.Provider>
           </div>
         ) : null}
 
@@ -402,6 +435,7 @@ export function LeftWorkbenchPanel({
             onMotionFilesChange={handleFilesChange}
             onSaveMotionFile={onSaveMotionFile}
             onCompileStatusChange={setCompileStatus}
+            requestedFile={requestedFile}
           />
         </div>
       </div>

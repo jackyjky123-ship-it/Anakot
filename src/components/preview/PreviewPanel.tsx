@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Crop,
   Download,
+  Layers,
   Maximize2,
   Monitor,
   MousePointer2,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { useEditorStore } from "../../store/useEditorStore";
 import type { ProjectManifest, ToolMode } from "../../types/project";
+import { MenuDropdown, type MenuDropdownItem } from "../layout/MenuDropdown";
 import {
   VideoStage,
   findActiveClipsAtTime,
@@ -58,8 +60,10 @@ const zoomOptions: ReadonlyArray<{ value: ZoomMode; label: string }> = [
   { value: "100", label: "100%" },
 ];
 
+type ViewportTool = "select" | "move" | "rotate" | "scale" | "split";
+
 interface ToolButton {
-  id: "select" | "move" | "rotate" | "scale" | "split";
+  id: ViewportTool;
   label: string;
   icon: typeof MousePointer2;
   active: boolean;
@@ -88,6 +92,11 @@ export function PreviewPanel({
 
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [showSafeZones, setShowSafeZones] = useState(false);
+  const [showOverlays, setShowOverlays] = useState(true);
+  const [showMetadataHud, setShowMetadataHud] = useState(true);
+  const [activeTool, setActiveTool] = useState<ViewportTool>(
+    toolMode === "split" ? "split" : "select"
+  );
   const [exportOpen, setExportOpen] = useState(false);
   const [aspect, setAspect] = useState<AspectRatioOption>(
     aspectRatio ?? "project"
@@ -97,6 +106,14 @@ export function PreviewPanel({
   useEffect(() => {
     if (aspectRatio) setAspect(aspectRatio);
   }, [aspectRatio]);
+
+  useEffect(() => {
+    if (toolMode === "split") {
+      setActiveTool("split");
+    } else {
+      setActiveTool((prev) => (prev === "split" ? "select" : prev));
+    }
+  }, [toolMode]);
 
   const hudWidth =
     manifest && Number.isFinite(manifest.width) && manifest.width > 0
@@ -120,20 +137,67 @@ export function PreviewPanel({
 
   const selectTool = (mode: ToolMode) => setToolMode(mode);
 
+  const viewMenuItems = useMemo<MenuDropdownItem[]>(
+    () => [
+      {
+        kind: "action",
+        label: "Zoom Fit",
+        checked: zoom === "fit",
+        onSelect: () => setZoom("fit"),
+      },
+      {
+        kind: "action",
+        label: "Zoom 50%",
+        checked: zoom === "50",
+        onSelect: () => setZoom("50"),
+      },
+      {
+        kind: "action",
+        label: "Zoom 100%",
+        checked: zoom === "100",
+        onSelect: () => setZoom("100"),
+      },
+      { kind: "separator" },
+      {
+        kind: "action",
+        label: "Safe Areas",
+        checked: showSafeZones,
+        onSelect: () => setShowSafeZones((prev) => !prev),
+      },
+      {
+        kind: "action",
+        label: "Show Overlays",
+        checked: showOverlays,
+        onSelect: () => setShowOverlays((prev) => !prev),
+      },
+      {
+        kind: "action",
+        label: "Metadata HUD",
+        checked: showMetadataHud,
+        onSelect: () => setShowMetadataHud((prev) => !prev),
+      },
+    ],
+    [zoom, showSafeZones, showOverlays, showMetadataHud]
+  );
+
   const tools: ToolButton[] = [
     {
       id: "select",
       label: "Select",
       icon: MousePointer2,
-      active: toolMode === "select",
-      onSelect: () => selectTool("select"),
+      active: activeTool === "select",
+      onSelect: () => {
+        setActiveTool("select");
+        selectTool("select");
+      },
     },
     {
       id: "move",
       label: "Move",
       icon: Move,
-      active: false,
+      active: activeTool === "move",
       onSelect: () => {
+        setActiveTool("move");
         selectTool("select");
         onFocusTransformField?.("x");
       },
@@ -142,8 +206,9 @@ export function PreviewPanel({
       id: "rotate",
       label: "Rotate",
       icon: RotateCw,
-      active: false,
+      active: activeTool === "rotate",
       onSelect: () => {
+        setActiveTool("rotate");
         selectTool("select");
         onFocusTransformField?.("rotation");
       },
@@ -152,8 +217,9 @@ export function PreviewPanel({
       id: "scale",
       label: "Scale",
       icon: Maximize2,
-      active: false,
+      active: activeTool === "scale",
       onSelect: () => {
+        setActiveTool("scale");
         selectTool("select");
         onFocusTransformField?.("scale");
       },
@@ -162,8 +228,11 @@ export function PreviewPanel({
       id: "split",
       label: "Split",
       icon: Scissors,
-      active: toolMode === "split",
-      onSelect: () => selectTool("split"),
+      active: activeTool === "split",
+      onSelect: () => {
+        setActiveTool("split");
+        selectTool("split");
+      },
     },
   ];
 
@@ -191,7 +260,7 @@ export function PreviewPanel({
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span
             className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[4px] px-1.5 text-xs font-semibold"
             style={{ color: "var(--text-primary)" }}
@@ -203,6 +272,8 @@ export function PreviewPanel({
             />
             Preview
           </span>
+
+          <MenuDropdown label="View" items={viewMenuItems} />
 
           {/* Aspect ratio locks */}
           <div
@@ -220,7 +291,7 @@ export function PreviewPanel({
                   className={[
                     "h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors focus:outline-none",
                     active
-                      ? "bg-[var(--accent-blue)] text-white"
+                      ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setAspect(option.value)}
@@ -237,10 +308,28 @@ export function PreviewPanel({
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            aria-label="Toggle overlays"
+            aria-pressed={showOverlays}
+            title={
+              showOverlays ? "Hide preview overlays" : "Show preview overlays"
+            }
+            onClick={() => setShowOverlays((prev) => !prev)}
+            className={[
+              "inline-flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors focus:outline-none",
+              showOverlays
+                ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+            ].join(" ")}
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
             className={[
               "inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors focus:outline-none",
               showSafeZones
-                ? "bg-[var(--accent-blue)] text-white"
+                ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={() => setShowSafeZones((prev) => !prev)}
@@ -266,7 +355,7 @@ export function PreviewPanel({
                   className={[
                     "h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors focus:outline-none",
                     active
-                      ? "bg-[var(--accent-blue)] text-white"
+                      ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setZoom(option.value)}
@@ -322,7 +411,7 @@ export function PreviewPanel({
                 className={[
                   "flex h-7 w-7 items-center justify-center rounded-[4px] transition-colors focus:outline-none",
                   tool.active
-                    ? "bg-[var(--accent-blue)] text-white"
+                    ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
@@ -333,40 +422,42 @@ export function PreviewPanel({
         </div>
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
-          <div
-            className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10px] tabular-nums"
-            style={{
-              backgroundColor:
-                "color-mix(in srgb, var(--bg-panel) 88%, transparent)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
-            data-testid="preview-diagnostics"
-          >
-            <span
+          {showMetadataHud ? (
+            <div
+              className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10px] tabular-nums"
               style={{
-                color: canvasAvailable
-                  ? "var(--track-motion)"
-                  : "var(--text-muted)",
+                backgroundColor:
+                  "color-mix(in srgb, var(--bg-panel) 88%, transparent)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
               }}
+              data-testid="preview-diagnostics"
             >
-              {canvasAvailable ? "Canvas 2D" : "Canvas N/A"}
-            </span>
-            <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-              ·
-            </span>
-            <span>
-              {hudWidth}×{hudHeight}
-            </span>
-            <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-              ·
-            </span>
-            <span>{hudFps} fps</span>
-            <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-              ·
-            </span>
-            <span>{activeCount} active</span>
-          </div>
+              <span
+                style={{
+                  color: canvasAvailable
+                    ? "var(--track-motion)"
+                    : "var(--text-muted)",
+                }}
+              >
+                {canvasAvailable ? "Canvas 2D" : "Canvas N/A"}
+              </span>
+              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+                ·
+              </span>
+              <span>
+                {hudWidth}×{hudHeight}
+              </span>
+              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+                ·
+              </span>
+              <span>{hudFps} fps</span>
+              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+                ·
+              </span>
+              <span>{activeCount} active</span>
+            </div>
+          ) : null}
 
           <VideoStage
             manifest={manifestProp}
@@ -374,6 +465,7 @@ export function PreviewPanel({
             aspectRatio={aspect}
             zoom={zoom}
             showSafeZones={showSafeZones}
+            showOverlays={showOverlays}
             onCanvasAvailabilityChange={setCanvasAvailable}
           />
         </div>

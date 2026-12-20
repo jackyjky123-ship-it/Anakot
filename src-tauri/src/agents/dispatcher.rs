@@ -1304,6 +1304,10 @@ mod tests {
             clips: Vec::new(),
             templates: Vec::new(),
             markers: None,
+            start_frame: None,
+            end_frame: None,
+            preview_range: None,
+            color_management: None,
             created_at: "2026-12-14T00:00:00Z".to_string(),
             updated_at: "2026-12-14T00:00:00Z".to_string(),
         }

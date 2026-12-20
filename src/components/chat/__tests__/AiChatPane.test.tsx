@@ -469,11 +469,11 @@ describe("AiChatPane", () => {
     // Starter prompt chip populates the composer.
     await user.click(
       screen.getByRole("button", {
-        name: "Create a kinetic title at the playhead",
+        name: "Add a title text strip at the playhead",
       })
     );
     const textarea = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
-    expect(textarea.value).toBe("Create a kinetic title at the playhead");
+    expect(textarea.value).toBe("Add a title text strip at the playhead");
 
     await user.click(screen.getByRole("button", { name: /send prompt/i }));
 
@@ -484,7 +484,7 @@ describe("AiChatPane", () => {
     const request = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
     expect(request.providerId).toBe("codex");
     expect(request.projectRoot).toBe("/tmp/proj");
-    expect(request.prompt).toBe("Create a kinetic title at the playhead");
+    expect(request.prompt).toBe("Add a title text strip at the playhead");
     expect(request.manifest).toEqual(useEditorStore.getState().manifest);
     expect(request.playheadTime).toBe(3.25);
     expect(request.selectedClipIds).toEqual(["clip-1"]);
@@ -586,7 +586,7 @@ describe("AiChatPane", () => {
     await user.click(stopButton);
 
     expect(mockedAgentStop).toHaveBeenCalledWith("run-1");
-    expect(await screen.findByText("Stopped")).toBeInTheDocument();
+    expect(await screen.findByText(/stopped/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.queryByRole("button", { name: /stop agent run/i })
@@ -595,6 +595,206 @@ describe("AiChatPane", () => {
 
     unmount();
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders all five sequencer starter prompts and composer hint in the empty state", async () => {
+    render(<AiChatPane />);
+
+    const expectedStarters = [
+      "Add a title text strip at the playhead",
+      "Crossfade the two clips under the playhead",
+      "Set the top strip blend to Screen at 60%",
+      "Add a Bright/Contrast modifier to the selected strip",
+      "Drop a marker at the playhead named 'Beat'",
+    ];
+
+    for (const starter of expectedStarters) {
+      expect(
+        screen.getByRole("button", { name: starter })
+      ).toBeInTheDocument();
+    }
+    expect(
+      screen.getByText("Enter to send · Shift+Enter newline")
+    ).toBeInTheDocument();
+  });
+
+  it("renders Claude Desktop-style user bubbles, proportional prose, streaming status, expandable tool cards, and clickable file chips", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    render(<AiChatPane onOpenFile={onOpenFile} />);
+
+    await waitFor(() => {
+      expect(mockedOnAgentChatEvent).toHaveBeenCalledTimes(1);
+    });
+
+    const transcriptLog = screen.getByRole("log", { name: /chat transcript/i });
+    const promptTextarea = screen.getByLabelText("Prompt");
+    expect(transcriptLog.style.fontFamily).not.toContain("font-mono");
+    expect(promptTextarea.style.fontFamily).not.toContain("font-mono");
+
+    await user.type(
+      promptTextarea,
+      "Crossfade the two clips under the playhead"
+    );
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    const userRow = screen.getByTestId("transcript-user-row");
+    expect(userRow).toHaveClass("justify-end");
+    expect(userRow).not.toHaveTextContent(">");
+    expect(userRow).toHaveTextContent(
+      "Crossfade the two clips under the playhead"
+    );
+
+    const timestamp = "2026-12-20T00:00:00Z";
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "started",
+        timestamp,
+      });
+    });
+
+    const statusBadge = await screen.findByRole("status");
+    expect(statusBadge).toHaveTextContent("Working…");
+    expect(screen.getByText("Thinking…")).toBeInTheDocument();
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "tool_use",
+        toolName: "Write",
+        text: "project.json — adding crossfade effect strip on channel 3",
+        timestamp,
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "file_changed",
+        filePath: "motion/title-card.ts",
+        timestamp,
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: "Added a 1.0s crossfade strip.",
+        timestamp,
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp,
+      });
+    });
+
+    const assistantRow = screen.getByTestId("transcript-assistant-row");
+    expect(
+      await screen.findByText("Added a 1.0s crossfade strip.")
+    ).toBeInTheDocument();
+    expect(assistantRow).not.toHaveTextContent("⏺");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Expand and collapse tool summary detail.
+    const toolButton = screen.getByRole("button", {
+      name: /Write.*adding crossfade effect strip on channel 3/i,
+    });
+    expect(toolButton).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("transcript-tool-detail")
+    ).not.toBeInTheDocument();
+
+    await user.click(toolButton);
+    expect(toolButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("transcript-tool-detail")).toHaveTextContent(
+      "project.json — adding crossfade effect strip on channel 3"
+    );
+
+    await user.click(toolButton);
+    expect(toolButton).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("transcript-tool-detail")
+    ).not.toBeInTheDocument();
+
+    // Clicking a file change chip dispatches onOpenFile with the path.
+    const fileButton = screen.getByRole("button", {
+      name: /Edit motion\/title-card\.ts/i,
+    });
+    expect(fileButton).toHaveTextContent("Edited");
+    expect(fileButton).toHaveTextContent("motion/title-card.ts");
+    await user.click(fileButton);
+    expect(onOpenFile).toHaveBeenCalledWith("motion/title-card.ts");
+  });
+
+  it("keeps multiple consecutive runs isolated and renders assistant error status cleanly", async () => {
+    const user = userEvent.setup();
+    mockedAgentSendPrompt
+      .mockResolvedValueOnce("run-1")
+      .mockResolvedValueOnce("run-2");
+
+    render(<AiChatPane />);
+
+    await waitFor(() => {
+      expect(mockedOnAgentChatEvent).toHaveBeenCalledTimes(1);
+    });
+
+    const timestamp = "2026-12-20T00:01:00Z";
+
+    // Run 1 completes cleanly.
+    await user.type(screen.getByLabelText("Prompt"), "First edit");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: "First response.",
+        timestamp,
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp,
+      });
+    });
+
+    expect(await screen.findByText("First response.")).toBeInTheDocument();
+
+    // Run 2 fails with an error event.
+    await user.type(screen.getByLabelText("Prompt"), "Second edit");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(2);
+    });
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-2",
+        providerId: "claude",
+        kind: "error",
+        text: "Manifest write failed",
+        timestamp,
+      });
+    });
+
+    expect(await screen.findByText("Manifest write failed")).toBeInTheDocument();
+    expect(screen.getByText("First response.")).toBeInTheDocument();
+    expect(screen.getAllByTestId("transcript-user-row")).toHaveLength(2);
+    expect(screen.getAllByTestId("transcript-assistant-row")).toHaveLength(2);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Manifest write failed"
+    );
   });
 
   it("shows an error and restores the prompt when agentSendPrompt rejects", async () => {

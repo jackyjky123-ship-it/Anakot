@@ -3,8 +3,11 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
 } from "react";
+import type { Marker } from "../../types/project";
+import { MarkerFlag } from "./MarkerFlag";
 
 export const TIME_RULER_HEIGHT = 26;
+const MARKER_ACTIVE_WINDOW = 0.5;
 
 const TICK_STEPS = [
   0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3600,
@@ -46,7 +49,13 @@ export interface TimeRulerProps {
   /** Project frame rate used for the MM:SS+FF playhead pill. */
   fps?: number;
   snapGuides?: number[];
+  markers?: readonly Marker[];
+  renamingMarkerId?: string | null;
   onSeek: (time: number) => void;
+  onMarkerSeek?: (time: number) => void;
+  onMarkerRename?: (id: string, name: string) => void;
+  onMarkerDelete?: (id: string) => void;
+  onRenameComplete?: () => void;
   className?: string;
 }
 
@@ -72,7 +81,13 @@ export function TimeRuler({
   currentTime,
   fps = 30,
   snapGuides = [],
+  markers = [],
+  renamingMarkerId = null,
   onSeek,
+  onMarkerSeek,
+  onMarkerRename,
+  onMarkerDelete,
+  onRenameComplete,
   className,
 }: TimeRulerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -150,6 +165,8 @@ export function TimeRuler({
     }
   };
 
+  const handleMarkerSeek = onMarkerSeek ?? onSeek;
+
   return (
     <div
       ref={rootRef}
@@ -204,6 +221,20 @@ export function TimeRuler({
             {formatTimeLabel(t)}
           </span>
         </div>
+      ))}
+
+      {markers.map((marker) => (
+        <MarkerFlag
+          key={marker.id}
+          marker={marker}
+          zoom={safeZoom}
+          active={Math.abs(marker.time - safeCurrentTime) <= MARKER_ACTIVE_WINDOW}
+          editing={renamingMarkerId === marker.id}
+          onSeek={handleMarkerSeek}
+          onRename={onMarkerRename}
+          onDelete={onMarkerDelete}
+          onEditComplete={onRenameComplete}
+        />
       ))}
 
       {snapGuides.map((guide, index) => (

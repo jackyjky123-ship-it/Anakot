@@ -591,4 +591,145 @@ describe("evaluateFrame", () => {
       evaluateFrame({} as unknown as ProjectManifest, Number.NaN)
     ).not.toThrow();
   });
+
+  it("evaluates meta strips by flattening active nested metaClips offset by meta start", () => {
+    const manifest: ProjectManifest = {
+      version: "1.0.0",
+      id: "proj-meta",
+      name: "Meta",
+      rootDir: "/tmp/meta",
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      tracks: [
+        {
+          id: "t-1",
+          kind: "channel",
+          name: "Ch 1",
+          muted: false,
+          hidden: false,
+          locked: false,
+          order: 1,
+          channel: 1,
+        },
+        {
+          id: "t-2",
+          kind: "channel",
+          name: "Ch 2",
+          muted: false,
+          hidden: false,
+          locked: false,
+          order: 0,
+          channel: 2,
+        },
+      ],
+      clips: [
+        {
+          id: "meta-1",
+          trackId: "t-1",
+          kind: "channel",
+          name: "Intro Meta",
+          timelineStart: 5,
+          duration: 6,
+          sourceIn: 0,
+          transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.5 },
+          volume: 1,
+          stripType: "meta",
+          metaClips: [
+            {
+              id: "nested-bg",
+              trackId: "t-1",
+              kind: "channel",
+              name: "BG",
+              timelineStart: 0,
+              duration: 4,
+              sourceIn: 0,
+              transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.8 },
+              volume: 1,
+              stripType: "color",
+              color: "#111111",
+            },
+            {
+              id: "nested-title",
+              trackId: "t-2",
+              kind: "channel",
+              name: "Title",
+              timelineStart: 1,
+              duration: 3,
+              sourceIn: 0,
+              transform: { ...DEFAULT_CLIP_TRANSFORM },
+              volume: 1,
+              stripType: "text",
+              text: { text: "Hello", size: 48, color: "#FFF", align: "center" },
+            },
+          ],
+        },
+      ],
+      templates: [],
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    };
+
+    const atStart = evaluateFrame(manifest, 5.5);
+    const layersAtStart = atStart.channels.flatMap((c) => c.layers);
+    expect(layersAtStart.map((l) => l.stripId)).toEqual(["nested-bg"]);
+    expect(layersAtStart[0].localTime).toBeCloseTo(0.5, 6);
+    expect(layersAtStart[0].opacity).toBeCloseTo(0.4, 6);
+
+    const atOverlap = evaluateFrame(manifest, 7);
+    const layersAtOverlap = atOverlap.channels.flatMap((c) => c.layers);
+    expect(layersAtOverlap.map((l) => l.stripId)).toEqual([
+      "nested-bg",
+      "nested-title",
+    ]);
+    expect(layersAtOverlap[1].localTime).toBeCloseTo(1, 6);
+  });
+
+  it("reverses local media time when reverseFrames is enabled", () => {
+    const manifest: ProjectManifest = {
+      version: "1.0.0",
+      id: "proj-rev",
+      name: "Reverse",
+      rootDir: "/tmp/rev",
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      tracks: [
+        {
+          id: "t-1",
+          kind: "channel",
+          name: "Ch 1",
+          muted: false,
+          hidden: false,
+          locked: false,
+          order: 0,
+          channel: 1,
+        },
+      ],
+      clips: [
+        {
+          id: "clip-rev",
+          trackId: "t-1",
+          kind: "channel",
+          name: "Rev",
+          timelineStart: 2,
+          duration: 4,
+          sourceIn: 0,
+          transform: { ...DEFAULT_CLIP_TRANSFORM },
+          volume: 1,
+          stripType: "movie",
+          sourcePath: "assets/clip.mp4",
+          reverseFrames: true,
+        },
+      ],
+      templates: [],
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    };
+
+    const frame = evaluateFrame(manifest, 3);
+    const layer = frame.channels[0].layers[0];
+    expect(layer.reverseFrames).toBe(true);
+    expect(layer.localTime).toBeCloseTo(3, 6);
+  });
 });

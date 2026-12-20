@@ -28,6 +28,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  * - Delete/Backspace: remove selected keyframe or clips
  * - N: toggle magnet snapping
  * - K: toggle keyframe lane
+ * - M: add marker at playhead
  * - - / + / Shift+Z: zoom out / in / fit
  * - Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z / Ctrl+Y: undo / redo
  * - Arrow left/right: step one frame; Home/End: jump to start/end
@@ -118,6 +119,11 @@ export function useKeyboardShortcuts(
       if (lower === "k") {
         consume();
         store.toggleKeyframes();
+        return;
+      }
+      if (lower === "m" && !event.shiftKey) {
+        consume();
+        store.addMarker();
         return;
       }
       if (lower === "z" && event.shiftKey) {

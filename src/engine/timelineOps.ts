@@ -1,13 +1,16 @@
 import {
   DEFAULT_CLIP_TRANSFORM,
   EFFECT_STRIP_TYPES,
+  STRIP_MODIFIER_TYPES,
   type Clip,
   type EasingType,
   type EffectStripType,
+  type FadeMode,
   type Keyframe,
   type KeyframableProperty,
   type Marker,
   type MediaMetadata,
+  type OverlapMode,
   type ProjectManifest,
   type StripEffect,
   type StripModifier,
@@ -43,10 +46,7 @@ const SINGLE_INPUT_EFFECT_SET = new Set<EffectStripType>([
   "gaussian_blur",
   "speed",
 ]);
-const MODIFIER_TYPE_SET = new Set<StripModifierType>([
-  "brightness_contrast",
-  "blur",
-]);
+const MODIFIER_TYPE_SET = new Set<StripModifierType>(STRIP_MODIFIER_TYPES);
 
 /** Human-readable labels for generated effect strips. */
 export const EFFECT_STRIP_LABELS: Record<EffectStripType, string> = {
@@ -139,9 +139,18 @@ export function cloneClip(clip: Clip): Clip {
     if (clip.text.shadow) next.text.shadow = { ...clip.text.shadow };
   }
   if (clip.modifiers) {
-    next.modifiers = clip.modifiers.map((modifier) => ({ ...modifier }));
+    next.modifiers = clip.modifiers.map((modifier) => ({
+      ...modifier,
+      ...(modifier.lift ? { lift: [...modifier.lift] as [number, number, number] } : {}),
+      ...(modifier.gamma ? { gamma: [...modifier.gamma] as [number, number, number] } : {}),
+      ...(modifier.gain ? { gain: [...modifier.gain] as [number, number, number] } : {}),
+      ...(modifier.eqBands ? { eqBands: [...modifier.eqBands] } : {}),
+    }));
   }
   if (clip.crop) next.crop = { ...clip.crop };
+  if (clip.metaClips) {
+    next.metaClips = clip.metaClips.map((nested) => cloneClip(nested));
+  }
   return next;
 }
 
@@ -1309,10 +1318,29 @@ export function addEffectStripToManifest(
 export function modifierDefaults(
   type: StripModifierType
 ): Partial<StripModifier> {
-  if (type === "brightness_contrast") {
-    return { brightness: 0, contrast: 0 };
+  switch (type) {
+    case "brightness_contrast":
+      return { brightness: 0, contrast: 0 };
+    case "blur":
+      return { blur: 5 };
+    case "color_balance":
+      return {
+        lift: [1, 1, 1],
+        gamma: [1, 1, 1],
+        gain: [1, 1, 1],
+        maskInfluence: 1,
+      };
+    case "curves":
+      return { maskInfluence: 1 };
+    case "hue_correct":
+      return { hueShift: 0, satShift: 0, valShift: 0, maskInfluence: 1 };
+    case "white_balance":
+      return { whiteColor: "#FFFFFF", maskInfluence: 1 };
+    case "tone_map":
+      return { toneKey: 0.18, maskInfluence: 1 };
+    case "sound_eq":
+      return { eqBands: [0, 0, 0, 0, 0], maskInfluence: 1 };
   }
-  return { blur: 5 };
 }
 
 export function isValidModifierType(
@@ -1547,4 +1575,688 @@ export function prevMarker(
     if (markers[i].time < from - EPSILON) return markers[i];
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Blender VSE Parity Operators (Wave A)
+// ---------------------------------------------------------------------------
+
+/**
+ * Ripple-delete unlocked clips in `clipIds`, closing their occupied time span
+ * on each affected track (or across all tracks when `allTracks` is true) by
+ * shifting downstream unlocked clips left.
+ */
+export function rippleDeleteClips(
+  manifest: ProjectManifest,
+  clipIds: readonly string[],
+  opts: { allTracks?: boolean } = {}
+): ProjectManifest {
+  if (!manifest || clipIds.length === 0) return manifest;
+  const targetSet = new Set(clipIds);
+  const removed = manifest.clips.filter(
+    (clip) => targetSet.has(clip.id) && !isClipLocked(manifest, clip)
+  );
+  if (removed.length === 0) return manifest;
+
+  const removedIds = removed.map((clip) => clip.id);
+  const remaining = deleteClips(manifest.clips, removedIds);
+
+  // Merge overlapping removed intervals per scope (trackId or global "*").
+  const intervalsByScope = new Map<string, Array<{ start: number; end: number }>>();
+  for (const clip of removed) {
+    const scope = opts.allTracks ? "*" : clip.trackId;
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    const end = start + safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+    const list = intervalsByScope.get(scope) ?? [];
+    list.push({ start, end });
+    intervalsByScope.set(scope, list);
+  }
+
+  const mergedByScope = new Map<string, Array<{ start: number; end: number }>>();
+  for (const [scope, list] of intervalsByScope.entries()) {
+    list.sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const iv of list) {
+      const prev = merged[merged.length - 1];
+      if (prev && iv.start <= prev.end + EPSILON) {
+        prev.end = Math.max(prev.end, iv.end);
+      } else {
+        merged.push({ ...iv });
+      }
+    }
+    mergedByScope.set(scope, merged);
+  }
+
+  const nextClips = remaining.map((clip) => {
+    if (isClipLocked(manifest, clip)) return clip;
+    const intervals = opts.allTracks
+      ? mergedByScope.get("*")
+      : mergedByScope.get(clip.trackId);
+    if (!intervals || intervals.length === 0) return clip;
+
+    let shift = 0;
+    const clipStart = safeTimelineTime(clip.timelineStart, 0);
+    for (const iv of intervals) {
+      if (clipStart >= iv.end - EPSILON) {
+        shift += iv.end - iv.start;
+      }
+    }
+    if (shift <= EPSILON) return clip;
+    const next = cloneClip(clip);
+    next.timelineStart = Math.max(0, clipStart - shift);
+    return next;
+  });
+
+  return { ...manifest, clips: nextClips };
+}
+
+/**
+ * Remove an empty timeline gap containing `atTime` (across all tracks by
+ * default, or restricted to `trackId`), pulling downstream unlocked strips
+ * left to close the gap. Returns `manifest` unchanged if `atTime` is inside
+ * an active clip or there are no downstream clips.
+ */
+export function removeGapAtTime(
+  manifest: ProjectManifest,
+  atTime: number,
+  opts: { trackId?: string } = {}
+): ProjectManifest {
+  if (!manifest) return manifest;
+  const time = safeTimelineTime(atTime, 0);
+  const scopedClips = opts.trackId
+    ? manifest.clips.filter((clip) => clip.trackId === opts.trackId)
+    : manifest.clips;
+  if (scopedClips.length === 0) return manifest;
+
+  // If any scoped clip spans `time`, there is no gap at `time`.
+  for (const clip of scopedClips) {
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    const end = start + safePositiveDuration(clip.duration, 0);
+    if (time > start + EPSILON && time < end - EPSILON) {
+      return manifest;
+    }
+    if (Math.abs(time - start) <= EPSILON && end > start + EPSILON) {
+      return manifest;
+    }
+  }
+
+  let gapStart = 0;
+  let gapEnd = Number.POSITIVE_INFINITY;
+
+  for (const clip of scopedClips) {
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    const end = start + safePositiveDuration(clip.duration, 0);
+    if (end <= time + EPSILON && end > gapStart) {
+      gapStart = end;
+    }
+    if (start > time - EPSILON && start < gapEnd) {
+      gapEnd = start;
+    }
+  }
+
+  if (!Number.isFinite(gapEnd) || gapEnd <= gapStart + EPSILON) {
+    return manifest;
+  }
+
+  const gapDuration = gapEnd - gapStart;
+  let changed = false;
+  const nextClips = manifest.clips.map((clip) => {
+    if (opts.trackId && clip.trackId !== opts.trackId) return clip;
+    if (isClipLocked(manifest, clip)) return clip;
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    if (start < gapEnd - EPSILON) return clip;
+    changed = true;
+    const next = cloneClip(clip);
+    next.timelineStart = Math.max(0, start - gapDuration);
+    return next;
+  });
+
+  return changed ? { ...manifest, clips: nextClips } : manifest;
+}
+
+/**
+ * Insert a gap of `gapDuration` seconds at `atTime`, shifting all unlocked
+ * clips starting at or after `atTime` right (optionally scoped to `trackId`).
+ */
+export function insertGapAtTime(
+  manifest: ProjectManifest,
+  atTime: number,
+  gapDuration: number,
+  opts: { trackId?: string } = {}
+): ProjectManifest {
+  if (!manifest || !isFiniteNumber(gapDuration) || gapDuration <= EPSILON) {
+    return manifest;
+  }
+  const time = safeTimelineTime(atTime, 0);
+  let changed = false;
+  const nextClips = manifest.clips.map((clip) => {
+    if (opts.trackId && clip.trackId !== opts.trackId) return clip;
+    if (isClipLocked(manifest, clip)) return clip;
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    if (start < time - EPSILON) return clip;
+    changed = true;
+    const next = cloneClip(clip);
+    next.timelineStart = start + gapDuration;
+    return next;
+  });
+
+  return changed ? { ...manifest, clips: nextClips } : manifest;
+}
+
+/**
+ * Slip a clip's internal media window (`sourceIn`) by `delta` seconds without
+ * moving its timeline placement or duration. Clamps to `[0, sourceDuration - duration]`
+ * when `sourceDuration` is known.
+ */
+export function slipClip(clip: Clip, delta: number): Clip {
+  const next = cloneClip(clip);
+  if (!isFiniteNumber(delta) || Math.abs(delta) <= EPSILON) return next;
+  const currentIn = Math.max(0, isFiniteNumber(clip.sourceIn) ? clip.sourceIn : 0);
+  const raw = Math.max(0, currentIn + delta);
+  if (
+    isFiniteNumber(clip.sourceDuration) &&
+    clip.sourceDuration > 0 &&
+    isFiniteNumber(clip.duration)
+  ) {
+    const maxIn = Math.max(0, clip.sourceDuration - clip.duration);
+    next.sourceIn = clampNumber(raw, 0, maxIn);
+  } else {
+    next.sourceIn = raw;
+  }
+  return next;
+}
+
+/**
+ * Swap `effect.input1` and `effect.input2` on an unlocked effect strip.
+ */
+export function swapEffectInputs(
+  manifest: ProjectManifest,
+  clipId: string
+): ProjectManifest {
+  if (!manifest) return manifest;
+  const index = manifest.clips.findIndex((clip) => clip.id === clipId);
+  if (index < 0) return manifest;
+  const clip = manifest.clips[index];
+  if (isClipLocked(manifest, clip) || !clip.effect) return manifest;
+  if (!clip.effect.input1 && !clip.effect.input2) return manifest;
+  if (clip.effect.input1 === clip.effect.input2) return manifest;
+
+  const nextClip = cloneClip(clip);
+  const prev1 = clip.effect.input1;
+  const prev2 = clip.effect.input2;
+  const nextEffect: StripEffect = { ...clip.effect };
+  if (prev2 !== undefined) nextEffect.input1 = prev2;
+  else delete nextEffect.input1;
+  if (prev1 !== undefined) nextEffect.input2 = prev1;
+  else delete nextEffect.input2;
+  nextClip.effect = nextEffect;
+
+  const clips = [...manifest.clips];
+  clips[index] = nextClip;
+  return { ...manifest, clips };
+}
+
+export interface AddFadeOptions {
+  /** Fade length in seconds (default 1.0s, clamped to strip duration). */
+  duration?: number;
+  /** Playhead timeline time (used by `"from_playhead"` / `"to_playhead"`). */
+  playheadTime?: number;
+}
+
+/**
+ * Apply or clear a Blender-style fade (`in_out`, `in`, `out`, `from_playhead`,
+ * `to_playhead`, `clear`) to a clip, updating `fadeIn`/`fadeOut` metadata and
+ * writing corresponding `"volume"` (sound strips) or `"opacity"` (visual
+ * strips) keyframes.
+ */
+export function addFadeToClip(
+  clip: Clip,
+  mode: FadeMode,
+  opts: AddFadeOptions = {}
+): Clip {
+  const next = cloneClip(clip);
+  const clipDuration = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+  const isSound =
+    clip.stripType === "sound" || (!clip.stripType && clip.kind === "voice");
+  const prop: KeyframableProperty = isSound ? "volume" : "opacity";
+  const baseValue = isSound
+    ? isFiniteNumber(clip.volume) && clip.volume > 0
+      ? clip.volume
+      : 1
+    : isFiniteNumber(clip.transform.opacity) && clip.transform.opacity > 0
+      ? clip.transform.opacity
+      : 1;
+
+  if (mode === "clear") {
+    delete next.fadeIn;
+    delete next.fadeOut;
+    if (next.keyframes) {
+      delete next.keyframes[prop];
+      if (Object.keys(next.keyframes).length === 0) {
+        delete next.keyframes;
+      }
+    }
+    return next;
+  }
+
+  const requested =
+    isFiniteNumber(opts.duration) && opts.duration > 0 ? opts.duration : 1;
+  const localPlayhead = isFiniteNumber(opts.playheadTime)
+    ? clampNumber(opts.playheadTime - safeTimelineTime(clip.timelineStart, 0), 0, clipDuration)
+    : clipDuration / 2;
+
+  const frames: Keyframe[] = [];
+  const pushFrame = (time: number, value: number) => {
+    const t = clampNumber(time, 0, clipDuration);
+    const existing = frames.findIndex((kf) => Math.abs(kf.time - t) <= EPSILON);
+    const kf: Keyframe = {
+      id: generateId("kf"),
+      time: t,
+      value,
+      easing: "easeInOut",
+    };
+    if (existing >= 0) frames[existing] = kf;
+    else frames.push(kf);
+  };
+
+  if (mode === "in") {
+    const fadeDur = Math.min(requested, clipDuration);
+    next.fadeIn = fadeDur;
+    pushFrame(0, 0);
+    pushFrame(fadeDur, baseValue);
+  } else if (mode === "out") {
+    const fadeDur = Math.min(requested, clipDuration);
+    next.fadeOut = fadeDur;
+    pushFrame(Math.max(0, clipDuration - fadeDur), baseValue);
+    pushFrame(clipDuration, 0);
+  } else if (mode === "in_out") {
+    const fadeDur = Math.min(requested, clipDuration / 2);
+    next.fadeIn = fadeDur;
+    next.fadeOut = fadeDur;
+    pushFrame(0, 0);
+    pushFrame(fadeDur, baseValue);
+    pushFrame(Math.max(fadeDur, clipDuration - fadeDur), baseValue);
+    pushFrame(clipDuration, 0);
+  } else if (mode === "from_playhead") {
+    const fadeOutDur = Math.max(0, clipDuration - localPlayhead);
+    next.fadeOut = fadeOutDur;
+    pushFrame(localPlayhead, baseValue);
+    pushFrame(clipDuration, 0);
+  } else if (mode === "to_playhead") {
+    const fadeInDur = Math.max(0, localPlayhead);
+    next.fadeIn = fadeInDur;
+    pushFrame(0, 0);
+    pushFrame(localPlayhead, baseValue);
+  }
+
+  frames.sort(byTime);
+  next.keyframes = { ...(next.keyframes ?? {}), [prop]: frames };
+  return next;
+}
+
+/**
+ * Group 1+ unlocked strips into a `"meta"` container strip whose nested
+ * `metaClips` store timings relative to the meta strip's `timelineStart`.
+ */
+export function makeMetaStrip(
+  manifest: ProjectManifest,
+  clipIds: readonly string[],
+  name?: string
+): CreateStripResult | null {
+  if (!manifest || clipIds.length === 0) return null;
+  const selectedSet = new Set(clipIds);
+  const selected = manifest.clips.filter(
+    (clip) => selectedSet.has(clip.id) && !isClipLocked(manifest, clip)
+  );
+  if (selected.length === 0) return null;
+
+  const metaStart = Math.min(
+    ...selected.map((clip) => safeTimelineTime(clip.timelineStart, 0))
+  );
+  const metaEnd = Math.max(
+    ...selected.map(
+      (clip) =>
+        safeTimelineTime(clip.timelineStart, 0) +
+        safePositiveDuration(clip.duration, MIN_CLIP_DURATION)
+    )
+  );
+  const metaDuration = Math.max(MIN_CLIP_DURATION, metaEnd - metaStart);
+
+  const tracks = manifest.tracks ?? [];
+  const channelForClip = (clip: Clip): number => {
+    const track = tracks.find((candidate) => candidate.id === clip.trackId);
+    return track ? channelOfTrack(track, tracks) : 1;
+  };
+  const primaryClip = [...selected].sort(
+    (a, b) => channelForClip(a) - channelForClip(b)
+  )[0];
+  const primaryTrack = tracks.find((t) => t.id === primaryClip.trackId);
+
+  const nestedClips = selected.map((clip) => {
+    const copy = cloneClip(clip);
+    copy.timelineStart = Math.max(
+      0,
+      safeTimelineTime(clip.timelineStart, 0) - metaStart
+    );
+    return copy;
+  });
+
+  const remainingClips = deleteClips(
+    manifest.clips,
+    selected.map((clip) => clip.id)
+  );
+  const workingManifest: ProjectManifest = {
+    ...manifest,
+    clips: remainingClips,
+  };
+
+  let targetManifest = workingManifest;
+  let targetTrack = primaryTrack;
+  if (!targetTrack || targetTrack.locked) {
+    const free = findFreeChannelForRange(workingManifest, metaStart, metaDuration);
+    targetManifest = free.manifest;
+    targetTrack = free.track;
+  }
+
+  const metaClip: Clip = {
+    id: generateId("meta"),
+    trackId: targetTrack.id,
+    kind: targetTrack.kind,
+    name:
+      typeof name === "string" && name.trim().length > 0
+        ? name.trim()
+        : "Meta Strip",
+    timelineStart: metaStart,
+    duration: metaDuration,
+    sourceIn: 0,
+    transform: { ...DEFAULT_CLIP_TRANSFORM },
+    volume: 1,
+    stripType: "meta",
+    metaClips: nestedClips,
+  };
+
+  return {
+    manifest: {
+      ...targetManifest,
+      clips: [...targetManifest.clips, metaClip],
+    },
+    clip: metaClip,
+  };
+}
+
+export interface UnmetaResult {
+  manifest: ProjectManifest;
+  clipIds: string[];
+}
+
+/**
+ * Expand an unlocked `"meta"` strip back into its nested strips on the main
+ * timeline, offsetting each nested strip by the meta strip's `timelineStart`.
+ */
+export function unmetaStrip(
+  manifest: ProjectManifest,
+  metaClipId: string
+): UnmetaResult | null {
+  if (!manifest) return null;
+  const metaClip = manifest.clips.find((clip) => clip.id === metaClipId);
+  if (!metaClip || metaClip.stripType !== "meta") return null;
+  if (isClipLocked(manifest, metaClip)) return null;
+  const nested = Array.isArray(metaClip.metaClips) ? metaClip.metaClips : [];
+  if (nested.length === 0) return null;
+
+  const trackIds = new Set((manifest.tracks ?? []).map((t) => t.id));
+  const fallbackTrack = (manifest.tracks ?? []).find(
+    (t) => t.id === metaClip.trackId
+  );
+  const existingClipIds = new Set(
+    manifest.clips
+      .filter((clip) => clip.id !== metaClipId)
+      .map((clip) => clip.id)
+  );
+
+  const restored: Clip[] = [];
+  for (const child of nested) {
+    const copy = cloneClip(child);
+    if (existingClipIds.has(copy.id)) {
+      copy.id = generateId("clip");
+    }
+    existingClipIds.add(copy.id);
+    copy.timelineStart = Math.max(
+      0,
+      safeTimelineTime(metaClip.timelineStart, 0) +
+        safeTimelineTime(child.timelineStart, 0)
+    );
+    if (!trackIds.has(copy.trackId) && fallbackTrack) {
+      copy.trackId = fallbackTrack.id;
+      copy.kind = fallbackTrack.kind;
+    }
+    restored.push(copy);
+  }
+
+  const withoutMeta = deleteClips(manifest.clips, [metaClipId]);
+  return {
+    manifest: {
+      ...manifest,
+      clips: [...withoutMeta, ...restored],
+    },
+    clipIds: restored.map((clip) => clip.id),
+  };
+}
+
+/**
+ * Resolve overlaps between `movedClipId` and other strips on the same channel
+ * using Blender's overlap mode:
+ * - `"expand"`: moves `movedClip` upward to the nearest free channel.
+ * - `"shuffle"`: shifts colliding (and cascaded downstream) unlocked strips right.
+ * - `"overwrite"`: trims, splits, or removes overlapped portions of unlocked strips.
+ */
+export function applyOverlapMode(
+  manifest: ProjectManifest,
+  movedClipId: string,
+  mode: OverlapMode
+): ProjectManifest {
+  if (!manifest) return manifest;
+  const moved = manifest.clips.find((clip) => clip.id === movedClipId);
+  if (!moved) return manifest;
+
+  const movedStart = safeTimelineTime(moved.timelineStart, 0);
+  const movedDuration = safePositiveDuration(moved.duration, MIN_CLIP_DURATION);
+  const movedEnd = movedStart + movedDuration;
+
+  const sameTrackOthers = manifest.clips.filter(
+    (clip) => clip.id !== moved.id && clip.trackId === moved.trackId
+  );
+  const hasOverlap = sameTrackOthers.some((other) =>
+    rangesOverlap(
+      movedStart,
+      movedDuration,
+      safeTimelineTime(other.timelineStart, 0),
+      safePositiveDuration(other.duration, MIN_CLIP_DURATION)
+    )
+  );
+  if (!hasOverlap) return manifest;
+
+  if (mode === "expand") {
+    const tracks = manifest.tracks ?? [];
+    const currentTrack = tracks.find((t) => t.id === moved.trackId);
+    const currentChannel = currentTrack
+      ? channelOfTrack(currentTrack, tracks)
+      : 1;
+    const withoutMoved: ProjectManifest = {
+      ...manifest,
+      clips: manifest.clips.filter((clip) => clip.id !== moved.id),
+    };
+    const free = findFreeChannelForRange(
+      withoutMoved,
+      movedStart,
+      movedDuration,
+      { startChannel: currentChannel + 1 }
+    );
+    const relocated = cloneClip(moved);
+    relocated.trackId = free.track.id;
+    relocated.kind = free.track.kind;
+    return {
+      ...free.manifest,
+      clips: manifest.clips.map((clip) =>
+        clip.id === moved.id ? relocated : clip
+      ),
+    };
+  }
+
+  if (mode === "shuffle") {
+    const sorted = sameTrackOthers
+      .filter((clip) => !isClipLocked(manifest, clip))
+      .map((clip) => cloneClip(clip))
+      .sort(
+        (a, b) =>
+          safeTimelineTime(a.timelineStart, 0) -
+            safeTimelineTime(b.timelineStart, 0) || a.id.localeCompare(b.id)
+      );
+
+    const updatedById = new Map<string, Clip>();
+    let frontier = movedEnd;
+    for (const clip of sorted) {
+      const start = safeTimelineTime(clip.timelineStart, 0);
+      const dur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+      const end = start + dur;
+      if (end <= movedStart + EPSILON) continue;
+      if (start < frontier - EPSILON) {
+        clip.timelineStart = frontier;
+        frontier = clip.timelineStart + dur;
+        updatedById.set(clip.id, clip);
+      } else {
+        frontier = end;
+      }
+    }
+
+    if (updatedById.size === 0) return manifest;
+    return {
+      ...manifest,
+      clips: manifest.clips.map((clip) => updatedById.get(clip.id) ?? clip),
+    };
+  }
+
+  // mode === "overwrite"
+  const nextClips: Clip[] = [];
+  for (const clip of manifest.clips) {
+    if (
+      clip.id === moved.id ||
+      clip.trackId !== moved.trackId ||
+      isClipLocked(manifest, clip)
+    ) {
+      nextClips.push(clip);
+      continue;
+    }
+
+    const otherStart = safeTimelineTime(clip.timelineStart, 0);
+    const otherDur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+    const otherEnd = otherStart + otherDur;
+
+    if (!rangesOverlap(movedStart, movedDuration, otherStart, otherDur)) {
+      nextClips.push(clip);
+      continue;
+    }
+
+    // Fully covered -> drop
+    if (movedStart <= otherStart + EPSILON && movedEnd >= otherEnd - EPSILON) {
+      continue;
+    }
+
+    // Strictly inside -> split into left and right pieces
+    if (movedStart > otherStart + EPSILON && movedEnd < otherEnd - EPSILON) {
+      const leftDur = movedStart - otherStart;
+      const rightDur = otherEnd - movedEnd;
+      if (leftDur >= MIN_CLIP_DURATION - EPSILON) {
+        nextClips.push(trimClipEdge(clip, "end", movedStart));
+      }
+      if (rightDur >= MIN_CLIP_DURATION - EPSILON) {
+        const right = trimClipEdge(clip, "start", movedEnd);
+        right.id = generateId("clip");
+        nextClips.push(right);
+      }
+      continue;
+    }
+
+    // Overlaps right tail of existing clip -> trim end to movedStart
+    if (movedStart > otherStart + EPSILON) {
+      if (movedStart - otherStart >= MIN_CLIP_DURATION - EPSILON) {
+        nextClips.push(trimClipEdge(clip, "end", movedStart));
+      }
+      continue;
+    }
+
+    // Overlaps left head of existing clip -> trim start to movedEnd
+    if (otherEnd - movedEnd >= MIN_CLIP_DURATION - EPSILON) {
+      nextClips.push(trimClipEdge(clip, "start", movedEnd));
+    }
+  }
+
+  return { ...manifest, clips: nextClips };
+}
+
+/**
+ * Reorder a strip's modifier from `fromIndex` to `toIndex` without mutating
+ * the input clip.
+ */
+export function reorderClipModifier(
+  clip: Clip,
+  fromIndex: number,
+  toIndex: number
+): Clip {
+  const modifiers = clip.modifiers;
+  if (!Array.isArray(modifiers) || modifiers.length < 2) return cloneClip(clip);
+  const from = Math.floor(fromIndex);
+  const to = Math.floor(toIndex);
+  if (
+    from < 0 ||
+    from >= modifiers.length ||
+    to < 0 ||
+    to >= modifiers.length ||
+    from === to
+  ) {
+    return cloneClip(clip);
+  }
+  const next = cloneClip(clip);
+  const list = [...next.modifiers!];
+  const [moved] = list.splice(from, 1);
+  list.splice(to, 0, moved);
+  next.modifiers = list;
+  return next;
+}
+
+/**
+ * Copy all modifiers from `sourceClipId` (assigning fresh modifier IDs) onto
+ * every unlocked clip in `targetClipIds` (excluding `sourceClipId`).
+ */
+export function copyModifiersToSelected(
+  manifest: ProjectManifest,
+  sourceClipId: string,
+  targetClipIds: readonly string[]
+): ProjectManifest {
+  if (!manifest || targetClipIds.length === 0) return manifest;
+  const source = manifest.clips.find((clip) => clip.id === sourceClipId);
+  if (!source || !Array.isArray(source.modifiers) || source.modifiers.length === 0) {
+    return manifest;
+  }
+  const targetSet = new Set(targetClipIds);
+  targetSet.delete(sourceClipId);
+  if (targetSet.size === 0) return manifest;
+
+  let changed = false;
+  const nextClips = manifest.clips.map((clip) => {
+    if (!targetSet.has(clip.id) || isClipLocked(manifest, clip)) return clip;
+    changed = true;
+    const next = cloneClip(clip);
+    next.modifiers = source.modifiers!.map((modifier) => ({
+      ...modifier,
+      id: generateId("modifier"),
+      ...(modifier.lift ? { lift: [...modifier.lift] as [number, number, number] } : {}),
+      ...(modifier.gamma ? { gamma: [...modifier.gamma] as [number, number, number] } : {}),
+      ...(modifier.gain ? { gain: [...modifier.gain] as [number, number, number] } : {}),
+      ...(modifier.eqBands ? { eqBands: [...modifier.eqBands] } : {}),
+    }));
+    return next;
+  });
+
+  return changed ? { ...manifest, clips: nextClips } : manifest;
 }

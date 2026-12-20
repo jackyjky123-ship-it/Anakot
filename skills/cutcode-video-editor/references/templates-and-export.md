@@ -154,73 +154,101 @@ Fields:
 
 ## 4. Export behavior (FFmpeg backend)
 
-`export_video` (Rust) builds one deterministic FFmpeg command:
+`export_video` (Rust) builds one deterministic FFmpeg command and selects
+between two pipelines automatically:
 
-1. **Base video canvas:** black `width×height` at `fps`, duration =
-   `max(clip.timelineStart + clip.duration)` (or 1s if empty).
-2. **A-cut and B-cut layers:** each non-muted/non-hidden clip with a
-   `sourcePath` is added as an input, trimmed with
-   `trim=start=<sourceIn>:duration=<duration>`, shifted to `timelineStart`,
-   scaled down (`force_original_aspect_ratio=decrease`) and letterboxed/padded
-   to the project size, then overlaid `0:0` only during
-   `[timelineStart, timelineStart + duration)`. A-cut layers composite before
-   B-cut layers (B on top). No clip `transform` (x/y/scale/rotation/opacity)
-   and no keyframes are evaluated for A/B footage in the export.
-3. **Motion overlay:** when `includeMotionOverlays` is true and the Export
-   dialog's Canvas2D pass produced PNGs, the frontend renders
-   `frame_%06d.png` (RGBA, one per frame at project `fps` for the full timeline)
-   into `<project>/.anakot_overlays/export_<timestamp>/` (or a supplied
-   `overlayDir`) and the backend overlays the PNG sequence full-frame over all
-   footage. The overlay pass uses the same `drawMotionFrame` compositor as the
-   preview, so `motion_gfx` transforms/keyframes/props and all Canvas2D drawing
-   are exported faithfully. The pass is capped at `maxFrames` (default 3600
-   frames) and skips gracefully if Canvas2D/PNG encoding is unavailable.
-4. **Audio:** A-cut/B-cut audio (when not muted and not on a muted track) and
-   Voice clips are trimmed (`atrim=start=<sourceIn>:duration=<duration>`),
-   `volume`-scaled (static `clip.volume`), optional `afade` in/out (`fadeIn`
-   clamped to duration, `fadeOut` clamped and ending at clip end), delayed to
-   `timelineStart`, resampled to 48kHz stereo, and mixed. Tracks/clips marked
-   `muted` are silent. Video clips without an audio stream are auto-muted
-   before the filter graph is built. `volume` keyframes are NOT applied in
-   export.
-5. Output: H.264/AAC MP4 (`-movflags +faststart`), optional CRF (default 20).
+- **Legacy path** (`has_extended_sequences == false`): used for legacy
+  A-cut/B-cut/Voice/Motion manifests with no sequencer extensions. Preserves
+  the original behavior: A-cut/B-cut footage is trimmed and scaled/padded
+  full-frame (no A/B transforms), followed by the `motion_gfx` PNG overlay
+  sequence and mixed audio.
+- **Extended channel-ordered path** (`has_extended_sequences == true`):
+  triggered automatically whenever the manifest uses `channel` tracks, custom
+  channel numbers, non-inferred `stripType` (`image`, `text`, `color`,
+  `adjustment`, `effect`), `blendMode`, `effect`, `text`, `modifiers`, `crop`,
+  `flipX`/`flipY`, non-`bilinear` `filter`, or `saturation`/`multiply !== 1`.
+  Pipeline steps:
+  1. **Base canvas:** black RGBA `width×height` at `fps`, duration =
+     `max(clip.timelineStart + clip.duration)` (or `1`s if empty).
+  2. **Per-strip chains (ascending `channel` order):** builds full-frame RGBA
+     chains for `movie`, `image`, `color`, and `text` strips with `crop`,
+     `flipX`/`flipY`, static `transform` (`x`, `y`, `scale`, `rotation`),
+     resampling `filter`, `modifiers` (`brightness_contrast`, `blur`),
+     `saturation`, `multiply`, and static `transform.opacity`.
+  3. **Effect strips:** resolves 1-input (`glow`, `gaussian_blur`, `speed`) and
+     2-input (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`,
+     `multiply`, `alpha_over`, `alpha_under`, `color_mix`) effects from lower
+     channels; consumed inputs are not drawn twice.
+  4. **Channel compositing (bottom → top):** composites strips using `overlay`
+     (`normal`/`alpha_over`) or `blend` (the other 12 blend modes).
+     `adjustment` strips filter and blend the accumulated frame below them.
+     `motion` strips gate copies of the rendered PNG overlay sequence
+     (`frame_%06d.png` in `<project>/.anakot_overlays/export_<timestamp>/`) to
+     each strip's `[timelineStart, timelineStart + duration]` window at its
+     channel position.
+  5. **Audio:** mixes audio from every non-muted `sound` and `movie` strip on
+     any channel (`atrim`, static `volume`, `fadeIn`, `fadeOut`, `adelay`,
+     48kHz stereo; `speed` effects chain `atempo` filters in `0.5..=2.0`).
+     Video clips without an audio stream are auto-muted automatically.
+     `volume` keyframes are NOT applied in export.
+  6. **Output:** H.264/AAC MP4 (`yuv420p`, `-movflags +faststart`), optional
+     CRF (default `20`).
 
 ### What this means for your edits (preview vs export)
 
 | Feature | Preview | Exported MP4 |
 | :--- | :---: | :---: |
-| A/B trim, sourceIn, timelineStart, duration, scale/pad to project size | ✅ | ✅ |
-| A/B transforms (`x/y/scale/rotation/opacity`) | ✅ | ❌ ignored (full-frame) |
-| A/B transform/opacity keyframes | ✅ | ❌ ignored |
-| A/B/voice static `volume`, `fadeIn`, `fadeOut`, `muted` | ✅ | ✅ |
-| `volume` keyframes | ✅ | ❌ ignored |
-| `motion_gfx` clip drawing, timing, props, transforms/keyframes | ✅ | ✅ (overlay PNG pass) |
-| Hidden/muted tracks | ✅ | ✅ |
-| Crossfade between A/B clips via keyframed opacity | ✅ | ❌ hard/overlapping cut only |
-| Custom Canvas2D wipe/flash overlay transitioning shots | ✅ | ✅ (use a short motion clip) |
+| Channel-ordered stacking (`channel` 1..N, hidden/muted tracks) | ✅ | ✅ |
+| `movie`, `image`, `color`, `text`, `adjustment` strips | ✅ | ✅ (extended path) |
+| All 12 `effect` strips (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`, `glow`, `gaussian_blur`, `speed`) | ✅ | ✅ (extended path; see approximations) |
+| All 14 `blendMode`s & `modifiers` (`brightness_contrast`, `blur`) | ✅ | ✅ (extended path) |
+| Static strip `transform` (`x/y/scale/rotation/opacity`), `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply` | ✅ | ✅ (extended path; ignored on legacy path) |
+| Animated `transform`/`opacity` keyframes on non-motion strips | ✅ | ❌ preview-only (static values exported) |
+| Static `volume`, `fadeIn`, `fadeOut`, `muted` + `speed` audio `atempo` | ✅ | ✅ |
+| `volume` keyframes | ✅ | ❌ preview-only |
+| `motion` / `motion_gfx` clip drawing, timing, props, transforms/keyframes | ✅ | ✅ (overlay PNG pass) |
+| Custom Canvas2D wipe/flash overlay transitioning shots | ✅ | ✅ (short motion clip) |
+
+### Known export approximations (extended path)
+
+See `references/sequencer-and-effects.md` §9 for full details:
+
+- **Text:** pre-wrapped in Rust using `chars * size * 0.55` over
+  `min(frameWidth, wrapWidth)` and rendered via FFmpeg `drawtext` with
+  `font=Sans` (fontconfig); `shadow.blur` is not exported (only `dx`, `dy`,
+  `color`).
+- **Gamma crossfade (`gamma_cross`):** approximated with `xfade=transition=fade`
+  in sRGB space (matches preview).
+- **Wipe:** `single`/`double` angles snap to nearest 90° quadrant
+  (`wipeleft`/`wipeup`/`wiperight`/`wipedown`,
+  `slideleft`/`slideup`/`slideright`/`slidedown`), `iris` → `circleopen`,
+  `clock` → `radial`.
+- **Color mix (`color_mix`):** export uses static `effect.power` (default `0.5`
+  if omitted), whereas preview varies with progress when `power` is omitted.
+- **Blur & Glow:** blur radius `r` px maps to `gblur` sigma `r / 2` for blur
+  modifiers and `gaussian_blur`; `glow` uses a `lutrgb` bright-pass + `gblur`
+  sigma `effect.blur` (default `8`) + additive blend.
+- **Speed:** video `setpts=PTS/speed`; audio chained `atempo` steps in
+  `0.5..=2.0`.
 
 Implications:
 
-- Want a transition that survives export? Put a short `motion_gfx` clip over
-  the cut point (wipe, color flash, geometric mask, slide overlay) and make
-  sure its last frame clears completely. Do not rely on A/B opacity keyframes
-  for the exported transition.
-- Want a picture-in-picture look in the export? Remember A/B footage stays
-  full-frame in the export; a `motion_gfx` overlay can draw an opaque frame
-  around a transparent window (see `motion-graphics.md` §9), or you can design
-  the story around full-frame cutaways.
-- Want an animated camera move on A/B footage? Not supported in the current
-  exporter. Express motion with `motion_gfx` overlays/titles/callouts; keep
-  A/B transforms subtle or preview-only, and tell the user when a requested
-  effect is preview-only.
+- Want an exported transition? Use a native `effect` strip (`crossfade`,
+  `gamma_cross`, `wipe`) on a higher channel over the two overlapping inputs,
+  or add a short `motion_gfx` graphic overlay. Do not rely on non-motion
+  opacity keyframes alone.
+- Want an animated camera move that survives export? Non-motion transform
+  keyframes are preview-only; express animated graphics with `motion` clips
+  and use static transforms/crops/modifiers on footage strips.
 - Need exported audio changes? Use static `volume`, `fadeIn`/`fadeOut`, and
   `muted`; split clips for ducking instead of volume keyframes.
-- No schema fields for playback speed, cropping, arbitrary FFmpeg filters,
-  nested sequences, or timeline transitions — do not invent them.
+- Do not invent unsupported v1 features (Multicam, Meta/Scene/Mask strips,
+  retiming keys, proxy/cache settings, compositor node modifiers, or audio
+  modifiers).
 - The agent should not attempt to invoke the Tauri export command manually;
   the studio's Export button is the normal path (the user decides when to
   render an MP4). Only mention export details when relevant, and warn about the
-  export limitations above.
+  preview-only limits and approximations above.
 
 ### Overlay frame budget
 

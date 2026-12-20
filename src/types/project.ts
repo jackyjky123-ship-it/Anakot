@@ -26,6 +26,7 @@ export const STRIP_TYPES = [
   "adjustment",
   "effect",
   "motion",
+  "meta",
 ] as const;
 export type StripType = (typeof STRIP_TYPES)[number];
 
@@ -66,6 +67,12 @@ export type BlendMode = (typeof BLEND_MODES)[number];
 export const STRIP_MODIFIER_TYPES = [
   "brightness_contrast",
   "blur",
+  "color_balance",
+  "curves",
+  "hue_correct",
+  "white_balance",
+  "tone_map",
+  "sound_eq",
 ] as const;
 export type StripModifierType = (typeof STRIP_MODIFIER_TYPES)[number];
 
@@ -78,10 +85,14 @@ export const STRIP_COLOR_TAGS = [
   "orange",
   "yellow",
   "green",
+  "teal",
   "blue",
+  "indigo",
   "purple",
+  "pink",
 ] as const;
 export type StripColorTag = (typeof STRIP_COLOR_TAGS)[number];
+export const COLOR_TAG_VALUES = STRIP_COLOR_TAGS;
 
 export const WIPE_TRANSITIONS = ["single", "double", "iris", "clock"] as const;
 export type WipeTransition = (typeof WIPE_TRANSITIONS)[number];
@@ -124,15 +135,36 @@ export interface TextStripData {
   wrapWidth?: number;
   outline?: TextOutline;
   shadow?: TextShadow;
+  fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
+  boxEnabled?: boolean;
+  boxColor?: string;
+  boxMargin?: number;
 }
+
+export type TextStripProps = TextStripData;
+
+export type ColorRgbTuple = [number, number, number];
 
 export interface StripModifier {
   id: string;
   type: StripModifierType;
   enabled: boolean;
+  name?: string;
+  maskInfluence?: number;
   brightness?: number;
   contrast?: number;
   blur?: number;
+  lift?: ColorRgbTuple;
+  gamma?: ColorRgbTuple;
+  gain?: ColorRgbTuple;
+  hueShift?: number;
+  satShift?: number;
+  valShift?: number;
+  whiteColor?: string;
+  toneKey?: number;
+  eqBands?: number[];
 }
 
 export interface StripCrop {
@@ -149,7 +181,91 @@ export interface Marker {
   color?: string;
 }
 
-export type ToolMode = "select" | "split";
+export const TOOL_MODES = [
+  "select",
+  "cursor",
+  "move",
+  "rotate",
+  "scale",
+  "transform",
+  "split",
+  "blade",
+  "box_select",
+] as const;
+export type ToolMode = (typeof TOOL_MODES)[number];
+
+export type OverlapMode = "expand" | "shuffle" | "overwrite";
+export type FadeMode =
+  | "in_out"
+  | "in"
+  | "out"
+  | "from_playhead"
+  | "to_playhead"
+  | "clear";
+export type WaveformDisplayMode = "strip" | "on" | "off";
+export type PreviewDisplayMode =
+  | "image"
+  | "luma_waveform"
+  | "vectorscope"
+  | "histogram"
+  | "rgb_parade";
+export type PreviewChannelView = "color_alpha" | "color" | "alpha";
+export type PlaybackSyncMode = "av_sync" | "drop_frames" | "every_frame";
+export type WorkspaceId = "video_editing" | "rendering" | "motion";
+export type ColorViewTransform = "standard" | "agx" | "filmic";
+
+export interface PreviewRange {
+  enabled: boolean;
+  start: number;
+  end: number;
+}
+
+export interface ColorManagementSettings {
+  viewTransform: ColorViewTransform;
+  exposure: number;
+  gamma: number;
+}
+
+export interface SequencerOverlays {
+  showGrid: boolean;
+  showThumbnails: boolean;
+  showWaveforms: WaveformDisplayMode;
+  halfWaveforms: boolean;
+  showOffsets: boolean;
+  showFcurves: boolean;
+  showStripName: boolean;
+  showStripSource: boolean;
+  showStripDuration: boolean;
+  showColorTags: boolean;
+  showSeconds: boolean;
+}
+
+export interface PreviewOverlays {
+  enabled: boolean;
+  safeAreas: boolean;
+  outline: boolean;
+  metadata: boolean;
+  cursor: boolean;
+  annotations: boolean;
+}
+
+export interface Cursor2D {
+  x: number;
+  y: number;
+}
+
+export interface SelectedHandle {
+  clipId: string;
+  side: "left" | "right";
+}
+
+export type SelectGroupedCriterion =
+  | "type"
+  | "color_tag"
+  | "channel"
+  | "connected"
+  | "effect"
+  | "overlap";
 
 export type EasingType =
   | "linear"
@@ -194,9 +310,15 @@ export interface ClipTransform {
   x: number;
   y: number;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
   rotation: number;
   opacity: number;
+  originX?: number;
+  originY?: number;
 }
+
+export type Transform = ClipTransform;
 
 export const DEFAULT_CLIP_TRANSFORM: ClipTransform = {
   x: 0,
@@ -275,6 +397,30 @@ export interface Clip {
   saturation?: number;
   /** Defaults to `1`. */
   multiply?: number;
+  /** Nested strips inside a `"meta"` container strip (timings relative to meta start). */
+  metaClips?: Clip[];
+  /** Shared group identifier for connected strips (e.g. linked Movie + Sound). */
+  connectedGroupId?: string;
+  /** Play video/image strip frames in reverse order. */
+  reverseFrames?: boolean;
+  /** Stereo audio panning in `[-1, 1]` (or Blender `[-2, 2]`). */
+  pan?: number;
+  /** Per-strip audio waveform visibility flag. */
+  showWaveform?: boolean;
+  /** Sub-frame audio offset in seconds. */
+  soundOffset?: number;
+  /** Frozen lead-in hold frames/seconds before media start. */
+  holdStart?: number;
+  /** Frozen tail hold frames/seconds after media end. */
+  holdEnd?: number;
+  /** Optional width override for `"color"` strips (px). */
+  colorWidth?: number;
+  /** Optional height override for `"color"` strips (px). */
+  colorHeight?: number;
+  /** Multiply alpha channel alongside RGB when `multiply` is applied. */
+  multiplyAlpha?: boolean;
+  /** Video strobe step (hold every N frames, `>= 1`). */
+  strobe?: number;
 }
 
 export interface Track {
@@ -301,6 +447,10 @@ export interface ProjectManifest {
   clips: Clip[];
   templates: TemplateMeta[];
   markers?: Marker[];
+  startFrame?: number;
+  endFrame?: number;
+  previewRange?: PreviewRange;
+  colorManagement?: ColorManagementSettings;
   createdAt: string;
   updatedAt: string;
 }

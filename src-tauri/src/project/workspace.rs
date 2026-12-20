@@ -62,12 +62,16 @@ assets/refs/          Reference videos for AI inspiration
                       Bundled AI video-editing skill (SKILL.md + references/)
 ```
 
+This guide is written to `.ai-editor/AGENT_GUIDE.md` when the project is created.
+
 ## AI editing skill
 
 Before editing a project, read `.ai-editor/skills/cutcode-video-editor/SKILL.md`
 and load the relevant reference in
 `.ai-editor/skills/cutcode-video-editor/references/`:
 
+- `sequencer-and-effects.md` — Blender-style channels, strip types, effect
+  strips, blend modes, modifiers, crops/flips/filters, and timeline markers.
 - `footage-editing.md` — cut/trim/split/layer footage, audio, captions, and
   matching a reference storyboard.
 - `motion-graphics.md` — Canvas2D motion-graphics contract, helpers, and recipes.
@@ -79,18 +83,49 @@ and load the relevant reference in
 
 ## project.json rules
 
-- JSON is **camelCase** (`rootDir`, `timelineStart`, `sourceIn`, ...).
-- `track.kind` is one of `"motion_gfx"`, `"b_cut"`, `"a_cut"`, `"voice"`.
-- `clip.kind` mirrors its track kind. `clip.trackId` must reference an existing track.
-- Keep `rootDir` pointing at this folder and keep existing ids stable.
+- JSON is **camelCase** (`rootDir`, `timelineStart`, `sourceIn`, `stripType`,
+  `blendMode`, `colorTag`, `flipX`, `flipY`, `wrapWidth`, ...).
+- Tracks are 1-based sequencer **channels** (`track.channel >= 1`; **higher
+  channel composites on top**). `track.kind` is presentation only:
+  `"motion_gfx"`, `"b_cut"`, `"a_cut"`, `"voice"`, or `"channel"`. Legacy
+  manifests without `channel` derive it from `order`.
+- Clips are **strips**. `clip.trackId` must reference an existing track.
+  Optional `stripType` is one of `"movie"`, `"image"`, `"sound"`, `"text"`,
+  `"color"`, `"adjustment"`, `"effect"`, `"motion"` (inferred from `kind` /
+  `sourcePath` when absent).
+- Optional sequencer fields on clips: `blendMode` (14 modes, default
+  `"normal"`), `effect` (12 effect types: `crossfade`, `gamma_cross`, `wipe`,
+  `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`,
+  `glow`, `gaussian_blur`, `speed`), `text`, `modifiers[]`
+  (`brightness_contrast`, `blur`), `crop`, `flipX`/`flipY`, `filter`
+  (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`, `color` (fill
+  color for `color` strips), `colorTag`, `locked`, `muted`. See
+  `references/sequencer-and-effects.md` for exact wire values and examples.
+- Top-level `markers[]` stores timeline markers:
+  `{ "id", "name", "time", "color?" }`.
+- Keep `rootDir` pointing at this folder, keep existing ids stable, and do not
+  edit or delete locked clips (`clip.locked: true`) or tracks
+  (`track.locked: true`) unless asked.
 - Times are seconds (`f64`); `fps` is a float (23.976 / 29.97 / 59.94 are valid).
-- Clip transforms: `{ "x", "y", "scale", "rotation", "opacity" }`.
-- Keyframes live under `clip.keyframes`, keyed by property
-  (`"x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "prop.<key>"`),
-  each an array of `{ "id", "time", "value", "easing" }` with easing one of
-  `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`, `"spring"`.
-- Motion clips point at a module with `clip.motionModule` (e.g.
-  `"motion/kinetic-lower-third.ts"`) and store template values in `clip.props`.
+- Clip transforms: `{ "x", "y", "scale", "rotation", "opacity" }` (`opacity` is
+  the strip's blend opacity, `0..1`).
+- Motion-graphics clips live on a `motion_gfx` (or `channel`) track with
+  `clip.motionModule` (e.g. `"motion/my-module.ts"`) and store
+  template values in `clip.props`.
+- Template metadata lives in `project.json`'s `templates` array using
+  `TemplateMeta`: `id`, `name`, `description`, `defaultDuration`,
+  `modulePath`, `propSchema`, `tags`.
+
+## Keyframes
+
+- Keyframes live under `clip.keyframes`, keyed by property:
+  `"x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "prop.<key>"`.
+- Each property maps to an array of `{ "id", "time", "value", "easing" }`.
+- `time` is in seconds relative to the clip start; `value` is a number.
+- `easing` is one of `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`,
+  `"spring"`.
+- `prop.<key>` keyframes animate a template prop declared in `propSchema`;
+  resolved values are exposed to the module through `state.props`.
 
 ## Motion module contract
 
@@ -105,15 +140,21 @@ export interface MotionRenderState {
 }
 
 export function render(ctx: CanvasRenderingContext2D, state: MotionRenderState): void {
-  // Draw in a 1920x1080 coordinate space. The runner handles DPR + scaling.
+  // Draw in the project coordinate space. The runner handles DPR + scaling.
 }
 ```
 
-- Export **`render`** as a named function; a missing export or a thrown error is
-  shown as an inline diagnostic badge in the preview instead of crashing.
+- Export **`render`** as a named export (`export function render(ctx, state)` or
+  `export const render = (ctx, state) => ...`); a missing export or a thrown
+  error is shown as an inline diagnostic badge in the preview instead of
+  crashing.
+- Modules are transpiled from TypeScript at runtime (types are stripped,
+  exports become CommonJS); no external imports are required.
 - Use `state.progress` (or `state.time`) for deterministic animation so exports
-  match the live preview.
-- Keep modules self-contained; no imports outside the project are required.
+  match the live preview. Never use `Math.random()` for persistent layout.
+- Read prop overrides from `state.props` with sensible fallbacks matching the
+  template's `propSchema` defaults.
+- Use standard Canvas2D drawing calls; keep each module self-contained.
 
 ## Workflow tips
 
@@ -122,9 +163,15 @@ export function render(ctx: CanvasRenderingContext2D, state: MotionRenderState):
   temporary file and rename it over the original to avoid partial reads.
 - After editing a motion module, touch `project.json` (or wait for the app's
   hot-reload poll) to refresh the preview.
-- Export limits: `motion_gfx` overlays and static audio `volume`/`fadeIn`/
-  `fadeOut` are rendered into the exported MP4; A/B transforms/keyframes and
-  `volume` keyframes are preview-only. Use a short `motion_gfx` overlay for
+- Validate a module quickly by rendering it at `progress = 0, 0.5, 1.0`; a
+  compile or runtime error will appear as a red "MOTION ERROR" diagnostic badge.
+- Export limits: the extended sequencer pipeline exports channels, strip types
+  (`movie`/`image`/`color`/`text`/`adjustment`/`effect`/`motion`), blend
+  modes, modifiers, static transforms/crop/flip, and static audio
+  (`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion
+  keyframes (transform/opacity/volume) are preview-only (`motion` keyframes
+  export via the overlay PNG pass). Use native `effect` strips
+  (`crossfade`/`gamma_cross`/`wipe`) or a short `motion_gfx` overlay for
   exported transitions.
 "#;
 
@@ -211,6 +258,10 @@ pub fn create_project(
         clips: Vec::new(),
         templates: Vec::new(),
         markers: None,
+        start_frame: None,
+        end_frame: None,
+        preview_range: None,
+        color_management: None,
         created_at: now.clone(),
         updated_at: now,
     };
@@ -664,6 +715,18 @@ mod tests {
             crop: None,
             saturation: None,
             multiply: None,
+            meta_clips: None,
+            connected_group_id: None,
+            reverse_frames: None,
+            pan: None,
+            show_waveform: None,
+            sound_offset: None,
+            hold_start: None,
+            hold_end: None,
+            color_width: None,
+            color_height: None,
+            multiply_alpha: None,
+            strobe: None,
         });
         let err = save_project(&manifest).unwrap_err();
         assert!(matches!(err, WorkspaceError::InvalidProject(_)));
@@ -778,6 +841,11 @@ mod tests {
         assert!(guide.contains("export function render"));
         assert!(guide.contains("project.json"));
         assert!(guide.contains("motion_gfx"));
+        assert!(guide.contains("sequencer-and-effects.md"));
+        assert!(guide.contains("blendMode"));
+        assert!(guide.contains("stripType"));
+        assert!(guide.contains("modifiers"));
+        assert!(guide.contains("markers"));
     }
 
     #[test]

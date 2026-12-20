@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { VideoStage } from "../VideoStage";
 import { useEditorStore } from "../../../store/useEditorStore";
 import {
@@ -110,7 +110,10 @@ function createFakeContext(canvas: HTMLCanvasElement): FakeCtx {
       });
     },
     strokeRect() {
-      ops.push({ type: "strokeRect" });
+      ops.push({ type: "strokeRect", strokeStyle: state.strokeStyle });
+    },
+    stroke() {
+      ops.push({ type: "stroke", strokeStyle: state.strokeStyle });
     },
     beginPath() {
       ops.push({ type: "beginPath" });
@@ -400,6 +403,35 @@ describe("VideoStage compositor integration", () => {
     expect(image).toHaveAttribute("aria-hidden", "true");
   });
 
+  it("repaints the canvas after a media source error", async () => {
+    loadManifest(
+      makeManifest(
+        [makeTrack("vid", 1)],
+        [
+          makeClip({
+            id: "vid-1",
+            trackId: "vid",
+            kind: "b_cut",
+            stripType: "movie",
+            sourcePath: "/media/broken.mp4",
+          }),
+        ]
+      )
+    );
+    render(<VideoStage />);
+    const canvas = screen.getByLabelText(
+      "Preview compositor canvas"
+    ) as HTMLCanvasElement;
+    const ctx = contextByCanvas.get(canvas);
+    expect(ctx).toBeTruthy();
+    const opsBefore = ctx!.ops.length;
+    fireEvent.error(screen.getByTestId("video-layer-vid-1"));
+    await waitFor(() => {
+      expect(screen.getByTestId("video-placeholder-vid-1")).toBeInTheDocument();
+      expect(contextByCanvas.get(canvas)!.ops.length).toBeGreaterThan(opsBefore);
+    });
+  });
+
   it("respects hidden tracks and still renders visible strips", () => {
     loadManifest(
       makeManifest(
@@ -427,6 +459,49 @@ describe("VideoStage compositor integration", () => {
     ).toBe(true);
     expect(
       ops.some((op) => op.type === "fillRect" && op.fillStyle === "#123456")
+    ).toBe(false);
+  });
+
+  it("draws a Blender-style amber selection frame when showOverlays is true and hides it when false", () => {
+    loadManifest(
+      makeManifest(
+        [makeTrack("bg", 1)],
+        [
+          makeClip({
+            id: "selected-color",
+            trackId: "bg",
+            stripType: "color",
+            color: "#334455",
+            transform: { x: 40, y: -20, scale: 0.75, rotation: 15, opacity: 1 },
+          }),
+        ]
+      )
+    );
+    useEditorStore.getState().selectClip("selected-color");
+
+    const { rerender } = render(<VideoStage showOverlays />);
+    const canvas = screen.getByLabelText(
+      "Preview compositor canvas"
+    ) as HTMLCanvasElement;
+    expect(screen.getByTestId("video-stage-backdrop")).toBeInTheDocument();
+
+    const ctx = contextByCanvas.get(canvas)!;
+    expect(
+      ctx.ops.some(
+        (op) => op.type === "strokeRect" && op.strokeStyle === "#F59E0B"
+      )
+    ).toBe(true);
+    expect(
+      ctx.ops.some((op) => op.type === "stroke" && op.strokeStyle === "#F59E0B")
+    ).toBe(true);
+
+    // Turning overlays off suppresses the amber selection outline.
+    ctx.ops.length = 0;
+    rerender(<VideoStage showOverlays={false} />);
+    expect(
+      ctx.ops.some(
+        (op) => op.type === "strokeRect" && op.strokeStyle === "#F59E0B"
+      )
     ).toBe(false);
   });
 });

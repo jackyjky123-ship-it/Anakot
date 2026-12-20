@@ -577,4 +577,81 @@ describe("TimelinePanel", () => {
       screen.queryByTestId("keyframe-lane-clip-kf-scale")
     ).not.toBeInTheDocument();
   });
+
+  it("adds a new channel via Add Channel button with channelOfTrack numbering and supports inline track rename", () => {
+    loadProject([]);
+    render(<TimelinePanel />);
+
+    expect(screen.getByRole("button", { name: "Marker" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("add-channel-btn"));
+    const addedTrack = useEditorStore
+      .getState()
+      .manifest?.tracks.find((track) => track.kind === "channel");
+    expect(addedTrack).toBeDefined();
+    expect(addedTrack?.channel).toBe(5);
+    expect(
+      screen.getByTestId(`track-channel-${addedTrack!.id}`)
+    ).toHaveTextContent("5");
+
+    // Inline rename of track header
+    const nameEl = screen.getByTestId(`track-name-${addedTrack!.id}`);
+    fireEvent.doubleClick(nameEl);
+    const input = screen.getByTestId(`track-rename-input-${addedTrack!.id}`);
+    fireEvent.change(input, { target: { value: "Effects Top" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      useEditorStore
+        .getState()
+        .manifest?.tracks.find((track) => track.id === addedTrack!.id)?.name
+    ).toBe("Effects Top");
+  });
+
+  it("moves a clip to another channel when dragged vertically onto its lane", () => {
+    loadProject([
+      makeClip({
+        id: "clip-drag-ch",
+        trackId: "track-acut",
+        kind: "a_cut",
+        name: "Drag Me",
+        timelineStart: 1,
+        duration: 3,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const motionLane = screen.getByTestId("track-lane-motion_gfx");
+    const bcutLane = screen.getByTestId("track-lane-b_cut");
+    const acutLane = screen.getByTestId("track-lane-a_cut");
+    const voiceLane = screen.getByTestId("track-lane-voice");
+
+    const mockRect = (top: number, height = 60): DOMRect =>
+      ({
+        x: 0,
+        y: top,
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 800,
+        width: 800,
+        height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    motionLane.getBoundingClientRect = () => mockRect(0);
+    bcutLane.getBoundingClientRect = () => mockRect(60);
+    acutLane.getBoundingClientRect = () => mockRect(120);
+    voiceLane.getBoundingClientRect = () => mockRect(180);
+
+    const clipEl = screen.getByTestId("clip-clip-drag-ch");
+    fireEvent.mouseDown(clipEl, { button: 0, clientX: 60, clientY: 140 });
+    fireEvent.mouseMove(window, { clientX: 60, clientY: 80 });
+    expect(bcutLane).toHaveAttribute("data-drop-target", "true");
+    fireEvent.mouseUp(window, { clientX: 60, clientY: 80 });
+
+    expect(bcutLane).toHaveAttribute("data-drop-target", "false");
+    expect(
+      currentClips().find((clip) => clip.id === "clip-drag-ch")?.trackId
+    ).toBe("track-bcut");
+  });
 });

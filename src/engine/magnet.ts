@@ -54,6 +54,15 @@ export interface MagneticSnapOptions {
    * When `true` or omitted (default), snap to clips on all channels.
    */
   allChannels?: boolean;
+  /**
+   * Which edge(s) of the clip are evaluated against snap targets.
+   * Defaults to `"both"` (move). Use `"start"` or `"end"` for trim operations.
+   */
+  activeEdge?: "start" | "end" | "both";
+  /** Explicit range start for `snapToFrameRange` (defaults to `0`). */
+  frameRangeStart?: number;
+  /** Explicit range end for `snapToFrameRange` (defaults to max clip end). */
+  frameRangeEnd?: number;
 }
 
 export interface MagneticSnapResult {
@@ -122,9 +131,19 @@ export function computeMagneticSnap(options: MagneticSnapOptions): MagneticSnapR
   }
 
   if (options.snapToFrameRange) {
-    targets.push({ time: 0, type: "frameRange" });
-    if (frameEnd > 0) {
-      targets.push({ time: frameEnd, type: "frameRange" });
+    const rangeStart =
+      typeof options.frameRangeStart === "number" &&
+      Number.isFinite(options.frameRangeStart)
+        ? Math.max(0, options.frameRangeStart)
+        : 0;
+    const rangeEnd =
+      typeof options.frameRangeEnd === "number" &&
+      Number.isFinite(options.frameRangeEnd)
+        ? Math.max(rangeStart, options.frameRangeEnd)
+        : frameEnd;
+    targets.push({ time: rangeStart, type: "frameRange" });
+    if (rangeEnd > rangeStart) {
+      targets.push({ time: rangeEnd, type: "frameRange" });
     }
   } else if (options.snapToZero !== false) {
     targets.push({ time: 0, type: "zero" });
@@ -173,10 +192,16 @@ export function computeMagneticSnap(options: MagneticSnapOptions): MagneticSnapR
     }
   }
 
-  const edges: Array<{ edge: "start" | "end"; offset: number }> = [
-    { edge: "start", offset: 0 },
-    { edge: "end", offset: duration },
-  ];
+  const activeEdge = options.activeEdge ?? "both";
+  const edges: Array<{ edge: "start" | "end"; offset: number }> =
+    activeEdge === "start"
+      ? [{ edge: "start", offset: 0 }]
+      : activeEdge === "end"
+        ? [{ edge: "end", offset: duration }]
+        : [
+            { edge: "start", offset: 0 },
+            { edge: "end", offset: duration },
+          ];
 
   interface BestSnap {
     edge: "start" | "end";
@@ -234,6 +259,82 @@ export function computeMagneticSnap(options: MagneticSnapOptions): MagneticSnapR
     targetType: best.target.type,
     targetClipId: best.target.clipId ?? null,
     guides: [guide],
+  };
+}
+
+export interface TrimSnapOptions {
+  clipId: string;
+  trackId?: string;
+  edge: "start" | "end";
+  /** Proposed timeline time for the dragged edge before snapping. */
+  rawTime: number;
+  clips: ReadonlyArray<SnapCandidateClip>;
+  playheadTime?: number | null;
+  threshold: number;
+  snapToZero?: boolean;
+  markers?: readonly Marker[];
+  snapToMarkers?: boolean;
+  snapToCurrentFrame?: boolean;
+  snapToFrameRange?: boolean;
+  frameRangeStart?: number;
+  frameRangeEnd?: number;
+  ignoreMuted?: boolean;
+  ignoreSound?: boolean;
+  allChannels?: boolean;
+}
+
+export interface TrimSnapResult {
+  time: number;
+  snapped: boolean;
+  edge: "start" | "end";
+  guideTime: number | null;
+  targetType: SnapTargetType | null;
+  targetClipId: string | null;
+  guides: SnapGuide[];
+}
+
+/**
+ * Compute magnetic snapping for trimming a single clip edge (`"start"` or `"end"`).
+ * Shares identical candidate filtering (`snapToFrameRange`, `allChannels`,
+ * `ignoreMuted`, `ignoreSound`, `snapToMarkers`, `snapToCurrentFrame`) with
+ * {@link computeMagneticSnap}.
+ */
+export function computeTrimSnap(options: TrimSnapOptions): TrimSnapResult {
+  const { edge, rawTime } = options;
+  const result = computeMagneticSnap({
+    clipId: options.clipId,
+    trackId: options.trackId,
+    originalStart: rawTime,
+    delta: 0,
+    duration: 0,
+    clips: options.clips,
+    playheadTime: options.playheadTime,
+    threshold: options.threshold,
+    snapToZero: options.snapToZero,
+    markers: options.markers,
+    snapToMarkers: options.snapToMarkers,
+    snapToCurrentFrame: options.snapToCurrentFrame,
+    snapToFrameRange: options.snapToFrameRange,
+    frameRangeStart: options.frameRangeStart,
+    frameRangeEnd: options.frameRangeEnd,
+    ignoreMuted: options.ignoreMuted,
+    ignoreSound: options.ignoreSound,
+    allChannels: options.allChannels,
+    activeEdge: edge,
+  });
+
+  const snappedTime = result.snapped && result.guideTime !== null
+    ? result.guideTime
+    : rawTime;
+
+  return {
+    time: snappedTime,
+    snapped: result.snapped,
+    edge,
+    guideTime: result.guideTime,
+    targetType: result.targetType,
+    targetClipId: result.targetClipId,
+    guides: result.guides.map((guide) => ({ ...guide, edge })),
   };
 }
 

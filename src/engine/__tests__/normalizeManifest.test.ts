@@ -186,7 +186,7 @@ describe("normalizeManifest", () => {
           stripType: "multicam" as StripType,
           blendMode: "linear_burn" as BlendMode,
           filter: "lanczos" as StripFilter,
-          colorTag: "pink" as StripColorTag,
+          colorTag: "magenta" as StripColorTag,
           effect: { type: "unknown_fx" as EffectStripType, blur: 50 },
           modifiers: [
             {
@@ -298,5 +298,85 @@ describe("normalizeManifest", () => {
     const twice = normalizeManifest(once);
     expect(twice).toEqual(once);
     expect(once.clips.map((c) => c.id)).toEqual(["c-2", "c-1"]);
+  });
+
+  it("normalizes Wave A Blender VSE fields (metaClips, transform scaleX/Y, color tags, modifiers, previewRange, colorManagement)", () => {
+    const manifest = makeManifest({
+      startFrame: -5.4,
+      endFrame: 250.9,
+      previewRange: { enabled: true, start: -2, end: -1 },
+      colorManagement: { viewTransform: "agx", exposure: 25, gamma: 0.01 },
+      clips: [
+        makeClip({
+          id: "meta-1",
+          trackId: "track-bcut",
+          kind: "b_cut",
+          stripType: "meta",
+          colorTag: "teal",
+          pan: -5,
+          strobe: 0,
+          holdStart: -3,
+          holdEnd: -2,
+          transform: {
+            ...DEFAULT_CLIP_TRANSFORM,
+            scaleX: 0,
+            scaleY: -2,
+            originX: 0.5,
+            originY: 0.5,
+          },
+          modifiers: [
+            {
+              id: "cb-1",
+              type: "color_balance",
+              enabled: true,
+              maskInfluence: 2.5,
+              lift: [1, 1, 1],
+              gamma: [1, 1, 1],
+              gain: [1, 1, 1],
+            },
+            {
+              id: "eq-1",
+              type: "sound_eq",
+              enabled: true,
+              eqBands: [0, 3, -2],
+            },
+          ],
+          metaClips: [
+            makeClip({
+              id: "nested-1",
+              trackId: "track-acut",
+              kind: "a_cut",
+              duration: -1,
+              colorTag: "pink",
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const normalized = normalizeManifest(manifest);
+    expect(normalized.startFrame).toBe(0);
+    expect(normalized.endFrame).toBe(250);
+    expect(normalized.previewRange).toEqual({ enabled: true, start: 0, end: 0 });
+    expect(normalized.colorManagement).toEqual({
+      viewTransform: "agx",
+      exposure: 10,
+      gamma: 0.1,
+    });
+
+    const meta = normalized.clips[0];
+    expect(meta.stripType).toBe("meta");
+    expect(meta.colorTag).toBe("teal");
+    expect(meta.pan).toBe(-2);
+    expect(meta.strobe).toBe(1);
+    expect(meta.holdStart).toBe(0);
+    expect(meta.holdEnd).toBe(0);
+    expect(meta.transform.scaleX).toBeGreaterThan(0);
+    expect(meta.transform.scaleY).toBeGreaterThan(0);
+    expect(meta.modifiers).toHaveLength(2);
+    expect(meta.modifiers?.[0].maskInfluence).toBe(1);
+    expect(meta.metaClips?.[0].duration).toBeGreaterThan(0);
+    expect(meta.metaClips?.[0].colorTag).toBe("pink");
+    expect(meta.metaClips?.[0].stripType).toBe("movie");
   });
 });

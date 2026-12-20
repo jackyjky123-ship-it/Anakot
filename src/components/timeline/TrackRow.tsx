@@ -1,4 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  ReactNode,
+} from "react";
 import {
   Check,
   Lock,
@@ -11,12 +15,14 @@ import type { Clip, ToolMode, Track } from "../../types/project";
 import {
   CLIP_HEIGHT,
   ClipBlock,
+  TRACK_COLOR_VAR,
   TRACK_LANE_PADDING,
+  type ChannelHitResult,
 } from "./ClipBlock";
 import { getKeyframeLaneHeight } from "./KeyframeLane";
 import { computeTickInterval } from "./TimeRuler";
 
-export const TRACK_HEADER_WIDTH = 116;
+export const TRACK_HEADER_WIDTH = 124;
 
 type TrackFlag = "muted" | "hidden" | "locked";
 
@@ -70,7 +76,7 @@ function FlagButton({
 
 export interface TrackRowProps {
   track: Track;
-  channelNumber?: number;
+  channelNumber: number;
   clips: Clip[];
   allClips: Clip[];
   zoom: number;
@@ -79,9 +85,13 @@ export interface TrackRowProps {
   toolMode: ToolMode;
   magnetEnabled: boolean;
   currentTime: number;
+  isDropTarget?: boolean;
+  laneRef?: (el: HTMLDivElement | null) => void;
   isKeyframeLaneExpanded: (clip: Clip) => boolean;
   onToggleKeyframeLane: (clipId: string) => void;
   onSnapGuideChange?: (guideTime: number | null) => void;
+  resolveChannelAtClientY?: (clientY: number) => ChannelHitResult | null;
+  onDragChannelHover?: (channel: number | null) => void;
 }
 
 export function TrackRow({
@@ -95,43 +105,88 @@ export function TrackRow({
   toolMode,
   magnetEnabled,
   currentTime,
+  isDropTarget = false,
+  laneRef,
   isKeyframeLaneExpanded,
   onToggleKeyframeLane,
   onSnapGuideChange,
+  resolveChannelAtClientY,
+  onDragChannelHover,
 }: TrackRowProps) {
   const withHistory = useEditorStore((s) => s.withHistory);
   const clearSelection = useEditorStore((s) => s.clearSelection);
+  const renameTrack = useEditorStore((s) => s.renameTrack);
+
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(track.name);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isRenaming) return;
+    const input = renameInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [isRenaming]);
 
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
+  const testIdSuffix = track.kind === "channel" ? track.id : track.kind;
+  const kindTickColor = TRACK_COLOR_VAR[track.kind] ?? "var(--text-secondary)";
 
   const handleToggleFlag = (flag: TrackFlag) => {
     withHistory((manifest) => ({
       ...manifest,
       tracks: manifest.tracks.map((candidate) =>
-        candidate.id === track.id
-          ? toggleFlag(candidate, flag)
-          : candidate
+        candidate.id === track.id ? toggleFlag(candidate, flag) : candidate
       ),
     }));
+  };
+
+  const commitRename = () => {
+    const trimmed = renameDraft.trim();
+    if (trimmed.length > 0 && trimmed !== track.name) {
+      renameTrack(track.id, trimmed);
+    }
+    setIsRenaming(false);
+  };
+
+  const cancelRename = () => {
+    setRenameDraft(track.name);
+    setIsRenaming(false);
+  };
+
+  const handleRenameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitRename();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      cancelRename();
+    }
   };
 
   const maxLaneExtra = clips.reduce((max, clip) => {
     if (!isKeyframeLaneExpanded(clip)) return max;
     return Math.max(max, getKeyframeLaneHeight(clip));
   }, 0);
-  const laneHeight =
-    TRACK_LANE_PADDING * 2 + CLIP_HEIGHT + maxLaneExtra;
+  const laneHeight = TRACK_LANE_PADDING * 2 + CLIP_HEIGHT + maxLaneExtra;
   const gridSize = Math.max(8, computeTickInterval(safeZoom) * safeZoom);
+  const activeDropHighlight = isDropTarget && !track.locked;
 
   return (
     <div
-      data-testid={`track-row-${track.kind}`}
+      data-testid={`track-row-${testIdSuffix}`}
+      data-track-id={track.id}
       data-track-kind={track.kind}
+      data-channel={channelNumber}
+      aria-label={`Channel ${channelNumber}`}
       className="flex"
       style={{ width: TRACK_HEADER_WIDTH + timelineWidth }}
     >
       <div
-        className="sticky left-0 z-30 flex shrink-0 items-center gap-1 border-r px-1.5"
+        className="sticky left-0 z-30 flex shrink-0 items-center gap-1 border-r pr-1.5 pl-1"
         style={{
           width: TRACK_HEADER_WIDTH,
           backgroundColor: track.hidden ? "var(--bg-canvas)" : "var(--bg-panel)",
@@ -140,23 +195,55 @@ export function TrackRow({
         }}
       >
         <span
-          data-testid={`track-channel-${track.kind}`}
-          className="w-3.5 shrink-0 text-center font-mono text-[10px] tabular-nums text-[var(--text-muted)]"
           aria-hidden="true"
-        >
-          {channelNumber ?? ""}
-        </span>
-        <span
-          className="min-w-0 flex-1 truncate text-[11px] font-medium"
-          title={track.name}
+          className="h-5 w-[3px] shrink-0 rounded-full"
           style={{
-            color: track.hidden
-              ? "var(--text-muted)"
-              : "var(--text-primary)",
+            backgroundColor: kindTickColor,
+            opacity: track.hidden ? 0.35 : 0.9,
           }}
+        />
+        <span
+          data-testid={`track-channel-${testIdSuffix}`}
+          aria-label={`Channel ${channelNumber}`}
+          className="w-3.5 shrink-0 text-center font-mono text-[10px] tabular-nums text-[var(--text-muted)]"
         >
-          {track.name}
+          {channelNumber}
         </span>
+
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            type="text"
+            aria-label={`Rename ${track.name}`}
+            data-testid={`track-rename-input-${track.id}`}
+            value={renameDraft}
+            onChange={(event) => setRenameDraft(event.target.value)}
+            onBlur={commitRename}
+            onKeyDown={handleRenameKeyDown}
+            className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-[11px] font-medium focus:outline-none"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--accent-amber)",
+              color: "var(--text-primary)",
+            }}
+          />
+        ) : (
+          <span
+            data-testid={`track-name-${track.id}`}
+            onDoubleClick={() => {
+              setRenameDraft(track.name);
+              setIsRenaming(true);
+            }}
+            className="min-w-0 flex-1 cursor-text truncate text-[11px] font-medium"
+            title={`${track.name} (double-click to rename)`}
+            style={{
+              color: track.hidden ? "var(--text-muted)" : "var(--text-primary)",
+            }}
+          >
+            {track.name}
+          </span>
+        )}
+
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
@@ -209,15 +296,25 @@ export function TrackRow({
       </div>
 
       <div
-        data-testid={`track-lane-${track.kind}`}
-        className="relative shrink-0"
+        ref={laneRef}
+        data-testid={`track-lane-${testIdSuffix}`}
+        data-channel={channelNumber}
+        data-drop-target={activeDropHighlight ? "true" : "false"}
+        className={`relative shrink-0 transition-colors ${
+          track.locked ? "cursor-not-allowed" : ""
+        }`}
         style={{
           width: timelineWidth,
           height: laneHeight,
-          backgroundColor: track.hidden
-            ? "var(--bg-canvas)"
-            : "var(--bg-panel)",
+          backgroundColor: activeDropHighlight
+            ? "color-mix(in srgb, var(--accent-blue) 14%, var(--bg-panel))"
+            : track.hidden
+              ? "var(--bg-canvas)"
+              : "var(--bg-panel)",
           borderBottom: "1px solid var(--border-subtle)",
+          boxShadow: activeDropHighlight
+            ? "inset 0 0 0 1.5px var(--accent-blue)"
+            : undefined,
           backgroundImage:
             "linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 50%, transparent) 1px, transparent 1px)",
           backgroundSize: `${gridSize}px 100%`,
@@ -238,12 +335,15 @@ export function TrackRow({
             toolMode={toolMode}
             magnetEnabled={magnetEnabled}
             currentTime={currentTime}
+            channelNumber={channelNumber}
             locked={track.locked}
             hidden={track.hidden}
             trackMuted={track.muted}
             keyframeLaneExpanded={isKeyframeLaneExpanded(clip)}
             onToggleKeyframeLane={onToggleKeyframeLane}
             onSnapGuideChange={onSnapGuideChange}
+            resolveChannelAtClientY={resolveChannelAtClientY}
+            onDragChannelHover={onDragChannelHover}
           />
         ))}
       </div>

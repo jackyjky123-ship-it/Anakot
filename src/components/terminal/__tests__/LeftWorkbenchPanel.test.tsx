@@ -23,6 +23,8 @@ import {
   readMotionFiles,
   writeMotionFile,
 } from "../../../lib/tauriBridge";
+import { useContext } from "react";
+import { WorkbenchOpenFileContext } from "../../chat/TranscriptRow";
 import { LeftWorkbenchPanel } from "../LeftWorkbenchPanel";
 
 const xtermMock = vi.hoisted(() => {
@@ -529,6 +531,78 @@ describe("LeftWorkbenchPanel", () => {
     );
     await waitFor(() =>
       expect(screen.getByTestId("motion-file-count")).toHaveTextContent("3"),
+    );
+  });
+
+  it("switches to the Code tab and selects the requested motion file when a transcript file chip fires onOpenFile", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    const files: MotionFileEntry[] = [
+      { relativePath: "motion/one.ts", content: VALID_SOURCE },
+      { relativePath: "motion/two.ts", content: EDITED_SOURCE },
+    ];
+
+    function AssistantStub() {
+      const openFile = useContext(WorkbenchOpenFileContext);
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => openFile?.("motion/two.ts")}
+          >
+            Open motion/two.ts
+          </button>
+          <button
+            type="button"
+            onClick={() => openFile?.("project.json")}
+          >
+            Open project.json
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <LeftWorkbenchPanel
+        projectRoot="/projects/demo"
+        defaultTab="assistant"
+        motionFiles={files}
+        onOpenFile={onOpenFile}
+        assistant={<AssistantStub />}
+      />,
+    );
+
+    expect(screen.getByTestId("assistant-tabpanel")).not.toHaveAttribute(
+      "hidden",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Open motion/two.ts" }),
+    );
+
+    expect(onOpenFile).toHaveBeenCalledWith("motion/two.ts");
+    expect(screen.getByRole("tab", { name: /Motion Code/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByTestId("motion-tabpanel")).not.toHaveAttribute("hidden");
+    expect(screen.getByLabelText("Motion file")).toHaveValue("motion/two.ts");
+    expect(screen.getByLabelText("Motion code editor")).toHaveValue(
+      EDITED_SOURCE,
+    );
+
+    // Clicking a non-motion file keeps the currently selected motion module intact and shows a status note.
+    await user.click(screen.getByRole("tab", { name: "Assistant" }));
+    await user.click(screen.getByRole("button", { name: "Open project.json" }));
+
+    expect(onOpenFile).toHaveBeenCalledWith("project.json");
+    expect(screen.getByRole("tab", { name: /Motion Code/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText("Motion file")).toHaveValue("motion/two.ts");
+    expect(screen.getByTestId("motion-save-status")).toHaveTextContent(
+      "project.json is not a motion module",
     );
   });
 });

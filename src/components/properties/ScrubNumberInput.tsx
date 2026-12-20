@@ -3,6 +3,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 export interface ScrubNumberInputProps {
   /** Visible label. Also acts as a drag-to-scrub handle. */
@@ -18,6 +19,8 @@ export interface ScrubNumberInputProps {
   disabled?: boolean;
   id?: string;
   className?: string;
+  /** Tailwind width class for the scrub label (defaults to `w-[64px]`). */
+  labelWidthClass?: string;
 }
 
 function decimalsFromStep(step: number): number {
@@ -68,6 +71,7 @@ export function ScrubNumberInput({
   disabled = false,
   id,
   className,
+  labelWidthClass = "w-[64px]",
 }: ScrubNumberInputProps) {
   const autoId = useId();
   const inputId = id ?? `scrub-${autoId}`;
@@ -211,6 +215,16 @@ export function ScrubNumberInput({
     }
   };
 
+  const stepBy = (direction: -1 | 1) => {
+    if (disabled) return;
+    const typed =
+      draft !== null && draft.trim() !== "" ? Number(draft) : safeValue;
+    const base = Number.isFinite(typed) ? typed : safeValue;
+    const next = normalize(base + direction * safeStep);
+    setDraft(null);
+    if (next !== safeValue) onChangeRef.current(next);
+  };
+
   return (
     <div
       className={[
@@ -223,7 +237,8 @@ export function ScrubNumberInput({
         onPointerDown={handlePointerDown}
         title={disabled ? label : `${label} — drag to scrub`}
         className={[
-          "w-[64px] shrink-0 select-none text-right text-[11px] font-medium",
+          labelWidthClass,
+          "shrink-0 select-none text-right text-[11px] font-medium",
           "text-[var(--text-secondary)]",
           disabled
             ? "cursor-not-allowed opacity-50"
@@ -236,7 +251,7 @@ export function ScrubNumberInput({
 
       <div
         className={[
-          "flex h-[22px] min-w-0 flex-1 items-center rounded-[4px] border bg-[var(--bg-elevated)]",
+          "group flex h-[22px] min-w-0 flex-1 items-center overflow-hidden rounded-[4px] border bg-[var(--bg-elevated)]",
           "transition-colors duration-100",
           scrubbing
             ? "border-[var(--accent-amber)] ring-1 ring-[var(--accent-amber)]"
@@ -244,6 +259,18 @@ export function ScrubNumberInput({
           disabled ? "opacity-50" : "",
         ].join(" ")}
       >
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          disabled={disabled}
+          data-testid="scrub-decrement"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => stepBy(-1)}
+          className="flex h-full w-4 shrink-0 items-center justify-center text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-0"
+        >
+          <ChevronLeft className="h-3 w-3" />
+        </button>
         <input
           id={inputId}
           type="text"
@@ -258,13 +285,25 @@ export function ScrubNumberInput({
           }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
-          className="h-full w-full min-w-0 bg-transparent px-2 text-right font-mono text-[11px] tabular-nums text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
+          className="h-full w-full min-w-0 bg-transparent px-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
         />
         {suffix ? (
-          <span className="pr-2 font-mono text-[10px] font-medium text-[var(--text-muted)]">
+          <span className="pr-0.5 font-mono text-[10px] font-medium text-[var(--text-muted)]">
             {suffix}
           </span>
         ) : null}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          disabled={disabled}
+          data-testid="scrub-increment"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => stepBy(1)}
+          className="flex h-full w-4 shrink-0 items-center justify-center text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-0"
+        >
+          <ChevronRight className="h-3 w-3" />
+        </button>
       </div>
     </div>
   );

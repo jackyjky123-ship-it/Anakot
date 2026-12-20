@@ -89,6 +89,7 @@ describe("Canonical Data Contracts", () => {
       "adjustment",
       "effect",
       "motion",
+      "meta",
     ]);
     expect(EFFECT_STRIP_TYPES).toEqual([
       "crossfade",
@@ -120,7 +121,16 @@ describe("Canonical Data Contracts", () => {
       "color_dodge",
       "color_burn",
     ]);
-    expect(STRIP_MODIFIER_TYPES).toEqual(["brightness_contrast", "blur"]);
+    expect(STRIP_MODIFIER_TYPES).toEqual([
+      "brightness_contrast",
+      "blur",
+      "color_balance",
+      "curves",
+      "hue_correct",
+      "white_balance",
+      "tone_map",
+      "sound_eq",
+    ]);
     expect(STRIP_FILTERS).toEqual(["nearest", "bilinear", "bicubic"]);
     expect(STRIP_COLOR_TAGS).toEqual([
       "none",
@@ -128,8 +138,11 @@ describe("Canonical Data Contracts", () => {
       "orange",
       "yellow",
       "green",
+      "teal",
       "blue",
+      "indigo",
       "purple",
+      "pink",
     ]);
     expect(WIPE_TRANSITIONS).toEqual(["single", "double", "iris", "clock"]);
     expect(TEXT_ALIGNS).toEqual(["left", "center", "right"]);

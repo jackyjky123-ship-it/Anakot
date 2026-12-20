@@ -1,8 +1,11 @@
 # Footage Editing Recipes — anakot
 
-Use these recipes when editing `project.json` timeline content. All examples
-assume the canonical tracks `track-motion`, `track-bcut`, `track-acut`,
-`track-voice` and times in seconds.
+Use these recipes when editing `project.json` timeline content. Examples below
+use the canonical tracks `track-motion`, `track-bcut`, `track-acut`,
+`track-voice` (channels 4, 3, 2, 1) and times in seconds; you can also stack
+arbitrary generic `"channel"` tracks (higher `channel` composites on top). For
+native transitions/effects, text/color/adjustment strips, blend modes,
+modifiers, crops/flips, and markers, see `references/sequencer-and-effects.md`.
 
 ## 1. Clip anatomy
 
@@ -162,7 +165,7 @@ Remove matching `clip.id` entries. Also remove references to deleted ids in
 
 Mute or lower B-roll audio so it does not fight the A-cut/Voice audio.
 
-### Picture-in-picture B-roll (preview transform)
+### Picture-in-picture B-roll (transform & compositing)
 
 Scale and offset the B-cut around its center:
 
@@ -175,47 +178,48 @@ y = height/2 - m - (height * s) / 2
 Example: 1920×1080, `scale = 0.32`, margin 72px →
 `x = 960 - 72 - 307.2 = 580.8`, `y = 540 - 72 - 172.8 = 295.2`.
 
-Use a `motion_gfx` module for any decorative frame/glow that must appear in the
-exported MP4, and remember footage transforms are preview-only in the current
-FFmpeg exporter (see `templates-and-export.md`).
+Note: static clip transforms, `crop`, `flipX`/`flipY`, `blendMode`, and
+`modifiers` export in the extended sequencer pipeline (triggered whenever the
+manifest uses sequencer extensions such as `blendMode`, `crop`, `effect`,
+`text`, `modifiers`, or `channel` tracks; see `references/sequencer-and-effects.md`
+and `references/templates-and-export.md`). Keyframed A/B transform/opacity
+motion remains preview-only; use a `motion_gfx` module for keyframed frames or
+overlays that must animate in the exported MP4.
 
 ## 4. Transitions between shots
 
-There is no `transition` field. Remember the export limitation: A/B opacity
-keyframes and transforms animate **preview only**; the exported MP4 draws A/B
-footage full-frame with hard in/out points. For transitions that must appear in
-the exported MP4, use a short `motion_gfx` overlay clip over the cut (wipe,
-color flash, geometric mask, title swipe) — see `motion-graphics.md` §8.
+Native transitions and effects are now supported directly via `stripType: "effect"`
+strips (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`, `multiply`,
+`alpha_over`, `alpha_under`, `color_mix`, `glow`, `gaussian_blur`, `speed`) on
+a channel above their input clip(s), and they render in **both preview and
+exported MP4**. See `references/sequencer-and-effects.md` §3 and §8 for exact
+schemas and worked JSON examples.
 
-### Crossfade / dissolve (preview-only)
+### Native crossfade / wipe transition (recommended — preview & export)
 
-Overlap the outgoing and incoming clips on the timeline by the transition
-duration (e.g. 0.35s), then keyframe opacity:
+1. Place the outgoing clip on a lower channel (e.g. Channel 1) and the incoming
+   clip on the next channel (e.g. Channel 2), overlapping during the transition
+   window `[T, T + d)`.
+2. Place an effect strip (`stripType: "effect"`) on a higher channel (e.g.
+   Channel 3) spanning `[T, T + d)` with `effect.type` set to `"crossfade"`,
+   `"gamma_cross"`, or `"wipe"` (with optional `transition` and `angle`), plus
+   explicit `input1` and `input2` IDs.
 
-Outgoing clip at overlapping interval `[T, T + 0.35]`:
-```json
-"keyframes": {
-  "opacity": [
-    { "id": "out-a", "time": 0, "value": 1, "easing": "linear" }
-  ]
-}
-```
-Better: compute clip-local times precisely:
-- outgoing: opacity 1 at `localT`, 0 at `localT + 0.35` with easing `"easeInOut"` (or `"linear"`).
-- incoming: opacity 0 at `localT`, 1 at `localT + 0.35` with easing `"easeOut"`.
+See `references/sequencer-and-effects.md` §8B for the complete JSON recipe.
 
-Because preview draws A-cut then B-cut, overlapping an A-cut outgoing clip and
-a B-cut incoming clip naturally puts the incoming clip above. If both are
-A-cut clips, the later one in the clips array is drawn on top; keep overlap
-short and idempotent. This crossfade is visible in the preview only — the
-FFmpeg export will cut/overlap hard at the clip boundaries.
+### Opacity-keyframe dissolve (preview-only alternative)
 
-### Wipe / slide / zoom transition (exported)
+If you animate `keyframes.opacity` on two overlapping clips without an effect
+strip, remember that non-motion opacity keyframes animate **preview only** —
+the FFmpeg exporter uses static opacity and will cut at clip boundaries. Prefer
+a native `crossfade` effect strip whenever the transition must survive export.
 
-Use a short `motion_gfx` clip (0.3–0.6s) over the cut point to draw a sweeping
-bar, gradient wipe, flash, or geometric reveal. Still overlap or hard-cut the
-footage underneath. Keep the motion module deterministic and exiting cleanly
-(transparent at start and end). This overlay is included in the exported MP4.
+### Custom graphic wipe / slide / flash transition (exported)
+
+For stylized brand wipes, color flashes, or kinetic title reveals, place a
+short `motion_gfx` clip (0.3–0.6s) on a top channel over the cut point — see
+`motion-graphics.md` §8. Keep the motion module deterministic and transparent
+at start and end; it is included in the exported MP4 via the overlay PNG pass.
 
 ### Hard cut rhythm
 

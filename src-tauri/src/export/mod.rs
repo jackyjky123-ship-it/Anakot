@@ -4,6 +4,7 @@
 //! Tauri event: `export:progress` (`ExportProgress`)
 
 pub mod ffmpeg;
+pub(crate) mod filter_graph;
 
 use crate::media::MediaError;
 use crate::models::project::{ExportProgress, ExportRequest};

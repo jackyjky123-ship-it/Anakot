@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -9,22 +10,20 @@ import {
 } from "react";
 import {
   AlertCircle,
+  ArrowUp,
+  ArrowUpRight,
   Check,
   ChevronDown,
   Clock,
-  FileCode,
-  Film,
   Info,
   LayoutTemplate,
   Loader2,
   MousePointer2,
   Paperclip,
   RefreshCw,
-  Send,
   Settings,
   Sparkles,
   Square,
-  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -53,11 +52,19 @@ import {
 } from "../../types/agent";
 import type { ReferenceVideoInfo } from "../../types/project";
 import { ReferenceVideoChip } from "./ReferenceVideoChip";
+import {
+  TranscriptRow,
+  WorkbenchOpenFileContext,
+  type TranscriptEntry,
+  type TranscriptToolItem,
+} from "./TranscriptRow";
 
 export interface AiChatPaneProps {
   projectRoot?: string;
   className?: string;
   onOpenSettings?: () => void;
+  /** Called when a user clicks an edited file chip in the transcript. */
+  onOpenFile?: (filePath: string) => void;
   /** Controlled provider/model id (for example to stay in sync with the terminal). */
   providerId?: AiProviderId;
   /** Called whenever the selected provider/model changes. */
@@ -150,10 +157,12 @@ const PROVIDER_FALLBACKS: Record<
   },
 };
 
-const STARTER_PROMPTS: readonly string[] = [
-  "Add an animated lower third for the intro",
-  "Tighten the B-roll to match the voiceover",
-  "Create a kinetic title at the playhead",
+export const STARTER_PROMPTS: readonly string[] = [
+  "Add a title text strip at the playhead",
+  "Crossfade the two clips under the playhead",
+  "Set the top strip blend to Screen at 60%",
+  "Add a Bright/Contrast modifier to the selected strip",
+  "Drop a marker at the playhead named 'Beat'",
 ];
 
 const VIDEO_EXTENSIONS: string[] = [
@@ -164,22 +173,6 @@ const VIDEO_EXTENSIONS: string[] = [
   "m4v",
   "avi",
 ];
-
-type RunStatus = "streaming" | "completed" | "error" | "stopped";
-
-interface TranscriptEntry {
-  id: string;
-  kind: "user" | "assistant" | "system";
-  runId?: string;
-  providerId?: AiProviderId;
-  content: string;
-  timestamp: string;
-  referenceVideo?: ReferenceVideoInfo;
-  status?: RunStatus;
-  errorText?: string;
-  toolNames?: Array<{ id: string; name: string }>;
-  filePaths?: Array<{ id: string; path: string }>;
-}
 
 let idSeed = 0;
 
@@ -302,205 +295,17 @@ function extractDroppedPath(dataTransfer: DataTransfer | null): string | null {
   return null;
 }
 
-function providerLabelFor(
-  providerId: AiProviderId | undefined,
-  providers: AiProviderInfo[]
-): string {
-  if (!providerId) return "Agent";
-  const found = providers.find((provider) => provider.id === providerId);
-  return found?.displayName ?? PROVIDER_FALLBACKS[providerId].displayName;
-}
-
-function TranscriptRow({
-  entry,
-  providers,
-}: {
-  entry: TranscriptEntry;
-  providers: AiProviderInfo[];
-}) {
-  if (entry.kind === "system") {
-    return (
-      <div
-        role="alert"
-        className="rounded-lg border px-2.5 py-2 text-[11px]"
-        style={{
-          borderColor: "var(--accent-danger)",
-          backgroundColor: "var(--bg-surface)",
-          color: "var(--text-primary)",
-        }}
-      >
-        <div className="flex items-start gap-1.5">
-          <AlertCircle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-            aria-hidden="true"
-            style={{ color: "var(--accent-danger)" }}
-          />
-          <span className="break-words">{entry.content}</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (entry.kind === "user") {
-    return (
-      <div className="flex justify-end">
-        <div
-          className="max-w-[88%] rounded-lg border px-2.5 py-2"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            borderColor: "var(--border-strong)",
-          }}
-        >
-          <div
-            className="mb-0.5 flex items-center justify-between gap-2 text-[11px] font-semibold"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <span>You</span>
-            {entry.referenceVideo ? (
-              <span
-                className="flex max-w-[160px] items-center gap-1 truncate font-normal"
-                title={entry.referenceVideo.sourcePath}
-              >
-                <Film className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{entry.referenceVideo.fileName}</span>
-              </span>
-            ) : null}
-          </div>
-          <p
-            className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {entry.content}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  const status: RunStatus = entry.status ?? "streaming";
-  const statusLabel =
-    status === "streaming"
-      ? "Streaming"
-      : status === "completed"
-        ? "Completed"
-        : status === "error"
-          ? "Error"
-          : "Stopped";
-  const statusColor =
-    status === "streaming"
-      ? "var(--accent-amber)"
-      : status === "completed"
-        ? "var(--accent-success)"
-        : status === "error"
-          ? "var(--accent-danger)"
-          : "var(--text-muted)";
-
-  const fallbackContent =
-    status === "streaming"
-      ? "Thinking…"
-      : status === "stopped"
-        ? "Run stopped."
-        : "";
-
-  return (
-    <div
-      className="rounded-[var(--radius-md)] border px-2.5 py-2"
-      style={{
-        backgroundColor: "var(--bg-surface)",
-        borderColor: "var(--border-subtle)",
-      }}
-    >
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span
-          className="truncate text-[11px] font-semibold"
-          style={{ color: "var(--track-motion)" }}
-        >
-          {providerLabelFor(entry.providerId, providers)}
-        </span>
-        <span
-          className="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
-          style={{ backgroundColor: "var(--bg-elevated)", color: statusColor }}
-        >
-          {statusLabel}
-        </span>
-      </div>
-
-      <p
-        className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
-        style={{ color: "var(--text-primary)" }}
-      >
-        {entry.content || fallbackContent}
-      </p>
-
-      {entry.toolNames && entry.toolNames.length > 0 ? (
-        <div
-          className="mt-1.5 flex flex-wrap gap-1"
-          aria-label="Tool activity"
-        >
-          {entry.toolNames.map((tool) => (
-            <span
-              key={tool.id}
-              className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-            >
-              <Wrench className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              {tool.name}
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {entry.filePaths && entry.filePaths.length > 0 ? (
-        <div
-          className="mt-1.5 flex flex-wrap gap-1"
-          aria-label="File changes"
-        >
-          {entry.filePaths.map((file) => (
-            <span
-              key={file.id}
-              className="inline-flex max-w-full items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 py-0.5 font-mono text-[11px]"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--track-acut)",
-                color: "var(--track-acut)",
-              }}
-              title={file.path}
-            >
-              <FileCode className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{file.path}</span>
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {status === "error" && entry.errorText ? (
-        <div
-          role="alert"
-          className="mt-1.5 rounded-[var(--radius-sm)] border px-2 py-1 text-[11px]"
-          style={{
-            borderColor: "var(--accent-danger)",
-            color: "var(--accent-danger)",
-            backgroundColor: "var(--bg-canvas)",
-          }}
-        >
-          {entry.errorText}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 export function AiChatPane({
   projectRoot,
   className,
   onOpenSettings,
+  onOpenFile,
   providerId,
   onProviderChange,
 }: AiChatPaneProps) {
+  const contextOpenFile = useContext(WorkbenchOpenFileContext);
+  const handleOpenFile = onOpenFile ?? contextOpenFile;
+
   const manifest = useEditorStore((state) => state.manifest);
   const storeProjectRoot = useEditorStore((state) => state.projectRoot);
   const currentTime = useEditorStore((state) => state.currentTime);
@@ -926,7 +731,7 @@ export function AiChatPane({
           content: "",
           timestamp: event.timestamp || new Date().toISOString(),
           status: "streaming",
-          toolNames: [],
+          tools: [],
           filePaths: [],
         };
         return [...previous, updater(base)];
@@ -955,13 +760,21 @@ export function AiChatPane({
         }));
         break;
       case "tool_use":
-        updateAssistant((entry) => ({
-          ...entry,
-          toolNames: [
-            ...(entry.toolNames ?? []),
-            { id: nextId("tool"), name: event.toolName ?? "Tool" },
-          ],
-        }));
+        updateAssistant((entry) => {
+          const summary =
+            typeof event.text === "string" && event.text.trim().length > 0
+              ? event.text.trim()
+              : undefined;
+          const nextTool: TranscriptToolItem = {
+            id: nextId("tool"),
+            name: event.toolName ?? "Tool",
+            ...(summary ? { summary } : {}),
+          };
+          return {
+            ...entry,
+            tools: [...(entry.tools ?? []), nextTool],
+          };
+        });
         break;
       case "file_changed":
         updateAssistant((entry) => ({
@@ -1171,7 +984,7 @@ export function AiChatPane({
               content: "",
               timestamp: new Date().toISOString(),
               status: "stopped",
-              toolNames: [],
+              tools: [],
               filePaths: [],
             },
           ];
@@ -1239,24 +1052,163 @@ export function AiChatPane({
           backgroundColor: "var(--bg-panel)",
         }}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span
-            className="text-[10px] font-semibold uppercase tracking-[0.08em]"
-            style={{ color: "var(--text-muted)" }}
-          >
-            Provider
-          </span>
-          <div className="flex items-center gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <div ref={modelMenuRef} className="relative min-w-0 flex-1">
+            <button
+              ref={modelTriggerRef}
+              type="button"
+              role="combobox"
+              aria-label="AI provider"
+              aria-haspopup="listbox"
+              aria-expanded={modelMenuOpen}
+              aria-controls={modelMenuOpen ? "ai-provider-listbox" : undefined}
+              aria-activedescendant={
+                modelMenuOpen
+                  ? `ai-provider-option-${
+                      providerItems[activeModelIndex]?.id ?? selectedProviderId
+                    }`
+                  : undefined
+              }
+              aria-busy={detecting}
+              title={`Selected provider: ${selectedProvider.displayName}${
+                !detecting ? ` · ${providerSubtitle(selectedProvider)}` : ""
+              }`}
+              onClick={() => {
+                if (modelMenuOpen) setModelMenuOpen(false);
+                else openModelMenu();
+              }}
+              onKeyDown={handleModelTriggerKeyDown}
+              className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-left transition-colors hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-panel)]"
+              style={{
+                backgroundColor: "var(--bg-sunken)",
+                borderColor: modelMenuOpen
+                  ? "var(--accent-blue)"
+                  : "var(--border-subtle)",
+              }}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: detecting
+                    ? "var(--text-muted)"
+                    : selectedStatus.tone,
+                }}
+                aria-hidden="true"
+              />
+              <span
+                className="min-w-0 flex-1 truncate text-[12px] font-medium"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {detecting ? "Detecting…" : selectedProvider.displayName}
+              </span>
+              {!detecting ? (
+                <span
+                  className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    color: selectedStatus.tone,
+                  }}
+                >
+                  {selectedStatus.label}
+                </span>
+              ) : null}
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                  modelMenuOpen ? "rotate-180" : ""
+                }`}
+                aria-hidden="true"
+                style={{ color: "var(--text-muted)" }}
+              />
+            </button>
+
+            {modelMenuOpen ? (
+              <ul
+                id="ai-provider-listbox"
+                role="listbox"
+                aria-label="AI providers"
+                className="absolute left-0 right-0 top-full z-40 mt-1.5 max-h-72 overflow-y-auto rounded-xl border p-1 shadow-xl"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-strong)",
+                }}
+              >
+                {providerItems.map((provider, index) => {
+                  const status = providerStatus(provider);
+                  const selected = provider.id === selectedProviderId;
+                  const highlighted = index === activeModelIndex;
+                  const detail =
+                    provider.available && provider.authenticated !== false
+                      ? providerSubtitle(provider)
+                      : status.detail;
+                  return (
+                    <li
+                      key={provider.id}
+                      id={`ai-provider-option-${provider.id}`}
+                      role="option"
+                      aria-selected={selected}
+                      aria-label={`${provider.displayName} (${status.ariaLabel})`}
+                      title={status.detail}
+                      onMouseEnter={() => setActiveModelIndex(index)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => selectProvider(provider.id)}
+                      className={[
+                        "flex cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors",
+                        highlighted ? "bg-[var(--bg-surface)]" : "bg-transparent",
+                      ].join(" ")}
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: status.tone }}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
+                          {provider.displayName}
+                        </span>
+                        <span
+                          className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none"
+                          style={{
+                            backgroundColor: "var(--bg-panel)",
+                            color: status.tone,
+                          }}
+                        >
+                          {status.label}
+                        </span>
+                        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          {selected ? (
+                            <Check
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                              style={{ color: "var(--accent-blue)" }}
+                            />
+                          ) : null}
+                        </span>
+                      </span>
+                      <span
+                        className="block truncate pl-3 font-mono text-[10px] leading-tight"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {detail}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               onClick={() => void runDetection(customPathsRef.current)}
               aria-label="Refresh AI provider detection"
               title="Refresh provider detection"
-              className="flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
               style={{ color: "var(--text-secondary)" }}
             >
               <RefreshCw
-                className={`h-3 w-3 ${detecting ? "animate-spin" : ""}`}
+                className={`h-3.5 w-3.5 ${detecting ? "animate-spin" : ""}`}
                 aria-hidden="true"
               />
             </button>
@@ -1269,220 +1221,19 @@ export function AiChatPane({
               title="Custom binary paths"
               aria-expanded={settingsOpen}
               aria-haspopup="dialog"
-              className="flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
               style={{ color: "var(--text-secondary)" }}
             >
-              <Settings className="h-3 w-3" aria-hidden="true" />
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
-        </div>
-
-        <div ref={modelMenuRef} className="relative min-w-0">
-          <button
-            ref={modelTriggerRef}
-            type="button"
-            role="combobox"
-            aria-label="AI provider"
-            aria-haspopup="listbox"
-            aria-expanded={modelMenuOpen}
-            aria-controls={modelMenuOpen ? "ai-provider-listbox" : undefined}
-            aria-activedescendant={
-              modelMenuOpen
-                ? `ai-provider-option-${
-                    providerItems[activeModelIndex]?.id ?? selectedProviderId
-                  }`
-                : undefined
-            }
-            aria-busy={detecting}
-            title={`Selected provider: ${selectedProvider.displayName}`}
-            onClick={() => {
-              if (modelMenuOpen) setModelMenuOpen(false);
-              else openModelMenu();
-            }}
-            onKeyDown={handleModelTriggerKeyDown}
-            className="flex min-h-[38px] w-full items-center gap-2 rounded-[6px] border px-2 py-1.5 text-left transition-colors hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-panel)]"
-            style={{
-              backgroundColor: "var(--bg-sunken)",
-              borderColor: modelMenuOpen
-                ? "var(--accent-blue)"
-                : "var(--border-subtle)",
-            }}
-          >
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{
-                backgroundColor: detecting
-                  ? "var(--text-muted)"
-                  : selectedStatus.tone,
-              }}
-              aria-hidden="true"
-            />
-            <span className="min-w-0 flex-1">
-              <span
-                className="block truncate text-[13px] font-semibold leading-tight"
-                style={{ color: "var(--text-primary)" }}
-              >
-                {detecting ? "Detecting models…" : selectedProvider.displayName}
-              </span>
-              <span
-                className="mt-0.5 block truncate text-[10px] leading-tight"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                {detecting
-                  ? "Scanning installed CLIs"
-                  : providerSubtitle(selectedProvider)}
-              </span>
-            </span>
-            {!detecting ? (
-              <span
-                className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[9px] font-semibold leading-none"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: selectedStatus.tone,
-                }}
-              >
-                {selectedStatus.label}
-              </span>
-            ) : null}
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${
-                modelMenuOpen ? "rotate-180" : ""
-              }`}
-              aria-hidden="true"
-              style={{ color: "var(--text-secondary)" }}
-            />
-          </button>
-
-          {modelMenuOpen ? (
-            <ul
-              id="ai-provider-listbox"
-              role="listbox"
-              aria-label="AI providers"
-              className="absolute left-0 right-0 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-[6px] border p-1 shadow-xl"
-              style={{
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-strong)",
-              }}
-            >
-              {providerItems.map((provider, index) => {
-                const status = providerStatus(provider);
-                const selected = provider.id === selectedProviderId;
-                const highlighted = index === activeModelIndex;
-                const detail =
-                  provider.available && provider.authenticated !== false
-                    ? providerSubtitle(provider)
-                    : status.detail;
-                return (
-                  <li
-                    key={provider.id}
-                    id={`ai-provider-option-${provider.id}`}
-                    role="option"
-                    aria-selected={selected}
-                    aria-label={`${provider.displayName} (${status.ariaLabel})`}
-                    title={status.detail}
-                    onMouseEnter={() => setActiveModelIndex(index)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => selectProvider(provider.id)}
-                    className={[
-                      "flex cursor-pointer flex-col gap-0.5 rounded-[4px] px-2 py-1.5 text-left transition-colors",
-                      highlighted ? "bg-[var(--bg-panel)]" : "bg-transparent",
-                    ].join(" ")}
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: status.tone }}
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">
-                        {provider.displayName}
-                      </span>
-                      <span
-                        className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[9px] font-semibold leading-none"
-                        style={{
-                          backgroundColor: "var(--bg-surface)",
-                          color: status.tone,
-                        }}
-                      >
-                        {status.label}
-                      </span>
-                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                        {selected ? (
-                          <Check
-                            className="h-3 w-3"
-                            aria-hidden="true"
-                            style={{ color: "var(--accent-blue)" }}
-                          />
-                        ) : null}
-                      </span>
-                    </span>
-                    <span
-                      className="block truncate pl-3 text-[10px] leading-tight"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {detail}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-1">
-          <div className="flex items-center gap-1.5">
-            <label
-              htmlFor="ai-model-select"
-              className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Model
-            </label>
-            <select
-              id="ai-model-select"
-              aria-label="AI model"
-              value={modelSelectValue}
-              disabled={detecting}
-              title={`Selected model: ${selectedModelLabel}`}
-              onChange={(event) => handleModelChange(event.target.value)}
-              className="h-7 min-w-0 flex-1 rounded-[4px] border px-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-              style={{
-                backgroundColor: "var(--bg-sunken)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-primary)",
-              }}
-            >
-              {AI_MODEL_OPTIONS[selectedProviderId].map((option) => (
-                <option key={option.id || "default"} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-              <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>
-            </select>
-          </div>
-          {customModelActive ? (
-            <input
-              type="text"
-              aria-label="Custom model id"
-              value={selectedModelId}
-              onChange={(event) => handleCustomModelInput(event.target.value)}
-              placeholder="Enter a model id (e.g. claude-sonnet-4-5)"
-              className="h-7 w-full rounded-[4px] border px-1.5 font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-primary)",
-              }}
-            />
-          ) : null}
         </div>
 
         {providerError ? (
           <p
             role="alert"
             title={providerError}
-            className="truncate text-[11px]"
+            className="m-0 truncate text-[11px]"
             style={{ color: "var(--accent-danger)" }}
           >
             {providerError}
@@ -1493,8 +1244,11 @@ export function AiChatPane({
           <p
             role="note"
             title={selectedInstallHint}
-            className="flex items-start gap-1.5 px-0.5 text-[10px] leading-snug"
-            style={{ color: "var(--text-muted)" }}
+            className="m-0 flex items-start gap-1.5 rounded-lg px-1.5 py-1 text-[11px] leading-snug"
+            style={{
+              backgroundColor: "var(--bg-sunken)",
+              color: "var(--text-secondary)",
+            }}
           >
             <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
               <Info className="h-3 w-3" aria-hidden="true" />
@@ -1509,26 +1263,26 @@ export function AiChatPane({
             id="provider-settings-panel"
             role="dialog"
             aria-label="Provider custom binary paths"
-            className="absolute left-2 right-2 top-full z-40 mt-1 max-h-[min(70vh,420px)] overflow-y-auto rounded-[6px] border p-3 shadow-xl"
+            className="absolute left-2 right-2 top-full z-40 mt-1.5 max-h-[min(70vh,420px)] overflow-y-auto rounded-xl border p-3 shadow-xl"
             style={{
               backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
             }}
           >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold">Custom binary paths</h3>
+              <h3 className="m-0 text-xs font-semibold">Custom binary paths</h3>
               <button
                 type="button"
                 onClick={() => setSettingsOpen(false)}
                 aria-label="Close provider settings"
-                className="flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                className="flex h-6 w-6 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                 style={{ color: "var(--text-muted)" }}
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
             <p
-              className="mt-1 text-[11px] leading-relaxed"
+              className="mt-1 mb-0 text-[11.5px] leading-relaxed"
               style={{ color: "var(--text-secondary)" }}
             >
               Override the executable used to detect each desktop agent.
@@ -1554,7 +1308,7 @@ export function AiChatPane({
                     }
                     aria-label={`Custom binary path for ${provider.displayName}`}
                     placeholder={provider.binaryName}
-                    className="w-full rounded-[4px] border px-2 py-1 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                    className="w-full rounded-lg border px-2 py-1 font-mono text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                     style={{
                       backgroundColor: "var(--bg-canvas)",
                       borderColor: "var(--border-subtle)",
@@ -1572,7 +1326,7 @@ export function AiChatPane({
                   setSettingsOpen(false);
                   onOpenSettings();
                 }}
-                className="mt-2.5 w-full rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                className="mt-2.5 w-full rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
@@ -1587,7 +1341,7 @@ export function AiChatPane({
               <button
                 type="button"
                 onClick={() => setDraftPaths({})}
-                className="rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                className="rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
@@ -1599,10 +1353,10 @@ export function AiChatPane({
               <button
                 type="button"
                 onClick={handleSaveCustomPaths}
-                className="rounded-[4px] px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-elevated)]"
+                className="rounded-lg px-3 py-1 text-[11.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-elevated)]"
                 style={{
                   backgroundColor: "var(--accent-blue)",
-                  color: "white",
+                  color: "var(--text-primary)",
                 }}
               >
                 Save &amp; redetect
@@ -1616,52 +1370,71 @@ export function AiChatPane({
         role="log"
         aria-label="Chat transcript"
         aria-live="polite"
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 text-[13px] leading-[1.6]"
       >
         {entries.length === 0 ? (
-          <div className="flex h-full min-h-[160px] flex-col justify-center gap-3">
-            <div className="flex flex-col items-center gap-1.5 px-2 text-center">
-              <Sparkles
-                className="h-5 w-5"
+          <div className="flex min-h-full flex-col items-center justify-center gap-4 py-4">
+            <div className="flex flex-col items-center text-center">
+              <div
                 aria-hidden="true"
-                style={{ color: "var(--accent-amber)" }}
-              />
-              <p className="text-[13px] font-semibold">
-                Describe an edit to get started
-              </p>
-              <p
-                className="text-[11px] leading-relaxed"
-                style={{ color: "var(--text-muted)" }}
+                className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-2xl border"
+                style={{
+                  backgroundColor:
+                    "color-mix(in srgb, var(--accent-amber) 12%, var(--bg-surface))",
+                  borderColor:
+                    "color-mix(in srgb, var(--accent-amber) 28%, var(--border-subtle))",
+                  color: "var(--accent-amber)",
+                }}
               >
-                The agent edits motion modules and clips in your project.
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <h2
+                className="m-0 text-[15px] font-semibold tracking-[-0.01em]"
+                style={{ color: "var(--text-primary)" }}
+              >
+                Describe an edit to get started
+              </h2>
+              <p
+                className="mt-1 mb-0 max-w-[260px] text-[12.5px] leading-[1.5]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                Edit sequencer strips, effects, blends, modifiers, markers, and
+                motion modules.
               </p>
             </div>
-            <div className="flex flex-col gap-1.5">
+
+            <div className="flex w-full min-w-0 flex-col gap-1.5">
               {STARTER_PROMPTS.map((starter) => (
                 <button
                   key={starter}
                   type="button"
                   onClick={() => handleStarterPrompt(starter)}
                   title="Use starter prompt"
-                  className="w-full rounded-[5px] border px-2.5 py-2 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                  className="group flex w-full min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[12.5px] leading-[1.4] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                   style={{
-                    backgroundColor: "var(--bg-surface)",
+                    backgroundColor: "var(--bg-sunken)",
                     borderColor: "var(--border-subtle)",
-                    color: "var(--text-secondary)",
+                    color: "var(--text-primary)",
                   }}
                 >
-                  {starter}
+                  <span className="min-w-0 flex-1 break-words">{starter}</span>
+                  <ArrowUpRight
+                    className="h-3.5 w-3.5 shrink-0 opacity-45 transition-opacity group-hover:opacity-100"
+                    aria-hidden="true"
+                    style={{ color: "var(--text-secondary)" }}
+                  />
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="min-w-0 space-y-4">
             {entries.map((entry) => (
               <TranscriptRow
                 key={entry.id}
                 entry={entry}
                 providers={providerItems}
+                onOpenFile={handleOpenFile}
               />
             ))}
             <div ref={transcriptEndRef} />
@@ -1669,33 +1442,38 @@ export function AiChatPane({
         )}
       </div>
 
-      <footer
-        className="shrink-0 border-t px-2.5 py-2"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
+      <footer className="shrink-0 px-2.5 pt-1.5 pb-2.5">
         {composerError ? (
           <div
             role="alert"
-            className="mb-1.5 flex items-start gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1.5 text-[11px]"
+            className="mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px] leading-[1.45]"
             style={{
-              borderColor: "var(--accent-danger)",
-              backgroundColor: "var(--bg-surface)",
+              borderColor:
+                "color-mix(in srgb, var(--accent-danger) 40%, var(--border-subtle))",
+              backgroundColor:
+                "color-mix(in srgb, var(--accent-danger) 10%, var(--bg-sunken))",
               color: "var(--accent-danger)",
             }}
           >
             <AlertCircle
-              className="mt-0.5 h-3 w-3 shrink-0"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0"
               aria-hidden="true"
             />
-            <span>{composerError}</span>
+            <span className="min-w-0 break-words">{composerError}</span>
           </div>
         ) : null}
 
         {attachmentError ? (
           <p
             role="alert"
-            className="mb-1.5 text-[11px]"
-            style={{ color: "var(--accent-danger)" }}
+            className="mb-2 rounded-xl border px-3 py-1.5 text-[12px] break-words"
+            style={{
+              borderColor:
+                "color-mix(in srgb, var(--accent-danger) 40%, var(--border-subtle))",
+              backgroundColor:
+                "color-mix(in srgb, var(--accent-danger) 10%, var(--bg-sunken))",
+              color: "var(--accent-danger)",
+            }}
           >
             {attachmentError}
           </p>
@@ -1703,7 +1481,7 @@ export function AiChatPane({
 
         {!manifest ? (
           <p
-            className="mb-1.5 text-[11px]"
+            className="mb-2 px-1 text-[11.5px]"
             style={{ color: "var(--text-muted)" }}
           >
             Open or create a project before sending prompts to an agent.
@@ -1721,29 +1499,52 @@ export function AiChatPane({
         ) : null}
 
         <div
-          className="rounded-[6px] border focus-within:ring-2 focus-within:ring-[var(--accent-blue)]"
+          className="min-w-0 rounded-[14px] border shadow-md transition-colors focus-within:ring-2 focus-within:ring-[var(--accent-blue)]"
           style={{
             backgroundColor: "var(--bg-sunken)",
             borderColor: "var(--border-subtle)",
           }}
         >
-          <div
-            className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5"
-            style={{ borderColor: "var(--border-subtle)" }}
-          >
+          <div className="px-3 pt-2.5 pb-1.5">
+            <textarea
+              ref={textareaRef}
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              onKeyDown={handleComposerKeyDown}
+              rows={2}
+              aria-label="Prompt"
+              placeholder={`Message ${
+                selectedProvider?.displayName ?? "the assistant"
+              }…`}
+              className="block max-h-36 w-full min-w-0 resize-none bg-transparent text-[13px] leading-[1.5] outline-none placeholder:text-[var(--text-muted)]"
+              style={{ color: "var(--text-primary)" }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2">
             <button
               type="button"
               aria-pressed={includePlayheadContext}
               onClick={() => setIncludePlayheadContext((value) => !value)}
-              title="Include current playhead time in the agent prompt"
-              className={[
-                "inline-flex h-5 items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]",
+              title={`Include current playhead time (${currentTime.toFixed(2)}s) in the agent prompt`}
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              style={
                 includePlayheadContext
-                  ? "bg-[var(--accent-blue)] text-white"
-                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              ].join(" ")}
+                  ? {
+                      backgroundColor:
+                        "color-mix(in srgb, var(--accent-blue) 22%, var(--bg-surface))",
+                      borderColor:
+                        "color-mix(in srgb, var(--accent-blue) 55%, var(--border-subtle))",
+                      color: "var(--text-primary)",
+                    }
+                  : {
+                      backgroundColor: "transparent",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }
+              }
             >
-              <Clock className="h-3 w-3" aria-hidden="true" />
+              <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
               Playhead
             </button>
             <button
@@ -1751,14 +1552,24 @@ export function AiChatPane({
               aria-pressed={includeSelectedClipContext}
               onClick={() => setIncludeSelectedClipContext((value) => !value)}
               title="Include selected clips in the agent prompt"
-              className={[
-                "inline-flex h-5 items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]",
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              style={
                 includeSelectedClipContext
-                  ? "bg-[var(--accent-blue)] text-white"
-                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              ].join(" ")}
+                  ? {
+                      backgroundColor:
+                        "color-mix(in srgb, var(--accent-blue) 22%, var(--bg-surface))",
+                      borderColor:
+                        "color-mix(in srgb, var(--accent-blue) 55%, var(--border-subtle))",
+                      color: "var(--text-primary)",
+                    }
+                  : {
+                      backgroundColor: "transparent",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }
+              }
             >
-              <MousePointer2 className="h-3 w-3" aria-hidden="true" />
+              <MousePointer2 className="h-3 w-3 shrink-0" aria-hidden="true" />
               Selected Clip
             </button>
             <button
@@ -1766,44 +1577,61 @@ export function AiChatPane({
               aria-pressed={includeTemplatesContext}
               onClick={() => setIncludeTemplatesContext((value) => !value)}
               title="Include built-in template metadata in the agent prompt"
-              className={[
-                "inline-flex h-5 items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]",
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+              style={
                 includeTemplatesContext
-                  ? "bg-[var(--accent-blue)] text-white"
-                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              ].join(" ")}
+                  ? {
+                      backgroundColor:
+                        "color-mix(in srgb, var(--accent-blue) 22%, var(--bg-surface))",
+                      borderColor:
+                        "color-mix(in srgb, var(--accent-blue) 55%, var(--border-subtle))",
+                      color: "var(--text-primary)",
+                    }
+                  : {
+                      backgroundColor: "transparent",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }
+              }
             >
-              <LayoutTemplate className="h-3 w-3" aria-hidden="true" />
+              <LayoutTemplate className="h-3 w-3 shrink-0" aria-hidden="true" />
               Templates
             </button>
           </div>
 
-          <textarea
-            ref={textareaRef}
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            onKeyDown={handleComposerKeyDown}
-            rows={2}
-            aria-label="Prompt"
-            placeholder={`Ask ${
-              selectedProvider?.displayName ?? "the agent"
-            } to edit your timeline...`}
-            className="block max-h-36 w-full resize-none bg-transparent px-2.5 py-2 text-[13px] leading-relaxed outline-none placeholder:text-[var(--text-muted)]"
-            style={{ color: "var(--text-primary)" }}
-          />
+          {customModelActive ? (
+            <div
+              className="border-t px-2.5 py-1.5"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <input
+                type="text"
+                aria-label="Custom model id"
+                value={selectedModelId}
+                onChange={(event) => handleCustomModelInput(event.target.value)}
+                placeholder="Custom model id (e.g. claude-sonnet-4-5)"
+                className="h-7 w-full rounded-lg border px-2 font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+              />
+            </div>
+          ) : null}
 
           <div
-            className="flex items-center justify-between gap-2 border-t px-2 py-1.5"
+            className="flex min-w-0 items-center justify-between gap-1.5 border-t px-2 py-1.5"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handleAttachClick()}
                 disabled={extracting}
                 aria-label="Attach Reference Video"
                 title="Attach a reference video to copy style, motion, and pacing"
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
                 style={{
                   backgroundColor: referenceVideo
                     ? "var(--bg-elevated)"
@@ -1822,14 +1650,28 @@ export function AiChatPane({
                   <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
-              <span
-                className="truncate font-mono text-[10px] tabular-nums"
-                style={{ color: "var(--text-muted)" }}
+
+              <select
+                id="ai-model-select"
+                aria-label="AI model"
+                value={modelSelectValue}
+                disabled={detecting}
+                title={`Selected model: ${selectedModelLabel}`}
+                onChange={(event) => handleModelChange(event.target.value)}
+                className="h-7 min-w-0 max-w-[160px] flex-1 truncate rounded-lg border px-2 text-[11.5px] font-medium transition-colors hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                }}
               >
-                {includePlayheadContext
-                  ? `Playhead ${currentTime.toFixed(2)}s`
-                  : selectedProvider?.displayName ?? "Agent"}
-              </span>
+                {AI_MODEL_OPTIONS[selectedProviderId].map((option) => (
+                  <option key={option.id || "default"} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+                <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>
+              </select>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -1839,14 +1681,18 @@ export function AiChatPane({
                   onClick={() => void handleStop()}
                   disabled={stopping}
                   aria-label="Stop agent run"
-                  className="inline-flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-danger)]"
+                  className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-elevated)] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-danger)]"
                   style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderColor: "var(--accent-danger)",
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor:
+                      "color-mix(in srgb, var(--accent-danger) 55%, var(--border-subtle))",
                     color: "var(--accent-danger)",
                   }}
                 >
-                  <Square className="h-3 w-3" aria-hidden="true" />
+                  <Square
+                    className="h-2.5 w-2.5 shrink-0 fill-current"
+                    aria-hidden="true"
+                  />
                   {stopping ? "Stopping…" : "Stop"}
                 </button>
               ) : null}
@@ -1857,14 +1703,29 @@ export function AiChatPane({
                 disabled={!canSend}
                 aria-label="Send prompt"
                 title="Send prompt (Enter)"
-                className="inline-flex h-6 items-center gap-1 rounded-[4px] bg-[var(--accent-blue)] px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-sunken)]"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-amber)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-sunken)]"
+                style={{
+                  backgroundColor: canSend
+                    ? "var(--accent-amber)"
+                    : "var(--bg-elevated)",
+                  color: canSend ? "var(--bg-canvas)" : "var(--text-muted)",
+                }}
               >
-                <Send className="h-3 w-3" aria-hidden="true" />
-                Send
+                <ArrowUp
+                  className="h-3.5 w-3.5 stroke-[2.5]"
+                  aria-hidden="true"
+                />
               </button>
             </div>
           </div>
         </div>
+
+        <p
+          className="mt-1.5 mb-0 truncate px-1 text-center text-[10.5px]"
+          style={{ color: "var(--text-muted)" }}
+        >
+          Enter to send · Shift+Enter newline
+        </p>
       </footer>
     </div>
   );

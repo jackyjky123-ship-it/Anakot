@@ -24,8 +24,11 @@ function resolveFramePath(framePath: string, projectRoot?: string): string {
   if (!framePath) return "";
   if (!projectRoot || isAbsoluteOrUrlPath(framePath)) return framePath;
   const root = projectRoot.replace(/[\\/]+$/, "");
-  const relative = framePath.replace(/^(\.\/|\.\\)+/, "").replace(/^[\\/]+/, "");
-  const separator = projectRoot.includes("\\") && !projectRoot.includes("/") ? "\\" : "/";
+  const relative = framePath
+    .replace(/^(\.\/|\.\\)+/, "")
+    .replace(/^[\\/]+/, "");
+  const separator =
+    projectRoot.includes("\\") && !projectRoot.includes("/") ? "\\" : "/";
   return `${root}${separator}${relative}`;
 }
 
@@ -64,7 +67,7 @@ export function ReferenceVideoChip({
     <div
       role="group"
       aria-label={`Reference video ${video.fileName}`}
-      className="rounded-lg border p-2.5"
+      className="rounded-xl border p-2.5"
       style={{
         backgroundColor: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
@@ -72,7 +75,7 @@ export function ReferenceVideoChip({
     >
       <div className="flex items-start gap-2">
         <div
-          className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border"
+          className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -84,14 +87,14 @@ export function ReferenceVideoChip({
 
         <div className="min-w-0 flex-1">
           <p
-            className="truncate text-xs font-medium"
+            className="m-0 truncate text-[12px] font-medium"
             title={video.sourcePath || video.fileName}
             style={{ color: "var(--text-primary)" }}
           >
             {video.fileName}
           </p>
           <p
-            className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
+            className="mt-0.5 mb-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
             style={{ color: "var(--text-secondary)" }}
           >
             <span>{formatDuration(video.duration)}</span>
@@ -108,9 +111,9 @@ export function ReferenceVideoChip({
             onClick={onRemove}
             aria-label={`Remove reference video ${video.fileName}`}
             title="Remove reference video"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors hover:opacity-80"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
             style={{
-              backgroundColor: "var(--bg-elevated)",
+              backgroundColor: "var(--bg-sunken)",
               borderColor: "var(--border-subtle)",
               color: "var(--text-secondary)",
             }}
@@ -128,7 +131,7 @@ export function ReferenceVideoChip({
           {frames.map((framePath, index) => (
             <div
               key={`${framePath}-${index}`}
-              className="aspect-video overflow-hidden rounded border"
+              className="aspect-video overflow-hidden rounded-md border"
               style={{
                 backgroundColor: "var(--bg-canvas)",
                 borderColor: "var(--border-subtle)",
@@ -145,7 +148,7 @@ export function ReferenceVideoChip({
         </div>
       ) : (
         <p
-          className="mt-2 rounded-[var(--radius-sm)] border border-dashed px-2 py-1.5 text-center text-[11px]"
+          className="mt-2 mb-0 rounded-lg border border-dashed px-2 py-1.5 text-center text-[11.5px]"
           style={{
             borderColor: "var(--border-subtle)",
             color: "var(--text-muted)",

@@ -21,6 +21,7 @@ import {
 } from "../../engine/compositor";
 import {
   evaluateFrame,
+  isVisualStrip,
   resolveActiveClips as resolveSequencerActiveClips,
   stripTypeOf,
   type EvaluatedFrame,
@@ -44,6 +45,7 @@ export interface VideoStageProps {
   aspectRatio?: AspectRatioOption;
   zoom?: ZoomMode;
   showSafeZones?: boolean;
+  showOverlays?: boolean;
   /** Reports whether a 2D canvas context is available for the HUD. */
   onCanvasAvailabilityChange?: (available: boolean) => void;
   className?: string;
@@ -71,6 +73,78 @@ export interface DrawMotionFrameOptions {
 
 const MOTION_ACCENT = "#38BDF8";
 const AMBER_ACCENT = "#F59E0B";
+const CHECKER_DARK = "#1A1A1A";
+const CHECKER_LIGHT = "#222222";
+
+let cachedCheckerTile: HTMLCanvasElement | null = null;
+
+function getCheckerTileCanvas(): HTMLCanvasElement | null {
+  if (cachedCheckerTile) return cachedCheckerTile;
+  if (typeof document === "undefined") return null;
+  try {
+    const tile = document.createElement("canvas");
+    const size = 16;
+    tile.width = size * 2;
+    tile.height = size * 2;
+    const tileCtx = tile.getContext("2d");
+    if (!tileCtx) return null;
+    tileCtx.fillStyle = CHECKER_DARK;
+    tileCtx.fillRect(0, 0, size * 2, size * 2);
+    tileCtx.fillStyle = CHECKER_LIGHT;
+    tileCtx.fillRect(0, 0, size, size);
+    tileCtx.fillRect(size, size, size, size);
+    cachedCheckerTile = tile;
+    return tile;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Draw a subtle dark Blender VSE transparency checkerboard behind the
+ * already-composited frame using `destination-over`.
+ */
+function drawTransparencyCheckerboard(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): void {
+  if (width <= 0 || height <= 0) return;
+  let saved = false;
+  try {
+    if (typeof ctx.save === "function") {
+      ctx.save();
+      saved = true;
+    }
+    if (typeof ctx.setTransform === "function") {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "destination-over";
+    const tile = getCheckerTileCanvas();
+    const pattern =
+      tile && typeof ctx.createPattern === "function"
+        ? ctx.createPattern(tile, "repeat")
+        : null;
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, width, height);
+    } else {
+      ctx.fillStyle = CHECKER_DARK;
+      ctx.fillRect(0, 0, width, height);
+    }
+  } catch {
+    // Best-effort backdrop rendering on partial contexts.
+  } finally {
+    if (saved) {
+      try {
+        ctx.restore();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -183,8 +257,9 @@ function drawSafeZones(
 }
 
 /**
- * Draw the amber selection outline for selected active clips on top of the
- * composited frame. Mirrors the outline previously drawn by `drawMotionFrame`.
+ * Draw a crisp Blender-style active-strip selection frame (thin amber outline,
+ * corner ticks, and center pivot crosshair) when a single visual strip is
+ * selected and active at `time`.
  */
 function drawSelectionOutlines(
   ctx: CanvasRenderingContext2D,
@@ -194,54 +269,106 @@ function drawSelectionOutlines(
   height: number,
   selectedClipIds?: readonly string[]
 ): void {
-  if (!selectedClipIds || selectedClipIds.length === 0) return;
-  const selectedSet = new Set(selectedClipIds);
-  const selectedActive = resolveActiveClips(manifest.clips, time).filter(
-    (clip) => selectedSet.has(clip.id) && !isClipOnHiddenTrack(clip, manifest)
+  if (!selectedClipIds || selectedClipIds.length !== 1) return;
+  const targetId = selectedClipIds[0];
+  const clip = resolveActiveClips(manifest.clips, time).find(
+    (candidate) =>
+      candidate.id === targetId &&
+      !isClipOnHiddenTrack(candidate, manifest) &&
+      isVisualStrip(candidate)
   );
-  for (const clip of selectedActive) {
-    const localTime = Math.max(
-      0,
-      Math.min(clip.duration, time - clip.timelineStart)
-    );
-    const resolved = resolveClipStateAtTime(clip, localTime);
-    const transform = resolved.transform;
-    let saved = false;
-    try {
-      if (typeof ctx.save !== "function") continue;
-      ctx.save();
-      saved = true;
-      ctx.globalAlpha = 1;
-      ctx.translate(
-        width / 2 + (Number.isFinite(transform.x) ? transform.x : 0),
-        height / 2 + (Number.isFinite(transform.y) ? transform.y : 0)
-      );
-      ctx.rotate(
-        ((Number.isFinite(transform.rotation) ? transform.rotation : 0) *
-          Math.PI) /
-          180
-      );
-      const scale = Number.isFinite(transform.scale) ? transform.scale : 1;
-      ctx.scale(scale, scale);
-      drawDashedRect(
-        ctx,
-        -width / 2,
-        -height / 2,
-        width,
-        height,
-        AMBER_ACCENT,
-        Math.max(2, Math.min(width, height) / 360),
-        [14, 9]
-      );
-    } catch {
-      // Selection outline drawing is best-effort.
-    } finally {
-      if (saved) {
-        try {
-          ctx.restore();
-        } catch {
-          // ignore
-        }
+  if (!clip) return;
+
+  const localTime = Math.max(
+    0,
+    Math.min(clip.duration, time - clip.timelineStart)
+  );
+  const resolved = resolveClipStateAtTime(clip, localTime);
+  const transform = resolved.transform;
+  const tx = Number.isFinite(transform.x) ? transform.x : 0;
+  const ty = Number.isFinite(transform.y) ? transform.y : 0;
+  const rotation = Number.isFinite(transform.rotation) ? transform.rotation : 0;
+  const scale = Number.isFinite(transform.scale) ? transform.scale : 1;
+  const safeAbsScale = Math.max(0.05, Math.abs(scale));
+  const invScale = 1 / safeAbsScale;
+  const minDim = Math.min(width, height);
+  const baseLine = Math.max(1.5, minDim / 540);
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const tickLen = Math.min(minDim * 0.14, minDim * 0.035 * invScale);
+  const crossLen = Math.min(minDim * 0.08, minDim * 0.018 * invScale);
+  const cornerDot = Math.min(minDim * 0.025, baseLine * 2.4 * invScale);
+
+  let saved = false;
+  try {
+    if (typeof ctx.save !== "function") return;
+    ctx.save();
+    saved = true;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.translate(halfW + tx, halfH + ty);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.scale(scale, scale);
+
+    // Thin solid amber selection outline
+    if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+    ctx.strokeStyle = AMBER_ACCENT;
+    ctx.lineWidth = baseLine * invScale;
+    ctx.strokeRect(-halfW, -halfH, width, height);
+
+    // Corner bracket ticks & crisp corner handles
+    if (
+      typeof ctx.beginPath === "function" &&
+      typeof ctx.moveTo === "function" &&
+      typeof ctx.lineTo === "function" &&
+      typeof ctx.stroke === "function"
+    ) {
+      ctx.lineWidth = baseLine * 1.9 * invScale;
+      ctx.beginPath();
+      // Top-left
+      ctx.moveTo(-halfW, -halfH + tickLen);
+      ctx.lineTo(-halfW, -halfH);
+      ctx.lineTo(-halfW + tickLen, -halfH);
+      // Top-right
+      ctx.moveTo(halfW - tickLen, -halfH);
+      ctx.lineTo(halfW, -halfH);
+      ctx.lineTo(halfW, -halfH + tickLen);
+      // Bottom-right
+      ctx.moveTo(halfW, halfH - tickLen);
+      ctx.lineTo(halfW, halfH);
+      ctx.lineTo(halfW - tickLen, halfH);
+      // Bottom-left
+      ctx.moveTo(-halfW + tickLen, halfH);
+      ctx.lineTo(-halfW, halfH);
+      ctx.lineTo(-halfW, halfH - tickLen);
+      ctx.stroke();
+
+      // Center pivot crosshair
+      ctx.lineWidth = baseLine * 1.15 * invScale;
+      ctx.beginPath();
+      ctx.moveTo(-crossLen, 0);
+      ctx.lineTo(crossLen, 0);
+      ctx.moveTo(0, -crossLen);
+      ctx.lineTo(0, crossLen);
+      ctx.stroke();
+    }
+
+    // Small corner & center pivot dots (also work on partial mocks)
+    ctx.fillStyle = AMBER_ACCENT;
+    const halfDot = cornerDot / 2;
+    ctx.fillRect(-halfW - halfDot, -halfH - halfDot, cornerDot, cornerDot);
+    ctx.fillRect(halfW - halfDot, -halfH - halfDot, cornerDot, cornerDot);
+    ctx.fillRect(halfW - halfDot, halfH - halfDot, cornerDot, cornerDot);
+    ctx.fillRect(-halfW - halfDot, halfH - halfDot, cornerDot, cornerDot);
+    ctx.fillRect(-halfDot, -halfDot, cornerDot, cornerDot);
+  } catch {
+    // Selection outline drawing is best-effort.
+  } finally {
+    if (saved) {
+      try {
+        ctx.restore();
+      } catch {
+        // ignore
       }
     }
   }
@@ -761,6 +888,7 @@ export function VideoStage({
   aspectRatio = "project",
   zoom = "fit",
   showSafeZones = false,
+  showOverlays = true,
   onCanvasAvailabilityChange,
   className,
 }: VideoStageProps) {
@@ -832,6 +960,9 @@ export function VideoStage({
     setMediaErrors((prev) =>
       prev[clipId] ? prev : { ...prev, [clipId]: true }
     );
+    // Force a compositor repaint so stale pixels from the failed source are
+    // cleared and the placeholder underneath becomes visible.
+    setMediaRevision((value) => (value + 1) % 1000000);
   }, []);
 
   useEffect(() => {
@@ -1134,6 +1265,21 @@ export function VideoStage({
       nextDiagnostics = [];
     }
 
+    const hasVisualLayers = evaluatedFrame.channels.some(
+      (channel) => channel.layers.length > 0
+    );
+    const hasMissingMediaPlaceholder = mediaLayers.some((layer) => {
+      const clip = clipsById.get(layer.stripId);
+      return Boolean(clip && (!clip.sourcePath || mediaErrors[clip.id]));
+    });
+    if (hasVisualLayers && !hasMissingMediaPlaceholder) {
+      drawTransparencyCheckerboard(
+        ctx,
+        previewBufferSize.width,
+        previewBufferSize.height
+      );
+    }
+
     try {
       ctx.save();
       if (typeof ctx.setTransform === "function") {
@@ -1144,7 +1290,7 @@ export function VideoStage({
       if (showSafeZones) {
         drawSafeZones(ctx, effectiveWidth, effectiveHeight);
       }
-      if (selectedClipIds.length > 0) {
+      if (showOverlays && selectedClipIds.length === 1) {
         drawSelectionOutlines(
           ctx,
           manifest,
@@ -1184,7 +1330,11 @@ export function VideoStage({
     previewBufferSize.width,
     previewBufferSize.height,
     showSafeZones,
+    showOverlays,
     selectedClipIds,
+    mediaLayers,
+    clipsById,
+    mediaErrors,
     mediaRevision,
   ]);
 
@@ -1375,6 +1525,7 @@ export function VideoStage({
   }, [containerSize, zoom, effectiveWidth, effectiveHeight]);
 
   const safeZoneAttr = showSafeZones ? "true" : "false";
+  const overlaysAttr = showOverlays ? "true" : "false";
 
   return (
     <div
@@ -1394,14 +1545,18 @@ export function VideoStage({
         data-testid="video-stage-frame"
         data-aspect-ratio={dimensions.ratioLabel}
         data-safe-zones={safeZoneAttr}
+        data-overlays={overlaysAttr}
         data-zoom={zoom}
       >
-        {/* Base backdrop */}
+        {/* Base Blender-style transparency checkerboard backdrop */}
         <div
+          data-testid="video-stage-backdrop"
           className="absolute inset-0"
           style={{
+            backgroundColor: "var(--bg-canvas)",
             backgroundImage:
-              "radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--bg-surface) 80%, var(--bg-canvas)), var(--bg-canvas) 72%)",
+              "repeating-conic-gradient(var(--bg-sunken) 0% 25%, var(--bg-canvas) 0% 50%)",
+            backgroundSize: "16px 16px",
           }}
         />
 

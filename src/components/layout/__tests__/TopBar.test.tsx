@@ -24,6 +24,10 @@ describe("TopBar (Blender-style)", () => {
     expect(screen.getByRole("button", { name: "Window" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Help" })).toBeInTheDocument();
 
+    const workspaceTab = screen.getByTestId("workspace-tab-video-editing");
+    expect(workspaceTab).toHaveTextContent("Video Editing");
+    expect(workspaceTab).toHaveAttribute("aria-selected", "true");
+
     fireEvent.click(screen.getByRole("button", { name: /Export/i }));
     expect(onOpenExport).toHaveBeenCalledTimes(1);
 

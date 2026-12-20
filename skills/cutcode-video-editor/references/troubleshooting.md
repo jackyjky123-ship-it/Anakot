@@ -9,19 +9,30 @@ every JSON edit (mentally or with a tool):
 - [ ] Valid JSON (no trailing commas, comments, `NaN`/`Infinity`, single quotes).
 - [ ] All keys are **camelCase**: `rootDir`, `timelineStart`, `sourcePath`,
       `sourceIn`, `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`,
-      `waveformPeaks`, `keyframes`, `propSchema`, `defaultDuration`,
+      `waveformPeaks`, `keyframes`, `stripType`, `blendMode`, `colorTag`,
+      `flipX`, `flipY`, `wrapWidth`, `propSchema`, `defaultDuration`,
       `modulePath`, `defaultValue`, `createdAt`, `updatedAt`. Wrong-case keys
-      (`timeline_start`, `motion_module`, ...) are silently ignored or cause
-      deserialization/default issues.
+      (`timeline_start`, `motion_module`, `strip_type`, `blend_mode`, ...) are
+      silently ignored or cause deserialization/default issues.
 - [ ] `id` and `name` non-empty; `rootDir` still points at the project folder;
       `width`, `height` > 0; `fps` > 0 (finite); `version` stays `"1.0.0"`.
-- [ ] Track ids unique; clip ids unique (including newly split clips, which
-      need fresh ids like `clip-name-b` or a uuid suffix).
-- [ ] Every `clip.trackId` exists in `tracks`; `clip.kind` matches the track's
-      `kind` (`a_cut`, `b_cut`, `voice`, `motion_gfx`).
+- [ ] Track ids, clip ids, modifier ids, and marker ids are unique (including
+      newly split clips, which need fresh ids like `clip-name-b` or a uuid
+      suffix).
+- [ ] Every `clip.trackId` exists in `tracks`; `track.kind`/`clip.kind` is one
+      of `"a_cut"`, `"b_cut"`, `"voice"`, `"motion_gfx"`, `"channel"`;
+      `track.channel` (when set) is a positive integer `>= 1`.
+- [ ] `stripType`, `blendMode`, `effect.type`, `effect.transition`,
+      `modifiers[].type`, `filter`, `colorTag`, `text.align`, and `text.valign`
+      use exact wire values from `references/sequencer-and-effects.md`.
+- [ ] Effect strips sit on a channel strictly above their lower-channel input
+      strip(s) (1 input for `glow`/`gaussian_blur`/`speed`; 2 inputs for all
+      other effect types).
+- [ ] Locked clips (`locked: true`) and clips on locked tracks
+      (`track.locked: true`) were not modified or deleted unintentionally.
 - [ ] `timelineStart >= 0`, `duration > 0` (UI minimum 0.05s, practical),
       `sourceIn >= 0`; for media clips do not exceed real duration when
-      `sourceDuration` is known.
+      `sourceDuration` is known; `markers[].time >= 0`.
 - [ ] `motion_gfx` clips have `motionModule` pointing to a real `motion/*.ts`
       file (e.g. `"motion/my-title.ts"`); `props` values are string/number/
       boolean only.
@@ -78,7 +89,11 @@ still write `easing` explicitly for clarity.)
 | Media unavailable | `sourcePath` points to missing/renamed file, wrong relative folder, or unsupported path | Use relative path under `assets/a-cut/`, `assets/b-cut/`, `assets/voice/`; verify file exists; preserve case |
 | Audio missing in preview | Track/clip muted, store volume 0, voice clip no `sourcePath`/missing file | Check `track.muted`, `clip.muted`, `volume`, `muted`, file existence |
 | Exported MP4 missing audio for a clip | Clip muted, track muted, video has no audio stream (auto-muted), or `sourcePath` missing | Unmute; ensure source has audio; verify file exists |
-| Exported MP4 does not show A/B transform or crossfade | Exporter ignores A/B transforms/keyframes and volume keyframes | Use `motion_gfx` overlays for exported transitions/frames; keep A/B transforms preview-only; use static volume + fades for export audio |
+| Exported MP4 does not show A/B transform or crossfade | Legacy manifests (no sequencer extensions) ignore static A/B transforms; animated non-motion keyframes (transform/opacity/volume) are preview-only in both paths | Use a native `effect` strip (`crossfade`/`wipe`) on a higher channel or a `motion_gfx` overlay for exported transitions; use extended sequencer fields (`blendMode`, `crop`, `modifiers`, `channel` track) for exported static transforms; use static `volume` + `fadeIn`/`fadeOut` for export audio |
+| `blendMode` ignored or effect/modifier disappears on load | Misspelled or unsupported `blendMode`, `effect.type`, `stripType`, or `modifiers[].type` — tolerant deserialization drops invalid enum values (`blendMode` falls back to `"normal"`, invalid `effect` becomes `null`, invalid modifier items are dropped) | Check exact snake_case/lowercase wire values in `references/sequencer-and-effects.md` (`alpha_over`, `soft_light`, `gamma_cross`, `gaussian_blur`, `brightness_contrast`, etc.) |
+| Effect strip does nothing / lower strips draw pass-through | Effect strip is missing required lower-channel input(s) (`channel < effectChannel`), references a hidden track, points `input1`/`input2` at a strip on the same or higher channel, or lacks 2 inputs for a two-input effect | Move the effect strip to a higher `channel` than its input(s); verify inputs are active/overlapping and not hidden; set explicit `input1` (and `input2` for two-input effects) to valid lower-channel clip IDs |
+| Studio rejects edit or user expects locked strip preserved | Clip has `locked: true` or its track has `locked: true` | Do not modify, move, trim, or delete locked clips/tracks unless the user explicitly asks to unlock them first |
+| Exported text, wipe, glow, blur, or color mix differs slightly from preview | Known FFmpeg export approximations: `drawtext` uses `font=Sans` + estimated wrapping (`0.55 * size`) and ignores `shadow.blur`; `gamma_cross` uses sRGB `fade`; `wipe` `single`/`double` angles snap to 90° quadrants; `color_mix` without `power` defaults to `0.5`; `gblur` sigma is `blur / 2` | Set `effect.power` explicitly on `color_mix`; use 0°/90°/180°/270° wipe angles for exact parity; keep text margins generous; inform the user of documented approximations (see `references/sequencer-and-effects.md` §9) |
 | Project fails to open after manual edit | Invalid JSON or validation error (empty id/name/rootDir, zero width/height, bad fps, duplicate track/clip id, unknown trackId, negative start/duration) | Re-read file, fix reported issue; validate JSON; restore from backup/temp if needed |
 | Watch/reload not picking up changes | File written non-atomically or watcher ignores path; motion edits only trigger `motion:file-changed`; `project.json` triggers reload | Save `project.json` atomically; keep motion files under `motion/` with `.ts`/`.tsx`; refresh/reopen if needed |
 

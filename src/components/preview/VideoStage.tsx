@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -12,11 +13,24 @@ import { useEditorStore } from "../../store/useEditorStore";
 import type { Clip, ProjectManifest } from "../../types/project";
 import { resolveClipStateAtTime } from "../../engine/keyframes";
 import { renderMotion } from "../../engine/motionRunner";
-import { resolveActiveClips as resolveSequencerActiveClips } from "../../engine/sequencer";
+import {
+  CanvasBufferPool,
+  computePreviewBufferSize,
+  renderCompositedFrame,
+  resolveMotionSource,
+} from "../../engine/compositor";
+import {
+  evaluateFrame,
+  resolveActiveClips as resolveSequencerActiveClips,
+  stripTypeOf,
+  type EvaluatedFrame,
+  type EvaluatedLayer,
+} from "../../engine/sequencer";
 import { getTimelineDuration } from "../../engine/timelineOps";
-import { BUILTIN_TEMPLATES } from "../../templates/builtinTemplates";
 import { convertFileSrc } from "../../lib/tauriBridge";
 import type { ZoomMode } from "./TransportBar";
+
+export { resolveMotionSource };
 
 export type AspectRatioPreset = "16:9" | "9:16" | "1:1";
 export type AspectRatioOption = AspectRatioPreset | "project";
@@ -101,92 +115,6 @@ export function isClipOnHiddenTrack(
   return Boolean(track?.hidden);
 }
 
-function basename(path: string): string {
-  const parts = path.replace(/\\/g, "/").split("/");
-  return parts[parts.length - 1] || path;
-}
-
-function stripExtension(name: string): string {
-  return name.replace(/\.(ts|tsx|js|jsx)$/i, "");
-}
-
-/**
- * Resolve the TypeScript source for a motion_gfx clip.
- * Looks in the explicit `motionSources` map first, then manifest template
- * metadata and finally the built-in templates.
- */
-export function resolveMotionSource(
-  clip: Clip,
-  motionSources?: Record<string, string>,
-  manifest?: ProjectManifest | null
-): string | null {
-  const modulePath = clip.motionModule?.trim();
-  if (!modulePath) return null;
-  const normalized = modulePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  const base = basename(normalized);
-  const stem = stripExtension(base);
-
-  if (motionSources) {
-    const candidateKeys = [
-      modulePath,
-      normalized,
-      base,
-      stem,
-      `motion/${base}`,
-      `motion/${stem}.ts`,
-    ];
-    for (const key of candidateKeys) {
-      const direct = motionSources[key];
-      if (typeof direct === "string" && direct.trim().length > 0) {
-        return direct;
-      }
-    }
-    for (const [key, value] of Object.entries(motionSources)) {
-      const normalizedKey = key.replace(/\\/g, "/").replace(/^\.\//, "");
-      if (
-        normalizedKey === normalized &&
-        typeof value === "string" &&
-        value.trim().length > 0
-      ) {
-        return value;
-      }
-    }
-  }
-
-  if (manifest) {
-    const meta = manifest.templates.find((template) => {
-      if (!template) return false;
-      const metaPath = template.modulePath
-        ? template.modulePath.replace(/\\/g, "/").replace(/^\.\//, "")
-        : "";
-      return (
-        metaPath === normalized ||
-        (metaPath !== "" && basename(metaPath) === base) ||
-        template.id === modulePath ||
-        template.id === stem
-      );
-    });
-    if (meta && typeof meta.source === "string" && meta.source.trim().length > 0) {
-      return meta.source;
-    }
-  }
-
-  const builtin = BUILTIN_TEMPLATES.find((template) => {
-    const templatePath = template.modulePath.replace(/^\.\//, "");
-    return (
-      templatePath === normalized ||
-      templatePath === `motion/${normalized}` ||
-      templatePath === `motion/${base}` ||
-      templatePath === `motion/${stem}.ts` ||
-      basename(templatePath) === base ||
-      template.id === modulePath ||
-      template.id === normalized ||
-      template.id === stem
-    );
-  });
-  return builtin?.source ?? null;
-}
-
 function drawDashedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -250,6 +178,71 @@ function drawSafeZones(
       ctx.restore();
     } catch {
       // ignore
+    }
+  }
+}
+
+/**
+ * Draw the amber selection outline for selected active clips on top of the
+ * composited frame. Mirrors the outline previously drawn by `drawMotionFrame`.
+ */
+function drawSelectionOutlines(
+  ctx: CanvasRenderingContext2D,
+  manifest: ProjectManifest,
+  time: number,
+  width: number,
+  height: number,
+  selectedClipIds?: readonly string[]
+): void {
+  if (!selectedClipIds || selectedClipIds.length === 0) return;
+  const selectedSet = new Set(selectedClipIds);
+  const selectedActive = resolveActiveClips(manifest.clips, time).filter(
+    (clip) => selectedSet.has(clip.id) && !isClipOnHiddenTrack(clip, manifest)
+  );
+  for (const clip of selectedActive) {
+    const localTime = Math.max(
+      0,
+      Math.min(clip.duration, time - clip.timelineStart)
+    );
+    const resolved = resolveClipStateAtTime(clip, localTime);
+    const transform = resolved.transform;
+    let saved = false;
+    try {
+      if (typeof ctx.save !== "function") continue;
+      ctx.save();
+      saved = true;
+      ctx.globalAlpha = 1;
+      ctx.translate(
+        width / 2 + (Number.isFinite(transform.x) ? transform.x : 0),
+        height / 2 + (Number.isFinite(transform.y) ? transform.y : 0)
+      );
+      ctx.rotate(
+        ((Number.isFinite(transform.rotation) ? transform.rotation : 0) *
+          Math.PI) /
+          180
+      );
+      const scale = Number.isFinite(transform.scale) ? transform.scale : 1;
+      ctx.scale(scale, scale);
+      drawDashedRect(
+        ctx,
+        -width / 2,
+        -height / 2,
+        width,
+        height,
+        AMBER_ACCENT,
+        Math.max(2, Math.min(width, height) / 360),
+        [14, 9]
+      );
+    } catch {
+      // Selection outline drawing is best-effort.
+    } finally {
+      if (saved) {
+        try {
+          ctx.restore();
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 }
@@ -588,7 +581,9 @@ interface VideoMediaLayerProps {
   isPlaying: boolean;
   muted: boolean;
   volume: number;
-  style: CSSProperties;
+  style?: CSSProperties;
+  registerElement?: (element: HTMLVideoElement | null) => void;
+  onReady?: () => void;
   onError: () => void;
 }
 
@@ -599,6 +594,8 @@ function VideoMediaLayer({
   muted,
   volume,
   style,
+  registerElement,
+  onReady,
   onError,
 }: VideoMediaLayerProps) {
   const { ref, sync } = useMediaSync<HTMLVideoElement>({
@@ -607,22 +604,65 @@ function VideoMediaLayer({
     muted,
     volume,
   });
-  const src = convertFileSrc(clip.sourcePath ?? "");
+  const sourceElement = convertFileSrc(clip.sourcePath ?? "");
   return (
     <video
-      ref={ref}
-      src={src}
+      ref={(element) => {
+        ref.current = element;
+        registerElement?.(element);
+      }}
+      src={sourceElement}
       muted={muted}
       playsInline
       preload="auto"
-      className="absolute inset-0 h-full w-full object-cover"
+      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-0"
       style={style}
+      aria-hidden="true"
       onLoadedMetadata={sync}
-      onLoadedData={sync}
+      onLoadedData={() => {
+        sync();
+        onReady?.();
+      }}
+      onSeeked={() => {
+        sync();
+        onReady?.();
+      }}
       onCanPlay={sync}
       onError={onError}
       data-clip-id={clip.id}
       data-testid={`video-layer-${clip.id}`}
+    />
+  );
+}
+
+interface ImageMediaLayerProps {
+  clip: Clip;
+  registerElement?: (element: HTMLImageElement | null) => void;
+  onReady?: () => void;
+  onError: () => void;
+}
+
+function ImageMediaLayer({
+  clip,
+  registerElement,
+  onReady,
+  onError,
+}: ImageMediaLayerProps) {
+  const sourceElement = convertFileSrc(clip.sourcePath ?? "");
+  return (
+    <img
+      ref={(element) => {
+        registerElement?.(element);
+      }}
+      src={sourceElement}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-0"
+      onLoad={() => onReady?.()}
+      onError={onError}
+      data-clip-id={clip.id}
+      data-testid={`image-layer-${clip.id}`}
     />
   );
 }
@@ -738,6 +778,13 @@ export function VideoStage({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const mediaElementsRef = useRef<
+    Map<string, HTMLVideoElement | HTMLImageElement>
+  >(new Map());
+  const poolRef = useRef<CanvasBufferPool | null>(null);
+  if (!poolRef.current) {
+    poolRef.current = new CanvasBufferPool();
+  }
   const dragRef = useRef<{
     clipId: string;
     startClientX: number;
@@ -764,6 +811,34 @@ export function VideoStage({
   }, [canvasAvailable, onCanvasAvailabilityChange]);
   const [dragging, setDragging] = useState(false);
   const [mediaErrors, setMediaErrors] = useState<Record<string, boolean>>({});
+  const [mediaRevision, setMediaRevision] = useState(0);
+
+  const registerMediaElement = useCallback(
+    (clipId: string, element: HTMLVideoElement | HTMLImageElement | null) => {
+      if (element) {
+        mediaElementsRef.current.set(clipId, element);
+      } else {
+        mediaElementsRef.current.delete(clipId);
+      }
+    },
+    []
+  );
+
+  const handleMediaReady = useCallback(() => {
+    setMediaRevision((value) => (value + 1) % 1000000);
+  }, []);
+
+  const markMediaError = useCallback((clipId: string) => {
+    setMediaErrors((prev) =>
+      prev[clipId] ? prev : { ...prev, [clipId]: true }
+    );
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      mediaElementsRef.current.clear();
+    };
+  }, []);
 
   const dimensions = useMemo(
     () => resolveStageDimensions(manifest, aspectRatio),
@@ -900,6 +975,14 @@ export function VideoStage({
     [manifest]
   );
 
+  const clipsById = useMemo(
+    () =>
+      new Map(
+        (manifest?.clips ?? []).map((clip) => [clip.id, clip] as const)
+      ),
+    [manifest]
+  );
+
   const activeClips = useMemo(
     () => (manifest ? resolveActiveClips(manifest.clips, currentTime) : []),
     [manifest, currentTime]
@@ -920,16 +1003,88 @@ export function VideoStage({
     [activeClips, manifest]
   );
 
-  const activeVoiceClips = useMemo(
+  const activeAudioClips = useMemo(
     () =>
       activeClips.filter(
         (clip) =>
-          clip.kind === "voice" && !isClipOnHiddenTrack(clip, manifest)
+          stripTypeOf(clip) === "sound" &&
+          Boolean(clip.sourcePath) &&
+          !isClipOnHiddenTrack(clip, manifest)
       ),
     [activeClips, manifest]
   );
 
-  // Draw the Canvas2D motion-graphics overlay + safe zones + selection.
+  // Evaluated sequencer frame: drives both the hidden media elements and the
+  // single-canvas compositor.
+  const evaluatedFrame = useMemo<EvaluatedFrame | null>(
+    () => (manifest ? evaluateFrame(manifest, currentTime) : null),
+    [manifest, currentTime]
+  );
+
+  // Unique movie/image layers in channel order; consumed effect inputs share
+  // the same strip id as their channel layer, so dedupe by strip id.
+  const mediaLayers = useMemo<EvaluatedLayer[]>(() => {
+    if (!evaluatedFrame) return [];
+    const seen = new Map<string, EvaluatedLayer>();
+    for (const channel of evaluatedFrame.channels) {
+      for (const layer of channel.layers) {
+        if (
+          layer.kind === "visual" &&
+          (layer.stripType === "movie" || layer.stripType === "image") &&
+          !seen.has(layer.stripId)
+        ) {
+          seen.set(layer.stripId, layer);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [evaluatedFrame]);
+
+  // Display size of the stage frame for the capped preview buffer size.
+  const displaySize = useMemo(() => {
+    if (containerSize.width > 0 && containerSize.height > 0) {
+      const availableWidth = Math.max(64, containerSize.width - 24);
+      const availableHeight = Math.max(64, containerSize.height - 24);
+      let scale: number;
+      if (zoom === "fit") {
+        scale = Math.max(
+          0.01,
+          Math.min(
+            availableWidth / effectiveWidth,
+            availableHeight / effectiveHeight
+          )
+        );
+      } else if (zoom === "50") {
+        scale = 0.5;
+      } else {
+        scale = 1;
+      }
+      return {
+        width: Math.max(1, Math.round(effectiveWidth * scale)),
+        height: Math.max(1, Math.round(effectiveHeight * scale)),
+      };
+    }
+    return { width: undefined as number | undefined, height: undefined as number | undefined };
+  }, [containerSize, zoom, effectiveWidth, effectiveHeight]);
+
+  const previewBufferSize = useMemo(() => {
+    const dpr =
+      typeof window !== "undefined" &&
+      typeof window.devicePixelRatio === "number" &&
+      window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+    return computePreviewBufferSize(
+      effectiveWidth,
+      effectiveHeight,
+      displaySize.width,
+      displaySize.height,
+      dpr
+    );
+  }, [effectiveWidth, effectiveHeight, displaySize.width, displaySize.height]);
+
+  // Composite the evaluated frame onto the stage canvas, then draw safe zones
+  // and selection outlines on top.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -945,9 +1100,9 @@ export function VideoStage({
     }
     setCanvasAvailable((prev) => (prev ? prev : true));
 
-    if (!manifest) {
+    if (!manifest || !evaluatedFrame) {
       try {
-        ctx.clearRect(0, 0, effectiveWidth, effectiveHeight);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
       } catch {
         // ignore
       }
@@ -960,19 +1115,53 @@ export function VideoStage({
 
     let nextDiagnostics: MotionDiagnostic[] = [];
     try {
-      nextDiagnostics = drawMotionFrame({
+      const result = renderCompositedFrame({
         ctx,
         manifest,
         time: currentTime,
-        motionSources,
         width: effectiveWidth,
         height: effectiveHeight,
-        showSafeZones,
-        selectedClipIds,
-        drawPlaceholders: true,
+        bufferWidth: previewBufferSize.width,
+        bufferHeight: previewBufferSize.height,
+        motionSources,
+        frame: evaluatedFrame,
+        pool: poolRef.current ?? undefined,
+        getMediaElement: (layer) =>
+          mediaElementsRef.current.get(layer.stripId) ?? null,
       });
+      nextDiagnostics = result.diagnostics;
     } catch {
       nextDiagnostics = [];
+    }
+
+    try {
+      ctx.save();
+      if (typeof ctx.setTransform === "function") {
+        const scaleX = previewBufferSize.width / effectiveWidth;
+        const scaleY = previewBufferSize.height / effectiveHeight;
+        ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      }
+      if (showSafeZones) {
+        drawSafeZones(ctx, effectiveWidth, effectiveHeight);
+      }
+      if (selectedClipIds.length > 0) {
+        drawSelectionOutlines(
+          ctx,
+          manifest,
+          currentTime,
+          effectiveWidth,
+          effectiveHeight,
+          selectedClipIds
+        );
+      }
+    } catch {
+      // Overlay drawing is best-effort.
+    } finally {
+      try {
+        ctx.restore();
+      } catch {
+        // ignore
+      }
     }
 
     const key = nextDiagnostics
@@ -987,12 +1176,16 @@ export function VideoStage({
     }
   }, [
     manifest,
+    evaluatedFrame,
     currentTime,
     motionSources,
     effectiveWidth,
     effectiveHeight,
+    previewBufferSize.width,
+    previewBufferSize.height,
     showSafeZones,
     selectedClipIds,
+    mediaRevision,
   ]);
 
   const selectedActiveClip = useMemo(() => {
@@ -1227,40 +1420,41 @@ export function VideoStage({
           </div>
         ) : null}
 
-        {/* A-cut / B-cut synchronized video layers */}
-        {activeVideoClips.map((clip) => {
-          const localTime = currentTime - clip.timelineStart;
-          const resolved = resolveClipStateAtTime(clip, localTime);
-          const transform = resolved.transform;
+        {/* Hidden synchronized video/image sources consumed by the canvas
+            compositor (kept mounted so decoding/seek tests keep working). */}
+        {mediaLayers.map((layer) => {
+          const clip = clipsById.get(layer.stripId);
+          if (!clip) return null;
           const track = tracksById.get(clip.trackId);
           const clipMuted = Boolean(storeMuted || track?.muted || clip.muted);
-          const clipVolume = clamp(storeVolume * resolved.volume, 0, 1);
-          const xPct = Number.isFinite(transform.x)
-            ? (transform.x / effectiveWidth) * 100
-            : 0;
-          const yPct = Number.isFinite(transform.y)
-            ? (transform.y / effectiveHeight) * 100
-            : 0;
-          const scale = Number.isFinite(transform.scale) ? transform.scale : 1;
-          const rotation = Number.isFinite(transform.rotation)
-            ? transform.rotation
-            : 0;
-          const opacity = clamp(transform.opacity, 0, 1);
-          const layerStyle: CSSProperties = {
-            opacity,
-            transform: `translate(${xPct}%, ${yPct}%) scale(${scale}) rotate(${rotation}deg)`,
-            transformOrigin: "center center",
-          };
+          const clipVolume = clamp(
+            storeVolume *
+              (Number.isFinite(layer.state.volume) ? layer.state.volume : 1),
+            0,
+            1
+          );
           const sourceTime = Math.max(
             0,
-            clip.sourceIn + (currentTime - clip.timelineStart)
+            (Number.isFinite(clip.sourceIn) ? clip.sourceIn : 0) +
+              layer.localTime
           );
           const hasSource =
             Boolean(clip.sourcePath) && !mediaErrors[clip.id];
-          const trackColor =
-            clip.kind === "b_cut" ? "var(--track-bcut)" : "var(--track-acut)";
 
           if (hasSource) {
+            if (layer.stripType === "image") {
+              return (
+                <ImageMediaLayer
+                  key={clip.id}
+                  clip={clip}
+                  registerElement={(element) =>
+                    registerMediaElement(clip.id, element)
+                  }
+                  onReady={handleMediaReady}
+                  onError={() => markMediaError(clip.id)}
+                />
+              );
+            }
             return (
               <VideoMediaLayer
                 key={clip.id}
@@ -1269,22 +1463,36 @@ export function VideoStage({
                 isPlaying={isPlaying}
                 muted={clipMuted}
                 volume={clipVolume}
-                style={layerStyle}
-                onError={() =>
-                  setMediaErrors((prev) =>
-                    prev[clip.id] ? prev : { ...prev, [clip.id]: true }
-                  )
+                style={{ opacity: 0 }}
+                registerElement={(element) =>
+                  registerMediaElement(clip.id, element)
                 }
+                onReady={handleMediaReady}
+                onError={() => markMediaError(clip.id)}
               />
             );
           }
+
+          const trackColor =
+            clip.kind === "b_cut"
+              ? "var(--track-bcut)"
+              : clip.kind === "a_cut"
+                ? "var(--track-acut)"
+                : "var(--accent-blue)";
+          const label =
+            clip.kind === "b_cut"
+              ? "B-Cut"
+              : clip.kind === "a_cut"
+                ? "A-Cut"
+                : layer.stripType === "image"
+                  ? "Image"
+                  : "Media";
 
           return (
             <div
               key={clip.id}
               className="absolute inset-0 flex flex-col items-center justify-center gap-1"
               style={{
-                ...layerStyle,
                 backgroundImage: `linear-gradient(135deg, color-mix(in srgb, ${trackColor} 22%, var(--bg-canvas)), var(--bg-canvas) 70%)`,
               }}
               data-testid={`video-placeholder-${clip.id}`}
@@ -1296,7 +1504,7 @@ export function VideoStage({
                   color: trackColor,
                 }}
               >
-                {clip.kind === "b_cut" ? "B-Cut" : "A-Cut"}
+                {label}
               </span>
               <span
                 className="max-w-[80%] truncate text-xs font-medium"
@@ -1311,8 +1519,8 @@ export function VideoStage({
           );
         })}
 
-        {/* Voice audio layers (hidden, synchronized) */}
-        {activeVoiceClips.map((clip) => {
+        {/* Audio layers (sound strips / legacy voice, hidden and synced) */}
+        {activeAudioClips.map((clip) => {
           if (!clip.sourcePath) return null;
           const localTime = currentTime - clip.timelineStart;
           const resolved = resolveClipStateAtTime(clip, localTime);
@@ -1335,11 +1543,11 @@ export function VideoStage({
           );
         })}
 
-        {/* 60fps Canvas2D motion-graphics overlay */}
+        {/* Single-canvas preview compositor (all visual strips, overlays) */}
         <canvas
           ref={canvasRef}
-          width={effectiveWidth}
-          height={effectiveHeight}
+          width={previewBufferSize.width}
+          height={previewBufferSize.height}
           className="absolute inset-0 h-full w-full"
           style={{
             touchAction: "none",

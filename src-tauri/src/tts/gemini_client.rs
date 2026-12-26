@@ -8,7 +8,7 @@
 //! mode `0600`).
 
 use crate::models::tts::{TtsApiKeyStatus, TtsKeySource, TtsModelId, TtsVoiceName};
-use crate::tts::wav_stitcher::{normalize_pcm_or_wav, TTS_SAMPLE_RATE};
+use crate::tts::wav_stitcher::normalize_pcm_or_wav;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -91,30 +91,55 @@ impl fmt::Display for GeminiError {
 
 impl std::error::Error for GeminiError {}
 
-/// Build the JSON request body for one Interactions TTS call.
+/// Build the JSON request body for one Gemini 3.8 TTS Interactions API call.
+///
+/// Uses the official v1beta Interactions schema:
+/// - `input`: structured `user_input` turn with optional `speech_metadata` style
+/// - `response_format`: `{ "type": "audio" }`
+/// - `generation_config.speech_config`: array of `{ "voice": "<name>" }`
+///
+/// Language is intentionally omitted so Gemini 3.8 TTS auto-detects Khmer,
+/// English, and all 130+ supported languages automatically.
 pub fn build_request_body(
     model: TtsModelId,
     voice: TtsVoiceName,
     text: &str,
     style_prompt: Option<&str>,
 ) -> Value {
-    let mut body = json!({
-        "model": model_wire_id(model),
-        "input": text,
-        "response_modalities": ["AUDIO"],
-        "generation_config": {
-            "speech_config": {
-                "voice": voice_wire_name(voice),
-                "language_code": "en-US",
-                "sample_rate_hertz": TTS_SAMPLE_RATE,
-            }
-        }
-    });
-
+    let mut text_part = Map::new();
+    text_part.insert("type".to_string(), json!("text"));
+    text_part.insert("text".to_string(), json!(text));
     if let Some(style) = style_prompt.map(str::trim).filter(|s| !s.is_empty()) {
-        body["system_instruction"] = json!(style);
+        text_part.insert(
+            "annotations".to_string(),
+            json!([
+                {
+                    "type": "speech_metadata",
+                    "style": style,
+                }
+            ]),
+        );
     }
-    body
+
+    json!({
+        "model": model_wire_id(model),
+        "input": [
+            {
+                "type": "user_input",
+                "content": [Value::Object(text_part)],
+            }
+        ],
+        "response_format": {
+            "type": "audio",
+        },
+        "generation_config": {
+            "speech_config": [
+                {
+                    "voice": voice_wire_name(voice),
+                }
+            ]
+        }
+    })
 }
 
 /// Create a reqwest client configured with a sensible timeout.
@@ -694,7 +719,7 @@ pub fn save_api_key(api_key: &str) -> Result<TtsApiKeyStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::wav_stitcher::{encode_wav, is_riff_wav, parse_wav};
+    use crate::tts::wav_stitcher::{encode_wav, is_riff_wav, parse_wav, TTS_SAMPLE_RATE};
     use base64::engine::general_purpose::STANDARD;
 
     fn sample_wav_bytes() -> Vec<u8> {
@@ -705,15 +730,34 @@ mod tests {
     fn request_body_includes_model_voice_text_and_style() {
         let body = build_request_body(
             TtsModelId::Gemini38FlashLiteTts,
-            TtsVoiceName::Kore,
+            TtsVoiceName::Charon,
             "Hello <short pause> world",
             Some("warm narrator"),
         );
         assert_eq!(body["model"], "gemini-3.8-flash-lite-tts");
-        assert_eq!(body["input"], "Hello <short pause> world");
-        assert_eq!(body["response_modalities"][0], "AUDIO");
-        assert_eq!(body["generation_config"]["speech_config"]["voice"], "Kore");
-        assert_eq!(body["system_instruction"], "warm narrator");
+        assert_eq!(body["input"][0]["type"], "user_input");
+        assert_eq!(body["input"][0]["content"][0]["type"], "text");
+        assert_eq!(
+            body["input"][0]["content"][0]["text"],
+            "Hello <short pause> world"
+        );
+        assert_eq!(
+            body["input"][0]["content"][0]["annotations"][0]["type"],
+            "speech_metadata"
+        );
+        assert_eq!(
+            body["input"][0]["content"][0]["annotations"][0]["style"],
+            "warm narrator"
+        );
+        assert_eq!(body["response_format"]["type"], "audio");
+        assert!(body.get("response_modalities").is_none());
+        assert_eq!(
+            body["generation_config"]["speech_config"][0]["voice"],
+            "Charon"
+        );
+        assert!(body["generation_config"]["speech_config"][0]
+            .get("language_code")
+            .is_none());
 
         let body_no_style = build_request_body(
             TtsModelId::Gemini38FlashTts,
@@ -722,7 +766,9 @@ mod tests {
             Some("   "),
         );
         assert_eq!(body_no_style["model"], "gemini-3.8-flash-tts");
-        assert!(body_no_style.get("system_instruction").is_none());
+        assert!(body_no_style["input"][0]["content"][0]
+            .get("annotations")
+            .is_none());
     }
 
     #[test]

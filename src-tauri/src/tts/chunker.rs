@@ -27,7 +27,7 @@ impl Token {
 }
 
 fn is_sentence_terminator(ch: char) -> bool {
-    matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '\n' | '…')
+    matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | '\n' | '…' | '។' | '៕')
 }
 
 fn is_closing_char(ch: char) -> bool {

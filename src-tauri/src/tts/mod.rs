@@ -28,21 +28,16 @@ use quota_cache::{CacheMetadata, CachedAudio};
 use std::path::{Path, PathBuf};
 use wav_stitcher::{extract_wav_peaks, stitch_wav_chunks, wav_duration_sec};
 
-/// Resolve `project_root` to an absolute path (without requiring it to exist).
+/// Resolve `project_root` to an absolute path outside the source tree for
+/// relative roots (matching the agent workspace cache directory so demo TTS
+/// audio and quota files never land inside `src-tauri/`).
 pub fn resolve_project_root(project_root: &str) -> Result<PathBuf, String> {
     let trimmed = project_root.trim();
     if trimmed.is_empty() {
         return Err("projectRoot cannot be empty".to_string());
     }
-    let path = PathBuf::from(trimmed);
-    let absolute = if path.is_absolute() {
-        path
-    } else {
-        std::env::current_dir()
-            .map_err(|err| format!("failed to resolve current directory: {err}"))?
-            .join(path)
-    };
-    Ok(std::fs::canonicalize(&absolute).unwrap_or(absolute))
+    let resolved = crate::agents::dispatcher::resolve_project_workspace(trimmed);
+    Ok(std::fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
 fn cached_response(

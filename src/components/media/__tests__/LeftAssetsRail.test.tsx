@@ -1,14 +1,22 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { layoutText } from "../../../engine/compositor";
-import { importMedia, openFileDialog } from "../../../lib/tauriBridge";
+import {
+  importMedia,
+  openFileDialog,
+  ttsGetApiKeyStatus,
+} from "../../../lib/tauriBridge";
 import {
   useEditorStore,
   type TextPresetKind,
 } from "../../../store/useEditorStore";
 import { createDemoManifest } from "../../../templates/demoProject";
 import { LeftAssetsRail } from "../LeftAssetsRail";
+import {
+  AI_VOICEOVER_STARTER_PROMPT,
+  TTS_KEY_UPDATED_EVENT,
+} from "../VoiceTab";
 
 vi.mock("../../../lib/tauriBridge", async (importOriginal) => {
   const actual =
@@ -17,11 +25,16 @@ vi.mock("../../../lib/tauriBridge", async (importOriginal) => {
     ...actual,
     openFileDialog: vi.fn(),
     importMedia: vi.fn(actual.importMedia),
+    ttsGetApiKeyStatus: vi.fn(async () => ({
+      configured: false,
+      source: "none" as const,
+    })),
   };
 });
 
 const mockedOpenFileDialog = vi.mocked(openFileDialog);
 const mockedImportMedia = vi.mocked(importMedia);
+const mockedTtsGetApiKeyStatus = vi.mocked(ttsGetApiKeyStatus);
 
 describe("LeftAssetsRail (Media Bin, Text, Templates, Voice)", () => {
   beforeEach(() => {
@@ -29,6 +42,11 @@ describe("LeftAssetsRail (Media Bin, Text, Templates, Voice)", () => {
     useEditorStore.getState().loadProject(createDemoManifest());
     mockedOpenFileDialog.mockReset();
     mockedImportMedia.mockReset();
+    mockedTtsGetApiKeyStatus.mockReset();
+    mockedTtsGetApiKeyStatus.mockResolvedValue({
+      configured: false,
+      source: "none",
+    });
     mockedImportMedia.mockImplementation(async (_root, sourcePath, targetKind) => ({
       assetPath: sourcePath,
       relativePath: `assets/${targetKind}/${sourcePath.split(/[\\/]/).pop() || "media.mp4"}`,
@@ -187,16 +205,89 @@ describe("LeftAssetsRail (Media Bin, Text, Templates, Voice)", () => {
     );
   });
 
-  it("opens the Gemini TTS Speech modal from the Voice tab", () => {
+  it("opens the Gemini TTS Speech modal from the Voice tab and shows unconfigured key prompt", async () => {
     const onOpenSpeech = vi.fn();
+    mockedTtsGetApiKeyStatus.mockResolvedValueOnce({
+      configured: false,
+      source: "none",
+    });
     render(<LeftAssetsRail onOpenSpeech={onOpenSpeech} />);
 
     fireEvent.click(screen.getByRole("tab", { name: "Voice" }));
     expect(screen.getByTestId("voice-tab")).toBeInTheDocument();
 
+    expect(
+      await screen.findByText(
+        /Add your Gemini API key in Speech Settings to enable manual & AI voiceovers\./i
+      )
+    ).toBeInTheDocument();
+
     fireEvent.click(
       screen.getByRole("button", { name: /Generate Speech \(TTS\)/i })
     );
     expect(onOpenSpeech).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Gemini TTS Ready badge when configured, never leaks raw or masked API keys, and refreshes on update event", async () => {
+    mockedTtsGetApiKeyStatus
+      .mockResolvedValueOnce({
+        configured: false,
+        source: "none",
+      })
+      .mockResolvedValueOnce({
+        configured: true,
+        source: "secrets_file",
+        maskedKey: "AIzaSySuperSecret9999",
+      });
+
+    render(<LeftAssetsRail onOpenSpeech={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Voice" }));
+
+    expect(
+      await screen.findByText(/Add your Gemini API key in Speech Settings/i)
+    ).toBeInTheDocument();
+
+    // Simulate SpeechModal saving the API key
+    act(() => {
+      window.dispatchEvent(new CustomEvent(TTS_KEY_UPDATED_EVENT));
+    });
+
+    expect(
+      await screen.findByText("Gemini TTS Ready — shared with AI Assistant")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Your API key stays encrypted/local and is never exposed to AI prompts."
+      )
+    ).toBeInTheDocument();
+
+    // Zero raw/masked API key leak in DOM
+    const voiceTabText = screen.getByTestId("voice-tab").textContent ?? "";
+    expect(voiceTabText).not.toContain("AIza");
+    expect(voiceTabText).not.toContain("SuperSecret");
+  });
+
+  it("triggers requestAiPrompt when clicking Ask AI to Generate Voiceover without exposing any key", async () => {
+    mockedTtsGetApiKeyStatus.mockResolvedValueOnce({
+      configured: true,
+      source: "env",
+      maskedKey: "AIza...1234",
+    });
+
+    render(<LeftAssetsRail onOpenSpeech={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Voice" }));
+
+    await screen.findByText("Gemini TTS Ready — shared with AI Assistant");
+
+    const beforeNonce = useEditorStore.getState().rightPanelOpenNonce;
+    fireEvent.click(
+      screen.getByRole("button", { name: /Ask AI to Generate Voiceover/i })
+    );
+
+    const state = useEditorStore.getState();
+    expect(state.rightPanelTab).toBe("chat");
+    expect(state.rightPanelOpenNonce).toBe(beforeNonce + 1);
+    expect(state.pendingAiPrompt?.text).toBe(AI_VOICEOVER_STARTER_PROMPT);
+    expect(state.pendingAiPrompt?.text).not.toContain("AIza");
   });
 });

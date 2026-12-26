@@ -41,6 +41,7 @@ export interface ChatEntry {
 
 export const STARTER_PROMPTS: readonly string[] = [
   "Tighten pacing & cut dead air under the playhead",
+  "Generate voiceover with Charon & sync captions",
   "Add a hook title & readable captions in safe zones",
   "Match the style and pacing of my reference video",
   "Drop a lower third & marker at the playhead",

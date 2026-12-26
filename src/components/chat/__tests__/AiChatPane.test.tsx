@@ -994,4 +994,20 @@ describe("AiChatPane", () => {
     });
     expect(textarea.value).toBe("Add captions");
   });
+
+  it("renders the AI voiceover starter prompt chip in the empty state and populates the composer", async () => {
+    const user = userEvent.setup();
+    render(<AiChatPane />);
+
+    const chip = await screen.findByRole("button", {
+      name: "Generate voiceover with Charon & sync captions",
+    });
+    expect(chip).toBeInTheDocument();
+
+    await user.click(chip);
+    const textarea = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
+    expect(textarea.value).toBe(
+      "Generate voiceover with Charon & sync captions"
+    );
+  });
 });

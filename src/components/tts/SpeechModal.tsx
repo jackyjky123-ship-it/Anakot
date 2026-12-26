@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   KeyRound,
   Loader2,
+  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
@@ -298,6 +299,7 @@ export function SpeechModal({
       setApiKeyStatus(status);
       setApiKeyInput("");
       setKeyMessage("API key saved.");
+      window.dispatchEvent(new CustomEvent("anakot:tts-key-updated"));
     } catch (err) {
       if (!mountedRef.current) return;
       setKeyError(getErrorMessage(err));
@@ -735,6 +737,20 @@ export function SpeechModal({
                   {keyMessage}
                 </p>
               ) : null}
+              <p
+                data-testid="tts-api-key-security-note"
+                className="mt-2 flex items-start gap-1.5 text-[10px] leading-snug text-[var(--text-secondary)]"
+              >
+                <ShieldCheck
+                  size={12}
+                  aria-hidden="true"
+                  className="mt-0.5 shrink-0 text-[var(--accent-success)]"
+                />
+                <span>
+                  Powers both manual Speech generation and the AI Assistant —
+                  your raw key is never exposed to AI prompts or project files.
+                </span>
+              </p>
             </div>
           </div>
 

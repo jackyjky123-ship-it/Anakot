@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::models::agent::{
-    AgentPromptRequest, AiProviderId, AiProviderInfo,
+    AgentPromptRequest, AiModelInfo, AiProviderId, AiProviderInfo,
 };
 use dispatcher::RunRegistry;
 use pty_manager::{PtyManager, PtySpawnRequest};
@@ -74,6 +74,60 @@ pub fn detect_ai_providers(
     custom_paths: Option<HashMap<String, String>>,
 ) -> Result<Vec<AiProviderInfo>, String> {
     Ok(providers::detect_providers(custom_paths.as_ref()))
+}
+
+/// Models offered by a provider account. Queries the live CLI catalog when the
+/// provider supports it and falls back to the curated catalog otherwise.
+#[tauri::command]
+pub fn list_ai_models(
+    provider_id: AiProviderId,
+    custom_binary_path: Option<String>,
+) -> Result<Vec<AiModelInfo>, String> {
+    Ok(providers::list_models(
+        provider_id,
+        custom_binary_path.as_deref(),
+    ))
+}
+
+/// Start the provider's guided account sign-in inside a hidden PTY. The UI
+/// streams the output through the existing PTY events and renders a clean
+/// sign-in flow instead of exposing the terminal.
+#[tauri::command]
+pub fn agent_provider_login(
+    app: AppHandle,
+    state: State<'_, AgentState>,
+    session_id: String,
+    provider_id: AiProviderId,
+    custom_binary_path: Option<String>,
+    target: Option<String>,
+) -> Result<(), String> {
+    let binary = providers::resolve_binary(provider_id, custom_binary_path.as_deref())?;
+    let args = providers::build_login_args(provider_id, target.as_deref());
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|path| path.is_dir())
+        .or_else(|| dirs::home_dir().filter(|path| path.is_dir()))
+        .or_else(|| std::env::temp_dir().canonicalize().ok())
+        .ok_or_else(|| "Could not resolve a working directory for sign-in".to_string())?;
+
+    let output_app = app.clone();
+    let exit_app = app;
+    state.pty.spawn(
+        PtySpawnRequest {
+            session_id,
+            cwd,
+            program: binary.to_string_lossy().into_owned(),
+            args,
+            cols: 120,
+            rows: 32,
+        },
+        move |event| {
+            let _ = output_app.emit(EVENT_AGENT_PTY_OUTPUT, event);
+        },
+        move |event| {
+            let _ = exit_app.emit(EVENT_AGENT_PTY_EXIT, event);
+        },
+    )
 }
 
 #[tauri::command]

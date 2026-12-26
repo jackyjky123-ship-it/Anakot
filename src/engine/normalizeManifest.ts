@@ -10,6 +10,7 @@ import {
   WIPE_TRANSITIONS,
   type BlendMode,
   type Clip,
+  type ColorRgbTuple,
   type EffectStripType,
   type Marker,
   type ProjectManifest,
@@ -52,9 +53,24 @@ const IMAGE_EXTENSIONS = [
 
 const MIN_DURATION = 0.001;
 const MIN_SCALE = 0.001;
+const SOUND_OFFSET_MIN = -10;
+const SOUND_OFFSET_MAX = 10;
+/** Color-balance/curves channel tuples clamp to `[0, 2]` with neutral `1`. */
+const MODIFIER_RGB_MIN = 0;
+const MODIFIER_RGB_MAX = 2;
+const DEFAULT_MODIFIER_RGB: ColorRgbTuple = [1, 1, 1];
+const EQ_BAND_MIN = -12;
+const EQ_BAND_MAX = 12;
+const EQ_MIN_BANDS = 3;
+const HEX_COLOR_RE =
+  /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 function isPositiveInt(value: unknown): value is number {
@@ -219,6 +235,32 @@ function normalizeText(text: TextStripData | undefined): TextStripData | undefin
   return normalized;
 }
 
+function normalizeRgbTuple(value: unknown): ColorRgbTuple {
+  if (!Array.isArray(value)) return [...DEFAULT_MODIFIER_RGB] as ColorRgbTuple;
+  const tuple: ColorRgbTuple = [...DEFAULT_MODIFIER_RGB] as ColorRgbTuple;
+  for (let i = 0; i < 3; i++) {
+    const entry = value[i];
+    tuple[i] = isFiniteNumber(entry)
+      ? clamp(entry, MODIFIER_RGB_MIN, MODIFIER_RGB_MAX)
+      : DEFAULT_MODIFIER_RGB[i];
+  }
+  return tuple;
+}
+
+function normalizeEqBands(value: unknown): number[] {
+  const bands: number[] = [];
+  if (Array.isArray(value)) {
+    for (const raw of value) {
+      bands.push(
+        isFiniteNumber(raw) ? clamp(raw, EQ_BAND_MIN, EQ_BAND_MAX) : 0
+      );
+    }
+  }
+  // Keep at least three bands (low/mid/high); extra bands are preserved.
+  while (bands.length < EQ_MIN_BANDS) bands.push(0);
+  return bands;
+}
+
 function normalizeModifiers(
   modifiers: readonly StripModifier[] | undefined
 ): StripModifier[] | undefined {
@@ -230,28 +272,82 @@ function normalizeModifiers(
     if (typeof mod.type !== "string" || !MODIFIER_TYPE_SET.has(mod.type)) {
       continue;
     }
+    // Required stable identifier; invalid modifiers are dropped.
+    if (typeof mod.id !== "string") continue;
+    const id = mod.id.trim();
+    if (id.length === 0) continue;
+
     const next: StripModifier = {
       ...mod,
+      id,
       type: mod.type as StripModifierType,
+      enabled: typeof mod.enabled === "boolean" ? mod.enabled : true,
     };
-    if (next.brightness !== undefined) {
-      next.brightness = Number.isFinite(next.brightness)
-        ? clamp(next.brightness, -1, 1)
-        : 0;
+
+    if (mod.name !== undefined) {
+      if (typeof mod.name === "string" && mod.name.trim().length > 0) {
+        next.name = mod.name.trim();
+      } else {
+        delete next.name;
+      }
     }
-    if (next.contrast !== undefined) {
-      next.contrast = Number.isFinite(next.contrast)
-        ? clamp(next.contrast, -100, 100)
-        : 0;
-    }
-    if (next.blur !== undefined) {
-      next.blur = Number.isFinite(next.blur) ? clamp(next.blur, 0, 100) : 0;
-    }
-    if (next.maskInfluence !== undefined) {
-      next.maskInfluence = Number.isFinite(next.maskInfluence)
-        ? clamp(next.maskInfluence, 0, 1)
+
+    if (mod.maskInfluence !== undefined) {
+      next.maskInfluence = isFiniteNumber(mod.maskInfluence)
+        ? clamp(mod.maskInfluence, 0, 1)
         : 1;
     }
+    if (mod.brightness !== undefined) {
+      next.brightness = isFiniteNumber(mod.brightness)
+        ? clamp(mod.brightness, -1, 1)
+        : 0;
+    }
+    if (mod.contrast !== undefined) {
+      next.contrast = isFiniteNumber(mod.contrast)
+        ? clamp(mod.contrast, -100, 100)
+        : 0;
+    }
+    if (mod.blur !== undefined) {
+      next.blur = isFiniteNumber(mod.blur) ? clamp(mod.blur, 0, 100) : 0;
+    }
+    if (mod.lift !== undefined) {
+      next.lift = normalizeRgbTuple(mod.lift);
+    }
+    if (mod.gamma !== undefined) {
+      next.gamma = normalizeRgbTuple(mod.gamma);
+    }
+    if (mod.gain !== undefined) {
+      next.gain = normalizeRgbTuple(mod.gain);
+    }
+    if (mod.hueShift !== undefined) {
+      next.hueShift = isFiniteNumber(mod.hueShift)
+        ? clamp(mod.hueShift, -180, 180)
+        : 0;
+    }
+    if (mod.satShift !== undefined) {
+      next.satShift = isFiniteNumber(mod.satShift)
+        ? clamp(mod.satShift, -1, 2)
+        : 0;
+    }
+    if (mod.valShift !== undefined) {
+      next.valShift = isFiniteNumber(mod.valShift)
+        ? clamp(mod.valShift, -1, 2)
+        : 0;
+    }
+    if (mod.whiteColor !== undefined) {
+      const raw =
+        typeof mod.whiteColor === "string" ? mod.whiteColor.trim() : "";
+      next.whiteColor = HEX_COLOR_RE.test(raw) ? raw : "#FFFFFF";
+    }
+    if (mod.toneKey !== undefined) {
+      next.toneKey = isFiniteNumber(mod.toneKey)
+        ? clamp(mod.toneKey, 0.01, 1)
+        : 0.18;
+    }
+    if (mod.eqBands !== undefined) {
+      next.eqBands = normalizeEqBands(mod.eqBands);
+    }
+
     kept.push(next);
   }
 
@@ -373,42 +469,111 @@ function normalizeClip(clip: Clip): Clip {
       : 1;
   }
 
+  if (clip.connectedGroupId !== undefined) {
+    if (typeof clip.connectedGroupId === "string") {
+      const trimmed = clip.connectedGroupId.trim();
+      if (trimmed.length > 0) next.connectedGroupId = trimmed;
+      else delete next.connectedGroupId;
+    } else {
+      delete next.connectedGroupId;
+    }
+  }
+
+  if (clip.reverseFrames !== undefined) {
+    if (typeof clip.reverseFrames === "boolean") {
+      next.reverseFrames = clip.reverseFrames;
+    } else {
+      delete next.reverseFrames;
+    }
+  }
+
+  if (clip.showWaveform !== undefined) {
+    if (typeof clip.showWaveform === "boolean") {
+      next.showWaveform = clip.showWaveform;
+    } else {
+      delete next.showWaveform;
+    }
+  }
+
+  if (clip.multiplyAlpha !== undefined) {
+    if (typeof clip.multiplyAlpha === "boolean") {
+      next.multiplyAlpha = clip.multiplyAlpha;
+    } else {
+      delete next.multiplyAlpha;
+    }
+  }
+
+  if (clip.soundOffset !== undefined) {
+    if (isFiniteNumber(clip.soundOffset)) {
+      next.soundOffset = clamp(
+        clip.soundOffset,
+        SOUND_OFFSET_MIN,
+        SOUND_OFFSET_MAX
+      );
+    } else {
+      delete next.soundOffset;
+    }
+  }
+
   if (clip.pan !== undefined) {
-    next.pan = Number.isFinite(clip.pan) ? clamp(clip.pan, -2, 2) : 0;
+    if (isFiniteNumber(clip.pan)) {
+      next.pan = clamp(clip.pan, -2, 2);
+    } else {
+      delete next.pan;
+    }
   }
 
   if (clip.strobe !== undefined) {
-    next.strobe = Number.isFinite(clip.strobe) ? Math.max(1, clip.strobe) : 1;
+    if (isFiniteNumber(clip.strobe)) {
+      next.strobe = Math.max(1, clip.strobe);
+    } else {
+      delete next.strobe;
+    }
   }
 
   if (clip.holdStart !== undefined) {
-    next.holdStart = Number.isFinite(clip.holdStart)
-      ? Math.max(0, clip.holdStart)
-      : 0;
+    if (isFiniteNumber(clip.holdStart)) {
+      next.holdStart = Math.max(0, clip.holdStart);
+    } else {
+      delete next.holdStart;
+    }
   }
 
   if (clip.holdEnd !== undefined) {
-    next.holdEnd = Number.isFinite(clip.holdEnd)
-      ? Math.max(0, clip.holdEnd)
-      : 0;
+    if (isFiniteNumber(clip.holdEnd)) {
+      next.holdEnd = Math.max(0, clip.holdEnd);
+    } else {
+      delete next.holdEnd;
+    }
   }
 
   if (clip.colorWidth !== undefined) {
-    next.colorWidth = Number.isFinite(clip.colorWidth)
-      ? Math.max(1, clip.colorWidth)
-      : undefined;
-    if (next.colorWidth === undefined) delete next.colorWidth;
+    if (isFiniteNumber(clip.colorWidth)) {
+      next.colorWidth = Math.max(1, clip.colorWidth);
+    } else {
+      delete next.colorWidth;
+    }
   }
 
   if (clip.colorHeight !== undefined) {
-    next.colorHeight = Number.isFinite(clip.colorHeight)
-      ? Math.max(1, clip.colorHeight)
-      : undefined;
-    if (next.colorHeight === undefined) delete next.colorHeight;
+    if (isFiniteNumber(clip.colorHeight)) {
+      next.colorHeight = Math.max(1, clip.colorHeight);
+    } else {
+      delete next.colorHeight;
+    }
   }
 
-  if (Array.isArray(clip.metaClips)) {
-    next.metaClips = clip.metaClips.map(normalizeClip);
+  if (clip.metaClips !== undefined) {
+    if (Array.isArray(clip.metaClips)) {
+      next.metaClips = clip.metaClips
+        .filter(
+          (nested): nested is Clip =>
+            Boolean(nested && typeof nested === "object")
+        )
+        .map(normalizeClip);
+    } else {
+      delete next.metaClips;
+    }
   }
 
   return next;
@@ -434,8 +599,14 @@ function normalizeMarkers(
 export function normalizeManifest(manifest: ProjectManifest): ProjectManifest {
   const next: ProjectManifest = {
     ...manifest,
-    tracks: normalizeTracks(manifest.tracks),
-    clips: manifest.clips.map(normalizeClip),
+    tracks: Array.isArray(manifest.tracks) ? normalizeTracks(manifest.tracks) : [],
+    clips: Array.isArray(manifest.clips)
+      ? manifest.clips
+          .filter(
+            (clip): clip is Clip => Boolean(clip && typeof clip === "object")
+          )
+          .map(normalizeClip)
+      : [],
   };
 
   if (manifest.markers !== undefined) {
@@ -457,35 +628,43 @@ export function normalizeManifest(manifest: ProjectManifest): ProjectManifest {
       : minEnd;
   }
 
-  if (manifest.previewRange && typeof manifest.previewRange === "object") {
-    const start = Number.isFinite(manifest.previewRange.start)
-      ? Math.max(0, manifest.previewRange.start)
-      : 0;
-    const end = Number.isFinite(manifest.previewRange.end)
-      ? Math.max(start, manifest.previewRange.end)
-      : start;
-    next.previewRange = {
-      enabled: Boolean(manifest.previewRange.enabled),
-      start,
-      end,
-    };
+  if (manifest.previewRange !== undefined) {
+    if (manifest.previewRange && typeof manifest.previewRange === "object") {
+      const start = Number.isFinite(manifest.previewRange.start)
+        ? Math.max(0, manifest.previewRange.start)
+        : 0;
+      const end = Number.isFinite(manifest.previewRange.end)
+        ? Math.max(start, manifest.previewRange.end)
+        : start;
+      next.previewRange = {
+        enabled: Boolean(manifest.previewRange.enabled),
+        start,
+        end,
+      };
+    } else {
+      delete next.previewRange;
+    }
   }
 
-  if (manifest.colorManagement && typeof manifest.colorManagement === "object") {
-    const rawVt = manifest.colorManagement.viewTransform;
-    const viewTransform =
-      rawVt === "agx" || rawVt === "filmic" || rawVt === "standard"
-        ? rawVt
-        : "standard";
-    next.colorManagement = {
-      viewTransform,
-      exposure: Number.isFinite(manifest.colorManagement.exposure)
-        ? clamp(manifest.colorManagement.exposure, -10, 10)
-        : 0,
-      gamma: Number.isFinite(manifest.colorManagement.gamma)
-        ? clamp(manifest.colorManagement.gamma, 0.1, 5)
-        : 1,
-    };
+  if (manifest.colorManagement !== undefined) {
+    if (manifest.colorManagement && typeof manifest.colorManagement === "object") {
+      const rawVt = manifest.colorManagement.viewTransform;
+      const viewTransform =
+        rawVt === "agx" || rawVt === "filmic" || rawVt === "standard"
+          ? rawVt
+          : "standard";
+      next.colorManagement = {
+        viewTransform,
+        exposure: Number.isFinite(manifest.colorManagement.exposure)
+          ? clamp(manifest.colorManagement.exposure, -10, 10)
+          : 0,
+        gamma: Number.isFinite(manifest.colorManagement.gamma)
+          ? clamp(manifest.colorManagement.gamma, 0.1, 5)
+          : 1,
+      };
+    } else {
+      delete next.colorManagement;
+    }
   }
 
   return next;

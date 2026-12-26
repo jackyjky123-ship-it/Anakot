@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   BLEND_TO_COMPOSITE,
   CanvasBufferPool,
+  applyColorManagementPixels,
   blendToComposite,
+  colorManagementFilterFor,
   brightPassPixels,
   compositeBuffers,
   computeCrossfadeMix,
@@ -1526,5 +1528,164 @@ describe("renderCompositedFrame", () => {
     expect(draw!.op.args).toEqual([0, 0, 100, 50, 0, 60, 1920, 960]);
     expect(draw!.op.smoothing).toBe(true);
     expect(draw!.op.quality).toBe("high");
+  });
+});
+
+describe("color management and extended strip rendering", () => {
+  it("applyColorManagementPixels applies exposure, gamma, view transforms, and preserves alpha", () => {
+    const identity = new Uint8ClampedArray([10, 20, 30, 128]);
+    expect(
+      Array.from(
+        applyColorManagementPixels(identity, {
+          viewTransform: "standard",
+          exposure: 0,
+          gamma: 1,
+        })
+      )
+    ).toEqual([10, 20, 30, 128]);
+
+    const exposed = new Uint8ClampedArray([100, 200, 50, 64]);
+    applyColorManagementPixels(exposed, {
+      viewTransform: "standard",
+      exposure: 1,
+      gamma: 1,
+    });
+    expect(Array.from(exposed)).toEqual([200, 255, 100, 64]);
+
+    const gamma = new Uint8ClampedArray([64, 128, 255, 7]);
+    applyColorManagementPixels(gamma, {
+      viewTransform: "standard",
+      exposure: 0,
+      gamma: 2,
+    });
+    // out = (in/255)^(1/2) * 255
+    expect(Array.from(gamma)).toEqual([128, 181, 255, 7]);
+
+    for (const viewTransform of ["filmic", "agx"] as const) {
+      const data = new Uint8ClampedArray([32, 32, 32, 200]);
+      applyColorManagementPixels(data, {
+        viewTransform,
+        exposure: 0,
+        gamma: 1,
+      });
+      expect(data[0]).toBeGreaterThan(32);
+      expect(data[0]).toBeLessThan(255);
+      expect(data[3]).toBe(200);
+    }
+  });
+
+  it("colorManagementFilterFor mirrors identity and non-identity settings", () => {
+    expect(
+      colorManagementFilterFor({
+        viewTransform: "standard",
+        exposure: 0,
+        gamma: 1,
+      })
+    ).toBe("none");
+    expect(colorManagementFilterFor(undefined)).toBe("none");
+
+    const exposed = colorManagementFilterFor({
+      viewTransform: "agx",
+      exposure: 1,
+      gamma: 1,
+    });
+    expect(exposed).toContain("brightness(2)");
+    expect(exposed).toContain("saturate(0.9)");
+
+    const filmic = colorManagementFilterFor({
+      viewTransform: "filmic",
+      exposure: 0,
+      gamma: 2,
+    });
+    expect(filmic).toContain("contrast(1.1)");
+    expect(filmic).toContain("brightness(1.4142)");
+  });
+
+  it("centers color strips with custom colorWidth/colorHeight", () => {
+    const manifest = makeManifest(
+      [makeTrack("colors", 1)],
+      [
+        colorClip("red", "colors", "#ff0000", {
+          colorWidth: 960,
+          colorHeight: 540,
+        }),
+      ]
+    );
+    const { created } = renderManifest(manifest);
+    const fill = allCanvasOps(created).find(
+      (entry) => entry.op.type === "fillRect" && entry.op.fillStyle === "#ff0000"
+    );
+    expect(fill).toBeTruthy();
+    expect(fill!.op).toMatchObject({
+      x: 480,
+      y: 270,
+      width: 960,
+      height: 540,
+    });
+  });
+
+  it("applies multiply as RGB brightness and only scales alpha when multiplyAlpha is set", () => {
+    const base = makeManifest(
+      [makeTrack("colors", 1)],
+      [
+        colorClip("red", "colors", "#804020", {
+          multiply: 0.5,
+          transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.8 },
+        }),
+      ]
+    );
+    const plain = renderManifest(base);
+    const plainAppearance = plain.created.find((canvas) =>
+      opsOf(canvas).some(
+        (op) =>
+          op.type === "drawImage" &&
+          typeof op.filter === "string" &&
+          op.filter.includes("brightness(0.5)") &&
+          Math.abs((op.alpha as number) - 0.8) < 1e-9
+      )
+    );
+    expect(plainAppearance).toBeTruthy();
+
+    const alphaBase = makeManifest(
+      [makeTrack("colors", 1)],
+      [
+        colorClip("red", "colors", "#804020", {
+          multiply: 0.5,
+          multiplyAlpha: true,
+          transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.8 },
+        }),
+      ]
+    );
+    const withAlpha = renderManifest(alphaBase);
+    const alphaAppearance = withAlpha.created.find((canvas) =>
+      opsOf(canvas).some(
+        (op) =>
+          op.type === "drawImage" &&
+          typeof op.filter === "string" &&
+          op.filter.includes("brightness(0.5)") &&
+          Math.abs((op.alpha as number) - 0.4) < 1e-9
+      )
+    );
+    expect(alphaAppearance).toBeTruthy();
+  });
+
+  it("applies color management to the final composited output", () => {
+    const manifest = makeManifest(
+      [makeTrack("base", 1)],
+      [colorClip("red", "base", "#ff0000")],
+      {
+        colorManagement: {
+          viewTransform: "standard",
+          exposure: 1,
+          gamma: 1,
+        },
+      }
+    );
+    const { target } = renderManifest(manifest);
+    const finalDraw = opsOf(target)
+      .filter((op) => op.type === "drawImage")
+      .pop();
+    expect(finalDraw).toBeTruthy();
+    expect(finalDraw!.filter).toContain("brightness(2)");
   });
 });

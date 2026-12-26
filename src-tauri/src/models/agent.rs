@@ -55,6 +55,39 @@ pub struct AgentPromptRequest {
     pub pty_session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub multi_select: bool,
+    pub options: Vec<AgentQuestionOption>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChatEventKind {
@@ -62,6 +95,7 @@ pub enum AgentChatEventKind {
     Delta,
     ToolUse,
     FileChanged,
+    Question,
     Completed,
     Error,
     Stopped,
@@ -79,6 +113,8 @@ pub struct AgentChatEvent {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<AgentQuestion>>,
     pub timestamp: String,
 }
 
@@ -132,6 +168,7 @@ mod tests {
             text: Some("Updated lower third".to_string()),
             tool_name: Some("write_file".to_string()),
             file_path: Some("motion/lower_third.ts".to_string()),
+            questions: None,
             timestamp: "2026-12-14T00:00:00Z".to_string(),
         };
 
@@ -143,6 +180,54 @@ mod tests {
 
         let parsed: AgentChatEvent = serde_json::from_value(val).unwrap();
         assert_eq!(chat_event, parsed);
+
+        let question_event = AgentChatEvent {
+            run_id: "run-2".to_string(),
+            provider_id: AiProviderId::Claude,
+            kind: AgentChatEventKind::Question,
+            text: Some("Which style should I use?".to_string()),
+            tool_name: None,
+            file_path: None,
+            questions: Some(vec![AgentQuestion {
+                id: "q-1".to_string(),
+                header: Some("Style".to_string()),
+                question: "Which style should I use?".to_string(),
+                multi_select: false,
+                options: vec![
+                    AgentQuestionOption {
+                        label: "Cinematic".to_string(),
+                        description: Some("Moody, slow pacing".to_string()),
+                        recommended: true,
+                    },
+                    AgentQuestionOption {
+                        label: "Playful".to_string(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+            }]),
+            timestamp: "2026-12-14T00:00:01Z".to_string(),
+        };
+        let question_val = serde_json::to_value(&question_event).unwrap();
+        assert_eq!(question_val["kind"], "question");
+        assert_eq!(question_val["questions"][0]["multiSelect"], false);
+        assert_eq!(question_val["questions"][0]["options"][0]["recommended"], true);
+        let parsed_question: AgentChatEvent = serde_json::from_value(question_val).unwrap();
+        assert_eq!(question_event, parsed_question);
+
+        let model = AiModelInfo {
+            id: "sonnet".to_string(),
+            label: "Claude Sonnet".to_string(),
+            hint: Some("Balanced speed and quality".to_string()),
+            recommended: true,
+        };
+        let model_val = serde_json::to_value(&model).unwrap();
+        assert_eq!(model_val["id"], "sonnet");
+        assert_eq!(model_val["recommended"], true);
+        assert_eq!(
+            serde_json::from_value::<AiModelInfo>(model_val).unwrap(),
+            model
+        );
 
         let pty_out = PtyOutputEvent {
             session_id: "pty-1".to_string(),

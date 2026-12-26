@@ -4,8 +4,10 @@ Use these recipes when editing `project.json` timeline content. Examples below
 use the canonical tracks `track-motion`, `track-bcut`, `track-acut`,
 `track-voice` (channels 4, 3, 2, 1) and times in seconds; you can also stack
 arbitrary generic `"channel"` tracks (higher `channel` composites on top). For
-native transitions/effects, text/color/adjustment strips, blend modes,
-modifiers, crops/flips, and markers, see `references/sequencer-and-effects.md`.
+native transitions/effects, text/color/adjustment/meta strips, blend modes,
+all 8 modifier types, crops/flips, extended clip fields, scene settings
+(`previewRange`/`colorManagement`), and markers, see
+`references/sequencer-and-effects.md`.
 
 ## 1. Clip anatomy
 
@@ -38,6 +40,25 @@ modifiers, crops/flips, and markers, see `references/sequencer-and-effects.md`.
   + `props`.
 - Safe source trimming: never let `sourceIn + duration` exceed the real media
   duration when known.
+- Optional extended fields (valid camelCase JSON): `metaClips` (nested strips
+  for `stripType: "meta"` containers; flattened in preview and export),
+  `connectedGroupId` (editor connected selection; no render effect), and
+  `reverseFrames` (`true` reverses visual playback/frame order in preview and
+  export, and exported audio via `areverse`), `pan` (`-2..2`, exported audio
+  only, filter clamps to `-1..1`), `showWaveform` (timeline waveform visibility
+  preference; hidden when `false` or the global Show Waveforms overlay is off;
+  no render/export effect), `soundOffset` (`-10..10`s, exported audio only),
+  `holdStart`/`holdEnd` (`>= 0`, visual preview/export and exported audio),
+  `colorWidth`/`colorHeight` (`>= 1` px, centered `color` strips in
+  preview/export), `multiplyAlpha` (scales alpha by `multiply` when `true`),
+  and `strobe` (`>= 1`, visual preview/export). Preview audio ignores
+  `pan`/`soundOffset`/holds/reverse. Root-level `colorManagement` applies
+  approximate final-composite curves in preview and export; `previewRange`
+  restricts preview transport playback to the frame range (Start/End seek to
+  its edges; export still renders the full timeline). Proxy/cache controls are
+  local UI state only (not persisted; no proxy generation). See
+  `references/sequencer-and-effects.md` §1 for ranges, defaults, and JSON
+  examples.
 
 ## 2. Cut operations
 
@@ -178,13 +199,19 @@ y = height/2 - m - (height * s) / 2
 Example: 1920×1080, `scale = 0.32`, margin 72px →
 `x = 960 - 72 - 307.2 = 580.8`, `y = 540 - 72 - 172.8 = 295.2`.
 
-Note: static clip transforms, `crop`, `flipX`/`flipY`, `blendMode`, and
-`modifiers` export in the extended sequencer pipeline (triggered whenever the
-manifest uses sequencer extensions such as `blendMode`, `crop`, `effect`,
-`text`, `modifiers`, or `channel` tracks; see `references/sequencer-and-effects.md`
-and `references/templates-and-export.md`). Keyframed A/B transform/opacity
-motion remains preview-only; use a `motion_gfx` module for keyframed frames or
-overlays that must animate in the exported MP4.
+Note: static clip transforms, `crop`, `flipX`/`flipY`, `blendMode`, all 8
+`modifiers` (visual modifiers approximated in both preview/export; `sound_eq`
+applies to exported audio), `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
+`colorWidth`/`colorHeight`, `multiplyAlpha`, flattened meta strips
+(`stripType: "meta"` + `metaClips`), and `colorManagement` export in the
+extended sequencer pipeline (triggered whenever the manifest uses sequencer
+extensions; see `references/sequencer-and-effects.md` and
+`references/templates-and-export.md`). Keyframed A/B transform/opacity motion
+remains preview-only; use a `motion_gfx` module for keyframed frames or
+overlays that must animate in the exported MP4. Exported audio also applies
+`pan`, `soundOffset`, audio holds, and `reverseFrames`, while preview audio is
+basic sync; `showWaveform` only toggles timeline waveform display and
+`connectedGroupId` only drives editor grouping.
 
 ## 4. Transitions between shots
 
@@ -240,6 +267,14 @@ segments feel calmer. Keep at least 0.05s per clip.
   exported audio changes.
 - **Mute track or clip:** `track.muted = true` or `clip.muted = true`; hidden
   video track uses `track.hidden = true`.
+- **Extended audio settings:** exported audio applies `pan` (`-2..2`; filter
+  clamps to `-1..1`), `soundOffset` (positive delays placement, negative skips
+  source head), `holdStart`/`holdEnd` (`adelay`/`apad`), `reverseFrames`
+  (`areverse`), and `sound_eq` modifiers (`eqBands` peaking `equalizer` bands
+  clamped `-12..12` dB, scaled by `maskInfluence`). Preview audio is basic
+  `HTMLAudioElement` sync with volume/fades and ignores those fields.
+  `showWaveform` only controls whether the timeline draws this strip's
+  waveform (it has no render/export effect).
 - **TTS:** the Speech modal synthesizes voice audio into `assets/voice/` and
   adds/updates a voice clip with `waveformPeaks`. If asked to add a
   voiceover clip manually, only reference a file that actually exists.

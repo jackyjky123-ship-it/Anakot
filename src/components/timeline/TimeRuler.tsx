@@ -271,7 +271,7 @@ export function TimeRuler({
         aria-valuenow={Number(safeCurrentTime.toFixed(3))}
         title="Drag playhead"
         data-testid="playhead-handle"
-        className="absolute top-0.5 z-20 flex cursor-ew-resize items-start justify-center focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]"
+        className="absolute top-0.5 z-20 flex cursor-ew-resize items-start justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]"
         style={{
           left: safeCurrentTime * safeZoom,
           transform: "translateX(-50%)",
@@ -281,7 +281,7 @@ export function TimeRuler({
       >
         <span
           aria-hidden="true"
-          className="whitespace-nowrap rounded-[3px] px-1.5 font-mono text-[10px] leading-4 tabular-nums text-white shadow"
+          className="whitespace-nowrap rounded-[3px] px-1.5 font-mono text-[11px] leading-4 tabular-nums text-white shadow"
           style={{
             backgroundColor: "var(--accent-blue)",
             boxShadow:

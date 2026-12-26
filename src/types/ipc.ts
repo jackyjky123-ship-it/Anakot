@@ -19,6 +19,8 @@ export const IPC_COMMANDS = {
   EXTRACT_REFERENCE_VIDEO: "extract_reference_video",
   EXPORT_VIDEO: "export_video",
   DETECT_AI_PROVIDERS: "detect_ai_providers",
+  LIST_AI_MODELS: "list_ai_models",
+  AGENT_PROVIDER_LOGIN: "agent_provider_login",
   PTY_SPAWN: "pty_spawn",
   PTY_WRITE: "pty_write",
   PTY_RESIZE: "pty_resize",

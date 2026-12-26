@@ -718,17 +718,12 @@ export function ExportModal({
           </div>
           <button
             type="button"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             onClick={handleClose}
             aria-label="Close modal"
             title="Close"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 
@@ -787,12 +782,7 @@ export function ExportModal({
               />
               <button
                 type="button"
-                className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-medium transition-colors disabled:opacity-50"
-                style={{
-                  backgroundColor: "var(--bg-surface)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-primary)",
-                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => {
                   void handleBrowse();
                 }}
@@ -976,24 +966,14 @@ export function ExportModal({
         >
           <button
             type="button"
-            className="rounded-md border px-3 py-1.5 text-xs font-medium transition-colors"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
             onClick={handleClose}
           >
             {isExporting ? "Cancel" : "Close"}
           </button>
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-            style={{
-              backgroundColor: "var(--accent-amber)",
-              borderColor: "var(--accent-amber)",
-              color: "var(--bg-canvas)",
-            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-amber)] bg-[var(--accent-amber)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:border-[var(--accent-amber-hover)] hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-60"
             onClick={() => {
               void handleExport();
             }}

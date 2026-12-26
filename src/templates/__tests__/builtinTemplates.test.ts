@@ -486,6 +486,43 @@ describe("agent guide generator", () => {
     expect(guide).toContain("stripType");
     expect(guide).toContain("modifiers");
     expect(guide).toContain("markers");
+    for (const modifier of [
+      "brightness_contrast",
+      "blur",
+      "color_balance",
+      "curves",
+      "hue_correct",
+      "white_balance",
+      "tone_map",
+      "sound_eq",
+    ]) {
+      expect(guide).toContain(modifier);
+    }
+    for (const field of [
+      "reverseFrames",
+      "pan",
+      "showWaveform",
+      "soundOffset",
+      "holdStart",
+      "holdEnd",
+      "colorWidth",
+      "colorHeight",
+      "multiplyAlpha",
+      "strobe",
+      "connectedGroupId",
+      "metaClips",
+      "previewRange",
+      "colorManagement",
+    ]) {
+      expect(guide).toContain(field);
+    }
+    expect(guide).toContain("meta");
+    expect(guide).toContain("Proxy/cache");
+    expect(guide).toContain("maskInfluence");
+    expect(guide).toContain("export applies all 8 modifiers");
+    expect(guide).not.toContain("stored/editable only");
+    expect(guide).not.toContain("Out of scope in v1");
+    expect(guide).not.toContain("(`brightness_contrast`, `blur`)");
   });
 
   it("lists all six built-in template ids and metadata", () => {

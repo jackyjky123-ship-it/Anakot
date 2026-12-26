@@ -379,4 +379,258 @@ describe("normalizeManifest", () => {
     expect(meta.metaClips?.[0].colorTag).toBe("pink");
     expect(meta.metaClips?.[0].stripType).toBe("movie");
   });
+
+  it("normalizes extended clip fields and recursively covers metaClips idempotently", () => {
+    const manifest = makeManifest({
+      clips: [
+        makeClip({
+          id: "ext",
+          trackId: "track-acut",
+          kind: "a_cut",
+          connectedGroupId: "  grp-1  ",
+          reverseFrames: true,
+          showWaveform: true,
+          soundOffset: 42,
+          multiplyAlpha: true,
+          pan: 3,
+          strobe: 2,
+          holdStart: 1.5,
+          holdEnd: 2.5,
+          colorWidth: 320,
+          colorHeight: 240,
+          metaClips: [
+            makeClip({
+              id: "inner",
+              trackId: "track-acut",
+              kind: "a_cut",
+              connectedGroupId: " inner ",
+              reverseFrames: true,
+              showWaveform: false,
+              soundOffset: -30,
+              multiplyAlpha: false,
+              pan: -4,
+              holdStart: -2,
+              holdEnd: 3,
+              colorWidth: -5,
+              colorHeight: 0,
+              metaClips: [
+                makeClip({
+                  id: "deep",
+                  trackId: "track-bcut",
+                  kind: "b_cut",
+                  connectedGroupId: "   ",
+                  reverseFrames: true,
+                }),
+              ],
+            }),
+          ],
+        }),
+        makeClip({
+          id: "bad",
+          trackId: "track-bcut",
+          kind: "b_cut",
+          connectedGroupId: "   ",
+          reverseFrames: "yes" as unknown as boolean,
+          showWaveform: 1 as unknown as boolean,
+          soundOffset: Number.NaN,
+          multiplyAlpha: "no" as unknown as boolean,
+          pan: Number.POSITIVE_INFINITY,
+          strobe: Number.NaN,
+          holdStart: Number.NEGATIVE_INFINITY,
+          holdEnd: "x" as unknown as number,
+          colorWidth: Number.NaN,
+          colorHeight: Number.NaN,
+          metaClips: null as unknown as Clip[],
+        }),
+      ],
+    });
+
+    const once = normalizeManifest(manifest);
+    const twice = normalizeManifest(once);
+    expect(twice).toEqual(once);
+
+    const ext = once.clips[0];
+    expect(ext.connectedGroupId).toBe("grp-1");
+    expect(ext.reverseFrames).toBe(true);
+    expect(ext.showWaveform).toBe(true);
+    expect(ext.soundOffset).toBe(10);
+    expect(ext.multiplyAlpha).toBe(true);
+    expect(ext.pan).toBe(2);
+    expect(ext.strobe).toBe(2);
+    expect(ext.holdStart).toBe(1.5);
+    expect(ext.holdEnd).toBe(2.5);
+    expect(ext.colorWidth).toBe(320);
+    expect(ext.colorHeight).toBe(240);
+
+    const inner = ext.metaClips?.[0];
+    expect(inner?.connectedGroupId).toBe("inner");
+    expect(inner?.soundOffset).toBe(-10);
+    expect(inner?.pan).toBe(-2);
+    expect(inner?.holdStart).toBe(0);
+    expect(inner?.holdEnd).toBe(3);
+    expect(inner?.colorWidth).toBe(1);
+    expect(inner?.colorHeight).toBe(1);
+    expect(inner?.showWaveform).toBe(false);
+    expect(inner?.multiplyAlpha).toBe(false);
+    expect(inner?.metaClips?.[0].connectedGroupId).toBeUndefined();
+    expect(inner?.metaClips?.[0].reverseFrames).toBe(true);
+
+    const bad = once.clips[1];
+    expect(bad.connectedGroupId).toBeUndefined();
+    expect(bad.reverseFrames).toBeUndefined();
+    expect(bad.showWaveform).toBeUndefined();
+    expect(bad.soundOffset).toBeUndefined();
+    expect(bad.multiplyAlpha).toBeUndefined();
+    expect(bad.pan).toBeUndefined();
+    expect(bad.strobe).toBeUndefined();
+    expect(bad.holdStart).toBeUndefined();
+    expect(bad.holdEnd).toBeUndefined();
+    expect(bad.colorWidth).toBeUndefined();
+    expect(bad.colorHeight).toBeUndefined();
+    expect(bad.metaClips).toBeUndefined();
+  });
+
+  it("normalizes all modifier types' fields with clamps, defaults and padding", () => {
+    const manifest = makeManifest({
+      clips: [
+        makeClip({
+          id: "mods",
+          trackId: "track-acut",
+          kind: "a_cut",
+          modifiers: [
+            {
+              id: "  bc  ",
+              type: "brightness_contrast",
+              enabled: true,
+              name: "  Bright  ",
+              brightness: 5,
+              contrast: -200,
+              maskInfluence: -1,
+            },
+            {
+              id: "cb",
+              type: "color_balance",
+              enabled: false,
+              lift: [2.5, -1, 0.5],
+              gamma: [1, 1] as unknown as [number, number, number],
+              gain: [Number.NaN, 1, 3],
+            },
+            {
+              id: "curve",
+              type: "curves",
+              enabled: true,
+              lift: [0, 0, 0],
+              gamma: [2, 2, 2],
+              gain: [2, 2, 2],
+            },
+            {
+              id: "hue",
+              type: "hue_correct",
+              enabled: true,
+              hueShift: 400,
+              satShift: -5,
+              valShift: 5,
+            },
+            {
+              id: "wb",
+              type: "white_balance",
+              enabled: true,
+              whiteColor: "not-a-color",
+            },
+            {
+              id: "wb2",
+              type: "white_balance",
+              enabled: true,
+              whiteColor: "#0f0",
+            },
+            {
+              id: "tone",
+              type: "tone_map",
+              enabled: true,
+              toneKey: 5,
+            },
+            {
+              id: "eq",
+              type: "sound_eq",
+              enabled: true,
+              eqBands: [20, -30, "x" as unknown as number],
+            },
+            {
+              id: "eq-short",
+              type: "sound_eq",
+              enabled: true,
+              eqBands: [1],
+            },
+            {
+              id: "   ",
+              type: "blur",
+              enabled: true,
+              blur: 2,
+            },
+            {
+              id: "bad-id",
+              type: "blur",
+              enabled: true,
+              name: 5 as unknown as string,
+              blur: -4,
+            },
+          ],
+        }),
+      ],
+    });
+
+    const once = normalizeManifest(manifest);
+    const twice = normalizeManifest(once);
+    expect(twice).toEqual(once);
+
+    const mods = once.clips[0].modifiers ?? [];
+    expect(mods.map((mod) => mod.id)).toEqual([
+      "bc",
+      "cb",
+      "curve",
+      "hue",
+      "wb",
+      "wb2",
+      "tone",
+      "eq",
+      "eq-short",
+      "bad-id",
+    ]);
+
+    expect(mods[0]).toMatchObject({
+      id: "bc",
+      name: "Bright",
+      enabled: true,
+      brightness: 1,
+      contrast: -100,
+      maskInfluence: 0,
+    });
+    expect(mods[1].lift).toEqual([2, 0, 0.5]);
+    expect(mods[1].gamma).toEqual([1, 1, 1]);
+    expect(mods[1].gain).toEqual([1, 1, 2]);
+    expect(mods[2].lift).toEqual([0, 0, 0]);
+    expect(mods[2].gamma).toEqual([2, 2, 2]);
+    expect(mods[2].gain).toEqual([2, 2, 2]);
+    expect(mods[3].hueShift).toBe(180);
+    expect(mods[3].satShift).toBe(-1);
+    expect(mods[3].valShift).toBe(2);
+    expect(mods[4].whiteColor).toBe("#FFFFFF");
+    expect(mods[5].whiteColor).toBe("#0f0");
+    expect(mods[6].toneKey).toBe(1);
+    expect(mods[7].eqBands).toEqual([12, -12, 0]);
+    expect(mods[8].eqBands).toEqual([1, 0, 0]);
+    expect(mods[9].name).toBeUndefined();
+    expect(mods[9].enabled).toBe(true);
+    expect(mods[9].blur).toBe(0);
+  });
+
+  it("drops invalid previewRange/colorManagement containers instead of keeping them", () => {
+    const manifest = makeManifest({
+      previewRange: "bad" as unknown as ProjectManifest["previewRange"],
+      colorManagement: 12 as unknown as ProjectManifest["colorManagement"],
+    });
+    const normalized = normalizeManifest(manifest);
+    expect(normalized.previewRange).toBeUndefined();
+    expect(normalized.colorManagement).toBeUndefined();
+  });
 });

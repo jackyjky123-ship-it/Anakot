@@ -67,7 +67,7 @@ export function ReferenceVideoChip({
     <div
       role="group"
       aria-label={`Reference video ${video.fileName}`}
-      className="rounded-xl border p-2.5"
+      className="rounded-[6px] border p-2.5"
       style={{
         backgroundColor: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
@@ -75,7 +75,7 @@ export function ReferenceVideoChip({
     >
       <div className="flex items-start gap-2">
         <div
-          className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
+          className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-subtle)",
@@ -111,12 +111,7 @@ export function ReferenceVideoChip({
             onClick={onRemove}
             aria-label={`Remove reference video ${video.fileName}`}
             title="Remove reference video"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-            style={{
-              backgroundColor: "var(--bg-sunken)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -131,7 +126,7 @@ export function ReferenceVideoChip({
           {frames.map((framePath, index) => (
             <div
               key={`${framePath}-${index}`}
-              className="aspect-video overflow-hidden rounded-md border"
+              className="aspect-video overflow-hidden rounded-[4px] border"
               style={{
                 backgroundColor: "var(--bg-canvas)",
                 borderColor: "var(--border-subtle)",
@@ -148,7 +143,7 @@ export function ReferenceVideoChip({
         </div>
       ) : (
         <p
-          className="mt-2 mb-0 rounded-lg border border-dashed px-2 py-1.5 text-center text-[11.5px]"
+          className="mt-2 mb-0 rounded-[4px] border border-dashed px-2 py-1.5 text-center text-[11px]"
           style={{
             borderColor: "var(--border-subtle)",
             color: "var(--text-muted)",

@@ -63,7 +63,7 @@ export function Section({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none"
+        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-elevated)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <ChevronDown
@@ -78,7 +78,10 @@ export function Section({
           </span>
         </span>
         {hint ? (
-          <span className="truncate text-[10px] text-[var(--text-muted)]">
+          <span
+            aria-hidden="true"
+            className="truncate text-[11px] text-[var(--text-muted)]"
+          >
             {hint}
           </span>
         ) : null}
@@ -231,6 +234,50 @@ export function ReadOnlyRow({
       >
         {value}
       </span>
+    </div>
+  );
+}
+
+export interface ToggleRowProps {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  labelWidthClass?: string;
+  onChange: (checked: boolean) => void;
+}
+
+export function ToggleRow({
+  id,
+  label,
+  checked,
+  disabled = false,
+  labelWidthClass = "w-[82px]",
+  onChange,
+}: ToggleRowProps) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <label
+        htmlFor={id}
+        className={[
+          labelWidthClass,
+          "shrink-0 cursor-pointer truncate text-right text-[11px] font-medium text-[var(--text-secondary)]",
+          disabled ? "cursor-not-allowed opacity-50" : "",
+        ].join(" ")}
+      >
+        {label}
+      </label>
+      <div className="flex min-w-0 flex-1 items-center">
+        <input
+          id={id}
+          aria-label={label}
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+          className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-50"
+        />
+      </div>
     </div>
   );
 }

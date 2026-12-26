@@ -100,7 +100,7 @@ function ActivityLine({ line }: { line: AgentActivityLine }) {
         ) : null}
         {line.detail ? (
           <span
-            className="mt-0.5 block whitespace-pre-wrap break-words text-[10px] leading-snug"
+            className="mt-0.5 block whitespace-pre-wrap break-words text-[11px] leading-snug"
             style={{ color: "var(--text-muted)" }}
           >
             {line.detail}
@@ -181,7 +181,7 @@ export function AgentTerminal({
           </span>
           <span
             data-testid="agent-terminal-status"
-            className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+            className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[11px] font-semibold leading-none"
             style={{
               color: running
                 ? "var(--accent-success)"
@@ -197,7 +197,7 @@ export function AgentTerminal({
           {fileCount > 0 ? (
             <span
               data-testid="agent-file-count"
-              className="rounded-[3px] px-1.5 py-0.5 font-mono text-[9px] font-semibold leading-none tabular-nums"
+              className="rounded-[3px] px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums"
               style={{
                 backgroundColor: "var(--bg-elevated)",
                 color: "var(--accent-success)",
@@ -212,12 +212,7 @@ export function AgentTerminal({
             onClick={clear}
             title="Clear agent process output"
             aria-label="Clear agent process output"
-            className="flex h-6 items-center gap-1 rounded-[4px] border px-1.5 text-[10px] font-medium transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="flex h-6 items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
           >
             <Eraser className="h-3 w-3" aria-hidden="true" />
             Clear
@@ -227,7 +222,7 @@ export function AgentTerminal({
 
       {lastRun ? (
         <div
-          className="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px]"
+          className="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 text-[11px]"
           style={{
             borderColor: "var(--border-subtle)",
             backgroundColor: "var(--bg-surface)",

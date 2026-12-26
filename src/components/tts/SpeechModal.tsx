@@ -453,8 +453,8 @@ export function SpeechModal({
       >
         <header className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]">
-              <Sparkles size={18} />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]">
+              <Sparkles size={20} aria-hidden="true" />
             </div>
             <div>
               <h2
@@ -473,9 +473,9 @@ export function SpeechModal({
             type="button"
             aria-label="Close speech modal"
             onClick={onClose}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
-            <X size={15} />
+            <X size={14} />
           </button>
         </header>
 
@@ -668,6 +668,7 @@ export function SpeechModal({
               <div className="flex items-center gap-1.5">
                 <KeyRound
                   size={12}
+                  aria-hidden="true"
                   className="text-[var(--accent-amber)]"
                 />
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">
@@ -684,7 +685,7 @@ export function SpeechModal({
                 ].join(" ")}
               >
                 {apiKeyStatus?.configured ? (
-                  <CheckCircle2 size={12} className="shrink-0" />
+                  <CheckCircle2 size={12} aria-hidden="true" className="shrink-0" />
                 ) : null}
                 <span>{statusText}</span>
                 {apiKeyStatus?.maskedKey ? (
@@ -769,6 +770,7 @@ export function SpeechModal({
                 <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
                   <AudioLines
                     size={14}
+                    aria-hidden="true"
                     className="text-[var(--accent-amber)]"
                   />
                   Generated Speech
@@ -816,7 +818,7 @@ export function SpeechModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
               Close
             </button>
@@ -824,12 +826,12 @@ export function SpeechModal({
               type="button"
               onClick={() => void handleGenerate()}
               disabled={generateDisabled}
-              className="flex items-center gap-1.5 rounded-lg bg-[var(--accent-amber)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-amber)] px-3.5 py-1.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {generating ? (
-                <Loader2 size={13} className="animate-spin" />
+                <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : (
-                <Sparkles size={13} />
+                <Sparkles size={14} aria-hidden="true" />
               )}
               Generate &amp; Add to Voice Track
             </button>

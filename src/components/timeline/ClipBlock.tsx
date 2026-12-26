@@ -247,9 +247,11 @@ function resolveStripAppearance(
 function WaveformBars({
   clipId,
   peaks,
+  half = false,
 }: {
   clipId: string;
   peaks: number[] | undefined;
+  half?: boolean;
 }) {
   const data =
     peaks && peaks.length > 0 ? peaks : FALLBACK_WAVEFORM;
@@ -262,8 +264,10 @@ function WaveformBars({
       aria-hidden="true"
       viewBox={`0 0 ${count} ${viewHeight}`}
       preserveAspectRatio="none"
-      className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 w-full"
-      style={{ color: "var(--track-voice)", opacity: 0.38 }}
+      className={`pointer-events-none absolute bottom-0 left-0 right-0 w-full ${
+        half ? "h-2.5" : "h-5"
+      }`}
+      style={{ color: "var(--track-voice)", opacity: half ? 0.25 : 0.38 }}
     >
       {data.map((raw, index) => {
         const value = Number.isFinite(raw) ? Math.abs(raw) : 0.05;
@@ -335,6 +339,8 @@ export function ClipBlock({
   const updateClip = useEditorStore((s) => s.updateClip);
   const snapSettings = useEditorStore((s) => s.snapSettings);
   const markers = useEditorStore((s) => s.manifest?.markers);
+  const showWaveforms = useEditorStore((s) => s.sequencerOverlays.showWaveforms);
+  const halfWaveforms = useEditorStore((s) => s.sequencerOverlays.halfWaveforms);
 
   const [previewStart, setPreviewStart] = useState<number | null>(null);
   const [previewTrim, setPreviewTrim] = useState<{
@@ -357,6 +363,10 @@ export function ClipBlock({
 
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
   const stripType = stripTypeOf(clip);
+  const showWaveform =
+    (stripType === "sound" || clip.kind === "voice") &&
+    clip.showWaveform !== false &&
+    showWaveforms !== "off";
   const appearance = resolveStripAppearance(clip, stripType);
   const StripIcon = STRIP_TYPE_ICONS[stripType] ?? Film;
   const keyframedProperties = getKeyframedProperties(clip);
@@ -596,7 +606,7 @@ export function ClipBlock({
       role="button"
       tabIndex={0}
       aria-label={`Clip ${clip.name}`}
-      className={`group absolute flex flex-col focus:outline-none ${
+      className={`group absolute flex flex-col ${
         toolMode === "split"
           ? isLocked
             ? "cursor-not-allowed"
@@ -638,13 +648,17 @@ export function ClipBlock({
           }}
         />
 
-        {(stripType === "sound" || clip.kind === "voice") && (
-          <WaveformBars clipId={clip.id} peaks={clip.waveformPeaks} />
+        {showWaveform && (
+          <WaveformBars
+            clipId={clip.id}
+            peaks={clip.waveformPeaks}
+            half={halfWaveforms}
+          />
         )}
 
         <div className="relative z-10 flex min-w-0 items-center gap-1">
           <StripIcon
-            size={11}
+            size={12}
             className="shrink-0"
             style={{ color: appearance.iconColor }}
             aria-hidden="true"
@@ -662,7 +676,7 @@ export function ClipBlock({
               onKeyDown={handleRenameKeyDown}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
-              className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-xs font-semibold focus:outline-none"
+              className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-xs font-semibold focus-visible:outline-none"
               style={{
                 backgroundColor: "var(--bg-canvas)",
                 borderColor: "var(--accent-amber)",
@@ -690,7 +704,7 @@ export function ClipBlock({
           {blendBadgeText ? (
             <span
               data-testid={`blend-badge-${clip.id}`}
-              className="shrink-0 rounded-[3px] px-1 py-0.5 font-mono text-[9px] leading-none"
+              className="shrink-0 rounded-[3px] px-1 py-0.5 font-mono text-[11px] leading-none"
               style={{
                 backgroundColor:
                   "color-mix(in srgb, var(--bg-canvas) 65%, transparent)",
@@ -710,7 +724,7 @@ export function ClipBlock({
               className="flex shrink-0 items-center"
               style={{ color: "var(--accent-amber)" }}
             >
-              <Lock size={10} aria-hidden="true" />
+              <Lock size={12} aria-hidden="true" />
             </span>
           ) : null}
 
@@ -723,7 +737,7 @@ export function ClipBlock({
               className="flex shrink-0 items-center"
               style={{ color: "var(--accent-danger)" }}
             >
-              <VolumeX size={11} aria-hidden="true" />
+              <VolumeX size={12} aria-hidden="true" />
             </span>
           )}
 
@@ -736,7 +750,7 @@ export function ClipBlock({
                 keyframeLaneExpanded ? "Hide keyframes" : "Show keyframes"
               }
               data-testid={`toggle-keyframes-${clip.id}`}
-              className="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-canvas)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
+              className="ml-auto flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-canvas)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
               style={{
                 color: keyframeLaneExpanded
                   ? "var(--accent-amber)"
@@ -749,8 +763,9 @@ export function ClipBlock({
               }}
             >
               <Diamond
-                size={11}
+                size={12}
                 fill={keyframeLaneExpanded ? "var(--accent-amber)" : "none"}
+                aria-hidden="true"
               />
             </button>
           )}
@@ -780,7 +795,7 @@ export function ClipBlock({
           {effectInputsChip ? (
             <span
               data-testid={`effect-inputs-${clip.id}`}
-              className="truncate rounded-[3px] px-1 text-[10px]"
+              className="truncate rounded-[3px] px-1 text-[11px]"
               style={{
                 backgroundColor:
                   "color-mix(in srgb, var(--bg-canvas) 55%, transparent)",

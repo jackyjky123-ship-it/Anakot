@@ -229,21 +229,12 @@ export function MenuDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-7 items-center gap-0.5 rounded-[4px] px-2 text-xs font-medium transition-colors focus:outline-none"
-        style={{
-          backgroundColor: open ? "var(--bg-elevated)" : "transparent",
-          color: open ? "var(--text-primary)" : "var(--text-secondary)",
-        }}
-        onMouseEnter={(event) => {
-          if (!open) {
-            event.currentTarget.style.backgroundColor = "var(--bg-elevated)";
-          }
-        }}
-        onMouseLeave={(event) => {
-          if (!open) {
-            event.currentTarget.style.backgroundColor = "transparent";
-          }
-        }}
+        className={[
+          "inline-flex h-[var(--control-md)] items-center gap-0.5 rounded-[4px] px-2 text-xs font-medium transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+          open
+            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            : "text-[var(--text-secondary)]",
+        ].join(" ")}
       >
         <span>{label}</span>
         <ChevronDown className="h-3 w-3 opacity-60" aria-hidden="true" />
@@ -297,15 +288,12 @@ export function MenuDropdown({
                         prev === index ? null : index
                       );
                     }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-                    style={{
-                      color: isSubOpen
-                        ? "var(--text-primary)"
-                        : "var(--text-secondary)",
-                      backgroundColor: isSubOpen
-                        ? "var(--bg-elevated)"
-                        : undefined,
-                    }}
+                    className={[
+                      "flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent",
+                      isSubOpen
+                        ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]",
+                    ].join(" ")}
                   >
                     <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                       {item.icon ?? null}
@@ -355,7 +343,7 @@ export function MenuDropdown({
                               closeAll();
                               subItem.onSelect();
                             }}
-                            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                             style={{ color: "var(--text-secondary)" }}
                           >
                             <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
@@ -374,7 +362,7 @@ export function MenuDropdown({
                             </span>
                             {subItem.shortcut ? (
                               <span
-                                className="shrink-0 font-mono text-[10px] tabular-nums"
+                                className="shrink-0 font-mono text-[11px] tabular-nums"
                                 style={{ color: "var(--text-muted)" }}
                               >
                                 {subItem.shortcut}
@@ -404,7 +392,7 @@ export function MenuDropdown({
                   closeAll();
                   item.onSelect();
                 }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-elevated)] focus:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
@@ -421,7 +409,7 @@ export function MenuDropdown({
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.shortcut ? (
                   <span
-                    className="shrink-0 font-mono text-[10px] tabular-nums"
+                    className="shrink-0 font-mono text-[11px] tabular-nums"
                     style={{ color: "var(--text-muted)" }}
                   >
                     {item.shortcut}

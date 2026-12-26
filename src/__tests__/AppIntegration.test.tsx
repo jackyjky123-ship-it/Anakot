@@ -275,6 +275,11 @@ describe("anakot AppIntegration", () => {
     act(() => {
       useEditorStore.getState().selectClip("clip-demo-lower-third");
     });
+    const rail = within(screen.getByTestId("right-studio-panel")).getByRole(
+      "toolbar",
+      { name: "Property categories" },
+    );
+    fireEvent.click(within(rail).getByRole("button", { name: "Template" }));
     const titleInput = screen.getByLabelText("Title");
     fireEvent.change(titleInput, { target: { value: "Edited in Inspector" } });
 
@@ -419,6 +424,10 @@ describe("anakot AppIntegration", () => {
     });
 
     const inspector = screen.getByTestId("right-studio-panel");
+    const rail = within(inspector).getByRole("toolbar", {
+      name: "Property categories",
+    });
+    fireEvent.click(within(rail).getByRole("button", { name: "Effect Strip" }));
     expect(within(inspector).getByText("Effect Strip")).toBeInTheDocument();
     expect(within(inspector).getByTestId("effect-type-label")).toHaveTextContent(
       "Crossfade",

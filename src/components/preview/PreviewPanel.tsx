@@ -289,9 +289,9 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors focus:outline-none",
+                    "h-[var(--control-xs)] rounded-[3px] px-1.5 text-[11px] font-medium transition-colors",
                     active
-                      ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                      ? "bg-[var(--accent-blue)] text-white"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setAspect(option.value)}
@@ -315,9 +315,9 @@ export function PreviewPanel({
             }
             onClick={() => setShowOverlays((prev) => !prev)}
             className={[
-              "inline-flex h-6 w-6 items-center justify-center rounded-[4px] transition-colors focus:outline-none",
+              "inline-flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[4px] transition-colors",
               showOverlays
-                ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                ? "bg-[var(--accent-blue)] text-white"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
@@ -327,9 +327,9 @@ export function PreviewPanel({
           <button
             type="button"
             className={[
-              "inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors focus:outline-none",
+              "inline-flex h-[var(--control-sm)] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
               showSafeZones
-                ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                ? "bg-[var(--accent-blue)] text-white"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={() => setShowSafeZones((prev) => !prev)}
@@ -353,9 +353,9 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-5 rounded-[3px] px-1.5 text-[10px] font-medium transition-colors focus:outline-none",
+                    "h-[var(--control-xs)] rounded-[3px] px-1.5 text-[11px] font-medium transition-colors",
                     active
-                      ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                      ? "bg-[var(--accent-blue)] text-white"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setZoom(option.value)}
@@ -371,7 +371,7 @@ export function PreviewPanel({
           {showInlineExport ? (
             <button
               type="button"
-              className="inline-flex h-6 items-center gap-1.5 rounded-[4px] bg-[var(--accent-amber)] px-2.5 text-xs font-semibold transition-colors hover:bg-[var(--accent-amber-hover)] focus:outline-none"
+              className="inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-[4px] bg-[var(--accent-amber)] px-2.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:bg-[var(--accent-amber-hover)]"
               style={{ color: "var(--bg-canvas)" }}
               onClick={() => setExportOpen(true)}
               title="Export MP4 video"
@@ -392,7 +392,7 @@ export function PreviewPanel({
           role="toolbar"
           aria-label="Viewport tools"
           aria-orientation="vertical"
-          className="flex w-[34px] shrink-0 flex-col items-center gap-1 border-r py-1.5"
+          className="flex w-8 shrink-0 flex-col items-center gap-1 border-r py-1.5"
           style={{
             backgroundColor: "var(--bg-panel)",
             borderColor: "var(--border-subtle)",
@@ -409,9 +409,9 @@ export function PreviewPanel({
                 title={tool.label}
                 onClick={tool.onSelect}
                 className={[
-                  "flex h-7 w-7 items-center justify-center rounded-[4px] transition-colors focus:outline-none",
+                  "flex h-[var(--control-md)] w-[var(--control-md)] items-center justify-center rounded-[4px] transition-colors",
                   tool.active
-                    ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                    ? "bg-[var(--accent-blue)] text-white"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
@@ -424,7 +424,7 @@ export function PreviewPanel({
         <div className="relative flex min-h-0 min-w-0 flex-1">
           {showMetadataHud ? (
             <div
-              className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[10px] tabular-nums"
+              className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[11px] tabular-nums"
               style={{
                 backgroundColor:
                   "color-mix(in srgb, var(--bg-panel) 88%, transparent)",

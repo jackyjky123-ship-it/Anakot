@@ -122,7 +122,7 @@ export function MarkerFlag({
             onSeek(marker.time);
           }
         }}
-        className="relative flex h-4 max-w-[140px] cursor-pointer items-center gap-1 rounded-r-[3px] border px-1 text-[10px] font-medium leading-none shadow-sm transition-colors"
+        className="relative flex h-4 max-w-[140px] cursor-pointer items-center gap-1 rounded-r-[3px] border px-1 text-[11px] font-medium leading-none shadow-sm transition-colors"
         style={{
           backgroundColor: active
             ? "color-mix(in srgb, var(--accent-amber) 24%, var(--bg-panel))"
@@ -149,7 +149,7 @@ export function MarkerFlag({
             onKeyDown={handleInputKeyDown}
             onClick={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
-            className="h-3.5 w-20 rounded-[2px] border px-1 text-[10px] focus:outline-none"
+            className="h-3.5 w-20 rounded-[2px] border px-1 text-[11px] focus-visible:outline-none"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--accent-amber)",
@@ -174,7 +174,7 @@ export function MarkerFlag({
             className="flex h-3 w-3 shrink-0 items-center justify-center rounded-[2px] opacity-0 transition-opacity hover:bg-[var(--bg-elevated)] focus:opacity-100 group-hover:opacity-100"
             style={{ color: "var(--text-secondary)" }}
           >
-            <X size={9} aria-hidden="true" />
+            <X size={12} aria-hidden="true" />
           </button>
         ) : null}
       </div>

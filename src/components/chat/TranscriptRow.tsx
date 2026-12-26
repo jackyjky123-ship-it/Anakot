@@ -68,7 +68,7 @@ export function TranscriptRow({
       <div
         role="alert"
         data-testid="transcript-system-row"
-        className="flex min-w-0 items-start gap-2 rounded-xl border px-3 py-2 text-[12.5px] leading-[1.5]"
+        className="flex min-w-0 items-start gap-2 rounded-[6px] border px-3 py-2 text-[13px] leading-[1.5]"
         style={{
           backgroundColor:
             "color-mix(in srgb, var(--accent-danger) 10%, var(--bg-sunken))",
@@ -160,7 +160,7 @@ export function TranscriptRow({
             color: "var(--accent-amber)",
           }}
         >
-          <Sparkles className="h-3 w-3" />
+          <Sparkles className="h-3 w-3" aria-hidden="true" />
         </span>
         <span
           className="min-w-0 truncate text-[12px] font-medium"
@@ -179,7 +179,7 @@ export function TranscriptRow({
               color: "var(--accent-amber)",
             }}
           >
-            <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
             Working…
           </span>
         ) : null}
@@ -230,7 +230,7 @@ export function TranscriptRow({
       {status === "error" && entry.errorText ? (
         <div
           role="alert"
-          className="mt-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px] leading-[1.5] whitespace-pre-wrap break-words"
+          className="mt-2 flex items-start gap-2 rounded-[6px] border px-3 py-2 text-[12px] leading-[1.5] whitespace-pre-wrap break-words"
           style={{
             borderColor:
               "color-mix(in srgb, var(--accent-danger) 40%, var(--border-subtle))",

@@ -63,15 +63,60 @@
 //!   input strip remain visible on its channel, and shared strip pads are split
 //!   with `split=N` whenever multiple consumers (base layer segments and/or
 //!   multiple effects) read the same chain.
+//! - **Modifiers**: all enabled modifiers with non-zero `maskInfluence` are
+//!   applied in array order before `saturation`, `multiply`, `multiplyAlpha`,
+//!   and `transform.opacity`. Approximations: `brightness_contrast` -> `eq`
+//!   (`brightness`, `contrast = max(0, 1 + contrast/100)`); `blur` ->
+//!   `gblur` sigma `radius/2`; `color_balance` -> `colorbalance` shadow/mid/
+//!   highlight offsets `(tuple - 1) * influence`; `curves` -> deterministic
+//!   5-point RGB `curves` around `0.25/0.5/0.75`; `hue_correct` -> `hue`
+//!   (`h`, `s = max(0, 1 + satShift)`) plus `eq=brightness` for value shift;
+//!   `white_balance` -> `colorchannelmixer` from RGB normalized to its
+//!   brightest channel, scaled by `influence`; `tone_map` -> heuristic
+//!   `eq=brightness:contrast` derived from `0.18 / toneKey`. `sound_eq` is
+//!   audio-only and is chained into the audio graph as peaking `equalizer`
+//!   bands (`60/250/1000/4000/12000` Hz, or `100/1000/8000` Hz for 3 bands)
+//!   with gains clamped to `-12..=12` dB and scaled by `maskInfluence`.
+//!   Preview applies the 7 visual modifiers as simpler CSS/Canvas filters
+//!   (tuple averages/heuristics) and ignores `sound_eq`, so parity is
+//!   approximate rather than pixel-identical.
+//! - **Meta strips**: `stripType: "meta"` clips recursively flatten their
+//!   `metaClips` onto the container's channel, clipping children to the
+//!   container window, remapping nested effect input ids, and inheriting
+//!   container opacity/mute/blend/reverse state (meta `reverseFrames` toggles
+//!   child reverse state).
+//! - **Reverse, hold, strobe**: `reverseFrames` uses `reverse` on visual
+//!   chains (and `areverse` on audio); `holdStart`/`holdEnd` trim the source
+//!   head/tail and use `tpad` clone durations on video and `adelay`/`apad` on
+//!   audio, with hold sums scaled/clamped to fit the strip duration; `strobe`
+//!   holds every Nth visual frame with `select='not(mod(n,N))'` (rounded
+//!   integer bucket, minimum 2; audio is not strobed).
+//! - **Color strips & multiplyAlpha**: `colorWidth`/`colorHeight` create a
+//!   centered custom-size `color` source padded onto the full frame; when
+//!   `multiplyAlpha` is true, `multiply` also scales alpha via
+//!   `colorchannelmixer=aa=<multiply clamped 0..1>`.
+//! - **Audio extended fields**: exported audio applies `soundOffset` (positive
+//!   delays placement and shortens the trimmed tail; negative skips the source
+//!   head), `reverseFrames` (`areverse`), holds, `pan` (normalized `-2..2`
+//!   clamped to `-1..1`), and `sound_eq`; preview audio is basic sync and
+//!   ignores these fields.
+//! - **Color management**: non-identity `manifest.colorManagement` adds a final
+//!   `curves=master=...` pass on the composite approximating `2^exposure`,
+//!   gentle smoothstep `agx`/`filmic` tone maps, and `x^(1/gamma)`; this is a
+//!   deterministic 5-point approximation, not a linear color-managed pipeline.
+//! - **Preview/UI-only metadata**: `previewRange` (preview transport range),
+//!   `showWaveform` (timeline waveform visibility), and `connectedGroupId`
+//!   (editor grouping) do not alter the graph (`connectedGroupId` only
+//!   triggers the extended pipeline in `has_extended_sequences`).
 
 use super::ffmpeg::{
     build_audio_chain, detect_overlay_sequence, format_rate, format_sec, resolve_clip_path,
     DEFAULT_EXPORT_CRF,
 };
 use crate::models::project::{
-    channel_of_track, infer_strip_type, BlendMode, Clip, EffectStripType, ExportRequest,
-    ProjectManifest, StripEffect, StripFilter, StripModifierType, StripType, TextAlign, TextValign,
-    Track, TrackKind, WipeTransition,
+    channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
+    ExportRequest, ProjectManifest, StripEffect, StripFilter, StripModifier, StripModifierType,
+    StripType, TextAlign, TextValign, Track, TrackKind, WipeTransition,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -509,6 +554,108 @@ fn signed_offset(value: f64) -> String {
     }
 }
 
+fn modifier_mask_influence(modifier: &StripModifier) -> f64 {
+    modifier
+        .mask_influence
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0))
+        .unwrap_or(1.0)
+}
+
+fn rgb_tuple(tuple: Option<[f64; 3]>, default: f64) -> [f64; 3] {
+    tuple
+        .map(|values| {
+            values.map(|value| {
+                if value.is_finite() {
+                    value.clamp(0.0, 2.0)
+                } else {
+                    default
+                }
+            })
+        })
+        .unwrap_or([default; 3])
+}
+
+/// Parse the CSS-ish colors accepted by `whiteColor` into normalized RGB.
+/// Alpha channels are ignored; invalid colors fall back to the supplied value.
+fn parse_rgb_color(raw: &str, default: (f64, f64, f64)) -> (f64, f64, f64) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<f64> = inner
+            .split(',')
+            .filter_map(|part| part.trim().parse::<f64>().ok())
+            .collect();
+        if parts.len() >= 3 {
+            return (
+                (parts[0] / 255.0).clamp(0.0, 1.0),
+                (parts[1] / 255.0).clamp(0.0, 1.0),
+                (parts[2] / 255.0).clamp(0.0, 1.0),
+            );
+        }
+    }
+    if let Some(digits) = trimmed.strip_prefix('#') {
+        if digits.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            let expand = |ch: char| -> Option<f64> {
+                u8::from_str_radix(&format!("{ch}{ch}"), 16)
+                    .ok()
+                    .map(|value| value as f64 / 255.0)
+            };
+            match digits.len() {
+                3 | 4 => {
+                    let chars: Vec<char> = digits.chars().collect();
+                    if let (Some(r), Some(g), Some(b)) =
+                        (expand(chars[0]), expand(chars[1]), expand(chars[2]))
+                    {
+                        return (r, g, b);
+                    }
+                }
+                6 | 8 => {
+                    let parse_pair = |start: usize| -> Option<f64> {
+                        u8::from_str_radix(&digits[start..start + 2], 16)
+                            .ok()
+                            .map(|value| value as f64 / 255.0)
+                    };
+                    if let (Some(r), Some(g), Some(b)) =
+                        (parse_pair(0), parse_pair(2), parse_pair(4))
+                    {
+                        return (r, g, b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    default
+}
+
+/// Deterministic `curves` control points for one channel.
+///
+/// `lift` (black), `gamma` (midtones), and `gain` (white) default to `1.0`.
+/// Identity maps the five sample points `(0,0) (0.25,0.25) (0.5,0.5)
+/// (0.75,0.75) (1,1)`. Each control value shifts the matching point (shadow,
+/// mid, highlight) by `(value - 1) * 0.5 * maskInfluence` for lift/gain and
+/// `(value - 1) * 0.5 * maskInfluence` for gamma (categories clamped to
+/// `[0, 1]` so the FFmpeg curve remains valid).
+fn curve_channel_points(lift: f64, gamma: f64, gain: f64, influence: f64) -> String {
+    let shadow = (0.25 + (lift.clamp(0.0, 2.0) - 1.0) * 0.5 * influence).clamp(0.0, 1.0);
+    let mid = (0.5 + (gamma.clamp(0.0, 2.0) - 1.0) * 0.5 * influence).clamp(0.0, 1.0);
+    let highlight = (0.75 + (gain.clamp(0.0, 2.0) - 1.0) * 0.5 * influence).clamp(0.0, 1.0);
+    format!(
+        "0.000/0.000 0.250/{} 0.500/{} 0.750/{} 1.000/1.000",
+        num(shadow),
+        num(mid),
+        num(highlight)
+    )
+}
+
 fn appearance_filters(clip: &Clip) -> Vec<String> {
     let mut filters = Vec::new();
 
@@ -517,24 +664,33 @@ fn appearance_filters(clip: &Clip) -> Vec<String> {
             if !modifier.enabled {
                 continue;
             }
+            let influence = modifier_mask_influence(modifier);
+            if influence <= 1e-6 {
+                continue;
+            }
             match modifier.modifier_type {
                 StripModifierType::BrightnessContrast => {
                     let brightness = modifier
                         .brightness
                         .filter(|value| value.is_finite())
                         .unwrap_or(0.0)
-                        .clamp(-1.0, 1.0);
+                        .clamp(-1.0, 1.0)
+                        * influence;
                     let contrast = modifier
                         .contrast
                         .filter(|value| value.is_finite())
                         .unwrap_or(0.0)
-                        .clamp(-100.0, 100.0);
+                        .clamp(-100.0, 100.0)
+                        * influence;
                     let mut parts = Vec::new();
                     if brightness.abs() > 1e-6 {
                         parts.push(format!("brightness={}", num(brightness)));
                     }
                     if contrast.abs() > 1e-6 {
-                        parts.push(format!("contrast={}", num(1.0 + contrast / 100.0)));
+                        parts.push(format!(
+                            "contrast={}",
+                            num((1.0 + contrast / 100.0).max(0.0))
+                        ));
                     }
                     if !parts.is_empty() {
                         filters.push(format!("eq={}", parts.join(":")));
@@ -545,17 +701,134 @@ fn appearance_filters(clip: &Clip) -> Vec<String> {
                         .blur
                         .filter(|value| value.is_finite())
                         .unwrap_or(0.0)
-                        .clamp(0.0, 100.0);
+                        .clamp(0.0, 100.0)
+                        * influence;
                     if radius > 1e-6 {
                         filters.push(format!("gblur=sigma={}", num(radius / 2.0)));
                     }
                 }
-                StripModifierType::ColorBalance
-                | StripModifierType::Curves
-                | StripModifierType::HueCorrect
-                | StripModifierType::WhiteBalance
-                | StripModifierType::ToneMap
-                | StripModifierType::SoundEq => {}
+                StripModifierType::ColorBalance => {
+                    let lift = rgb_tuple(modifier.lift, 1.0);
+                    let gamma = rgb_tuple(modifier.gamma, 1.0);
+                    let gain = rgb_tuple(modifier.gain, 1.0);
+                    let delta = |value: f64| ((value - 1.0) * influence).clamp(-1.0, 1.0);
+                    let (rs, gs, bs) = (delta(lift[0]), delta(lift[1]), delta(lift[2]));
+                    let (rm, gm, bm) = (delta(gamma[0]), delta(gamma[1]), delta(gamma[2]));
+                    let (rh, gh, bh) = (delta(gain[0]), delta(gain[1]), delta(gain[2]));
+                    let values = [rs, gs, bs, rm, gm, bm, rh, gh, bh];
+                    if values.iter().any(|value| value.abs() > 1e-6) {
+                        filters.push(format!(
+                            "colorbalance=rs={}:gs={}:bs={}:rm={}:gm={}:bm={}:rh={}:gh={}:bh={}",
+                            num(rs),
+                            num(gs),
+                            num(bs),
+                            num(rm),
+                            num(gm),
+                            num(bm),
+                            num(rh),
+                            num(gh),
+                            num(bh)
+                        ));
+                    }
+                }
+                StripModifierType::Curves => {
+                    let lift = rgb_tuple(modifier.lift, 1.0);
+                    let gamma = rgb_tuple(modifier.gamma, 1.0);
+                    let gain = rgb_tuple(modifier.gain, 1.0);
+                    let neutral = [lift, gamma, gain].iter().all(|tuple| {
+                        tuple
+                            .iter()
+                            .all(|value| (value - 1.0).abs() <= 1e-6)
+                    });
+                    if !neutral {
+                        let red = curve_channel_points(lift[0], gamma[0], gain[0], influence);
+                        let green = curve_channel_points(lift[1], gamma[1], gain[1], influence);
+                        let blue = curve_channel_points(lift[2], gamma[2], gain[2], influence);
+                        filters.push(format!(
+                            "curves=red='{red}':green='{green}':blue='{blue}'"
+                        ));
+                    }
+                }
+                StripModifierType::HueCorrect => {
+                    let hue = modifier
+                        .hue_shift
+                        .filter(|value| value.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(-180.0, 180.0)
+                        * influence;
+                    let sat_shift = modifier
+                        .sat_shift
+                        .filter(|value| value.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(-1.0, 2.0)
+                        * influence;
+                    let val_shift = modifier
+                        .val_shift
+                        .filter(|value| value.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(-1.0, 2.0)
+                        * influence;
+                    if hue.abs() > 1e-6 || sat_shift.abs() > 1e-6 {
+                        let saturation = (1.0 + sat_shift).max(0.0);
+                        filters.push(format!(
+                            "hue=h={}:s={}",
+                            num(hue),
+                            num(saturation)
+                        ));
+                    }
+                    if val_shift.abs() > 1e-6 {
+                        filters.push(format!(
+                            "eq=brightness={}",
+                            num(val_shift.clamp(-1.0, 1.0))
+                        ));
+                    }
+                }
+                StripModifierType::WhiteBalance => {
+                    let (r, g, b) = parse_rgb_color(
+                        modifier.white_color.as_deref().unwrap_or(""),
+                        (1.0, 1.0, 1.0),
+                    );
+                    let max = r.max(g).max(b);
+                    if max > 1e-6 {
+                        let channel = |value: f64| {
+                            (1.0 + (value / max - 1.0) * influence).clamp(0.0, 2.0)
+                        };
+                        let (rr, gg, bb) = (channel(r), channel(g), channel(b));
+                        if (rr - 1.0).abs() > 1e-6
+                            || (gg - 1.0).abs() > 1e-6
+                            || (bb - 1.0).abs() > 1e-6
+                        {
+                            filters.push(format!(
+                                "colorchannelmixer=rr={}:gg={}:bb={}",
+                                num(rr),
+                                num(gg),
+                                num(bb)
+                            ));
+                        }
+                    }
+                }
+                StripModifierType::ToneMap => {
+                    // Approximation: map the tone key to an exposure-derived
+                    // brightness offset around 0.18 and a fixed 10% S-curve
+                    // contrast bump so the default key is never a no-op.
+                    let key = modifier
+                        .tone_key
+                        .filter(|value| value.is_finite())
+                        .map(|value| value.clamp(0.01, 1.0))
+                        .unwrap_or(0.18);
+                    let exposure = (0.18 / key).clamp(0.25, 4.0);
+                    let brightness = ((exposure - 1.0) * 0.15).clamp(-0.5, 0.5) * influence;
+                    let contrast = 1.0 + 0.10 * influence;
+                    let mut parts = Vec::new();
+                    if brightness.abs() > 1e-6 {
+                        parts.push(format!("brightness={}", num(brightness)));
+                    }
+                    parts.push(format!("contrast={}", num(contrast)));
+                    filters.push(format!("eq={}", parts.join(":")));
+                }
+                StripModifierType::SoundEq => {
+                    // Audio-only modifier; applied in `build_audio_chain`.
+                }
             }
         }
     }
@@ -579,6 +852,12 @@ fn appearance_filters(clip: &Clip) -> Vec<String> {
         filters.push(format!(
             "lutrgb=r='val*{m}':g='val*{m}':b='val*{m}'"
         ));
+        if clip.multiply_alpha == Some(true) {
+            filters.push(format!(
+                "colorchannelmixer=aa={}",
+                num(multiply.clamp(0.0, 1.0))
+            ));
+        }
     }
 
     let opacity = if clip.transform.opacity.is_finite() {
@@ -676,7 +955,12 @@ struct RenderCtx {
 struct ClipMeta<'a> {
     clip: &'a Clip,
     strip_type: StripType,
+    /// Output/compositing channel. Nested meta strips are flattened onto
+    /// their container's channel.
     channel: i32,
+    /// Original (nested) channel used for effect input resolution inside a
+    /// meta strip; identical to `channel` for top-level strips.
+    source_channel: i32,
     hidden: bool,
     muted: bool,
 }
@@ -698,6 +982,71 @@ fn image_file_exists(project_root: &str, clip: &Clip) -> bool {
     Path::new(&path).is_file()
 }
 
+fn hold_bounds(clip: &Clip, duration: f64) -> (f64, f64) {
+    if !(duration.is_finite() && duration > 0.0) {
+        return (0.0, 0.0);
+    }
+    let mut hold_start = clip
+        .hold_start
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0))
+        .unwrap_or(0.0);
+    let mut hold_end = clip
+        .hold_end
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0))
+        .unwrap_or(0.0);
+    let total = hold_start + hold_end;
+    if total > duration && total > 0.0 {
+        let scale = duration / total;
+        hold_start *= scale;
+        hold_end *= scale;
+    }
+    (hold_start, hold_end)
+}
+
+fn tpad_filter(hold_start: f64, hold_end: f64) -> Option<String> {
+    if hold_start <= 1e-6 && hold_end <= 1e-6 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if hold_start > 1e-6 {
+        parts.push(format!(
+            "start_duration={}:start_mode=clone",
+            num(hold_start)
+        ));
+    }
+    if hold_end > 1e-6 {
+        parts.push(format!("stop_duration={}:stop_mode=clone", num(hold_end)));
+    }
+    Some(format!("tpad={}", parts.join(":")))
+}
+
+fn strobe_filter(strobe: Option<f64>) -> Option<String> {
+    let value = strobe.filter(|value| value.is_finite())?;
+    let step = value.max(1.0).round() as i64;
+    if step <= 1 {
+        return None;
+    }
+    Some(format!("select='not(mod(n\\,{step}))'"))
+}
+
+fn color_dimension(value: Option<f64>, fallback: u32) -> u32 {
+    value
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value.round().clamp(1.0, 16384.0) as u32)
+        .unwrap_or(fallback)
+}
+
+/// Non-empty `connectedGroupId` metadata helper. Connected groups drive
+/// editor selection/grouping only; export renders the strips normally.
+pub(crate) fn connected_group_id(clip: &Clip) -> Option<&str> {
+    clip.connected_group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|group| !group.is_empty())
+}
+
 fn build_visual_chain(
     graph: &mut Graph,
     meta: &ClipMeta<'_>,
@@ -710,17 +1059,46 @@ fn build_visual_chain(
         return None;
     }
 
+    let (hold_start, hold_end) = hold_bounds(clip, duration);
+    let has_holds = hold_start > 1e-6 || hold_end > 1e-6;
+    let source_duration = if has_holds {
+        (duration - hold_start - hold_end).max(0.001)
+    } else {
+        duration
+    };
+    let reverse = clip.reverse_frames == Some(true);
+    let tpad = tpad_filter(hold_start, hold_end);
+    let strobe = strobe_filter(clip.strobe);
+    let color_size = match meta.strip_type {
+        StripType::Color => Some((
+            color_dimension(clip.color_width, ctx.width),
+            color_dimension(clip.color_height, ctx.height),
+        )),
+        _ => None,
+    };
+
     let (input_prefix, mut filters): (String, Vec<String>) = match meta.strip_type {
         StripType::Movie | StripType::Image => {
             let index = input_index?;
             let flags = scale_flags(clip.filter.unwrap_or_default());
-            let filters = vec![
+            let mut filters = vec![
                 format!(
                     "trim=start={}:duration={}",
                     num(safe_source_in(clip)),
-                    num(duration)
+                    num(source_duration)
                 ),
                 "setpts=PTS-STARTPTS".to_string(),
+            ];
+            if reverse {
+                filters.push("reverse".to_string());
+            }
+            if let Some(tpad) = tpad.as_ref() {
+                filters.push(tpad.clone());
+            }
+            if let Some(strobe) = strobe.as_ref() {
+                filters.push(strobe.clone());
+            }
+            filters.extend([
                 format!(
                     "scale={}:{}:force_original_aspect_ratio=decrease:flags={}",
                     ctx.width, ctx.height, flags
@@ -731,35 +1109,57 @@ fn build_visual_chain(
                 ),
                 "setsar=1".to_string(),
                 "format=rgba".to_string(),
-            ];
+            ]);
             (format!("[{index}:v]"), filters)
         }
         StripType::Color => {
             let color = ffmpeg_color(clip.color.as_deref().unwrap_or(""), "black");
-            let filters = vec![
+            let (color_width, color_height) = color_size.unwrap_or((ctx.width, ctx.height));
+            let mut filters = vec![
                 format!(
                     "color=c={}:s={}x{}:r={}:d={}",
                     color,
-                    ctx.width,
-                    ctx.height,
+                    color_width,
+                    color_height,
                     ctx.fps_text,
-                    num(duration)
+                    num(source_duration)
                 ),
                 "format=rgba".to_string(),
                 "setpts=PTS-STARTPTS".to_string(),
             ];
+            if reverse {
+                filters.push("reverse".to_string());
+            }
+            if let Some(tpad) = tpad.as_ref() {
+                filters.push(tpad.clone());
+            }
+            if let Some(strobe) = strobe.as_ref() {
+                filters.push(strobe.clone());
+            }
             (String::new(), filters)
         }
         StripType::Text => {
-            let filters = vec![
+            let mut filters = vec![
                 format!(
                     "color=c=black@0.0:s={}x{}:r={}:d={}",
-                    ctx.width, ctx.height, ctx.fps_text, num(duration)
+                    ctx.width,
+                    ctx.height,
+                    ctx.fps_text,
+                    num(source_duration)
                 ),
                 "format=rgba".to_string(),
                 "setpts=PTS-STARTPTS".to_string(),
-                build_text_filter(clip, ctx.width, ctx.height),
             ];
+            if reverse {
+                filters.push("reverse".to_string());
+            }
+            if let Some(tpad) = tpad.as_ref() {
+                filters.push(tpad.clone());
+            }
+            if let Some(strobe) = strobe.as_ref() {
+                filters.push(strobe.clone());
+            }
+            filters.push(build_text_filter(clip, ctx.width, ctx.height));
             (String::new(), filters)
         }
         _ => return None,
@@ -776,7 +1176,11 @@ fn build_visual_chain(
     ));
     let mut current = pre_label;
 
-    if needs_placement(clip) {
+    let custom_color_size = matches!(
+        color_size,
+        Some((width, height)) if width != ctx.width || height != ctx.height
+    );
+    if needs_placement(clip) || custom_color_size {
         let bg = graph.label("bg");
         graph.push(format!(
             "color=c=black@0.0:s={}x{}:r={}:d={},format=rgba,setpts=PTS-STARTPTS[{}]",
@@ -989,11 +1393,11 @@ fn resolve_effect_inputs(
         effect.effect_type,
         EffectStripType::Glow | EffectStripType::GaussianBlur | EffectStripType::Speed
     );
-    let effect_channel = effect_meta.channel;
+    let effect_channel = effect_meta.source_channel;
 
     let is_candidate = |meta: &ClipMeta<'_>, require_chain: bool| -> bool {
         !meta.hidden
-            && meta.channel < effect_channel
+            && meta.source_channel < effect_channel
             && meta.clip.id != effect_meta.clip.id
             && meta.strip_type != StripType::Sound
             && (!require_chain || available_chains.contains(&meta.clip.id))
@@ -1009,8 +1413,8 @@ fn resolve_effect_inputs(
         let meta_a = &ordered[a];
         let meta_b = &ordered[b];
         meta_b
-            .channel
-            .cmp(&meta_a.channel)
+            .source_channel
+            .cmp(&meta_a.source_channel)
             .then_with(|| safe_start(meta_a.clip).total_cmp(&safe_start(meta_b.clip)))
             .then_with(|| meta_a.clip.id.cmp(&meta_b.clip.id))
     });
@@ -1460,6 +1864,212 @@ fn apply_adjustment(
     next_label
 }
 
+struct ExpandedClip {
+    clip: Clip,
+    channel: i32,
+    source_channel: i32,
+}
+
+fn clip_opacity(clip: &Clip) -> f64 {
+    if clip.transform.opacity.is_finite() {
+        clip.transform.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Recursively flatten a meta strip's `meta_clips` into ordinary clips on the
+/// container's output channel, mirroring `flattenMetaStripLayers` in
+/// `src/engine/sequencer.ts`: nested timings are relative to the meta strip
+/// and offset by its `timelineStart`, `reverseFrames` mirrors child time and
+/// flips child reverse state, opacity multiplies through nested containers,
+/// muted state is inherited, and normal-blend children inherit a non-normal
+/// meta blend mode.
+#[allow(clippy::too_many_arguments)]
+fn flatten_meta_children(
+    meta: &Clip,
+    meta_start: f64,
+    meta_duration: f64,
+    meta_channel: i32,
+    output_track_id: &str,
+    meta_opacity: f64,
+    meta_muted: bool,
+    meta_blend: Option<BlendMode>,
+    meta_reverse: bool,
+    manifest: &ProjectManifest,
+    channel_by_track: &HashMap<String, i32>,
+    id_prefix: &str,
+    depth: usize,
+    out: &mut Vec<ExpandedClip>,
+) {
+    if depth > 16 || !(meta_duration.is_finite() && meta_duration > 0.0) {
+        return;
+    }
+    let nested = meta.meta_clips.as_deref().unwrap_or(&[]);
+    if nested.is_empty() {
+        return;
+    }
+    let meta_end = meta_start + meta_duration;
+
+    let child_ids: Vec<String> = nested
+        .iter()
+        .enumerate()
+        .map(|(index, child)| format!("{id_prefix}::m{index}::{}", child.id))
+        .collect();
+    let id_map: HashMap<String, String> = nested
+        .iter()
+        .zip(&child_ids)
+        .map(|(child, new_id)| (child.id.clone(), new_id.clone()))
+        .collect();
+
+    for (index, child) in nested.iter().enumerate() {
+        let child_duration = safe_duration(child);
+        if child_duration <= 0.0 {
+            continue;
+        }
+        let local_start = if child.timeline_start.is_finite() {
+            child.timeline_start.max(0.0)
+        } else {
+            0.0
+        };
+        let effective_local_start = if meta_reverse {
+            meta_duration - (local_start + child_duration)
+        } else {
+            local_start
+        };
+        let absolute_start = meta_start + effective_local_start;
+        let absolute_end = absolute_start + child_duration;
+        let clipped_start = absolute_start.max(meta_start);
+        let clipped_end = absolute_end.min(meta_end);
+        if clipped_end - clipped_start <= BOUNDARY_EPSILON {
+            continue;
+        }
+        let clipped_head = (clipped_start - absolute_start).max(0.0);
+        let child_reverse = (child.reverse_frames == Some(true)) ^ meta_reverse;
+        let child_type = effective_strip_type(child);
+        let child_opacity = clip_opacity(child) * meta_opacity;
+        let child_track = manifest.tracks.iter().find(|track| track.id == child.track_id);
+        let child_track_muted = child_track.map(|track| track.muted).unwrap_or(false);
+        let child_source_channel = child_track
+            .and_then(|track| channel_by_track.get(&track.id).copied())
+            .unwrap_or((index as i32) + 1);
+        let child_muted = meta_muted || child.muted.unwrap_or(false) || child_track_muted;
+        let child_blend = clip_blend_mode(child);
+        let effective_child_blend = if child_blend == BlendMode::Normal {
+            meta_blend
+        } else {
+            Some(child_blend)
+        };
+        let child_new_id = &child_ids[index];
+
+        if child_type == StripType::Meta
+            && child.meta_clips.as_deref().is_some_and(|nested| !nested.is_empty())
+        {
+            let nested_blend = match child_blend {
+                BlendMode::Normal => meta_blend,
+                other => Some(other),
+            };
+            flatten_meta_children(
+                child,
+                clipped_start,
+                clipped_end - clipped_start,
+                meta_channel,
+                output_track_id,
+                child_opacity,
+                child_muted,
+                nested_blend,
+                child_reverse,
+                manifest,
+                channel_by_track,
+                child_new_id,
+                depth + 1,
+                out,
+            );
+            continue;
+        }
+
+        let mut flattened = child.clone();
+        flattened.id = child_new_id.clone();
+        flattened.track_id = output_track_id.to_string();
+        flattened.timeline_start = clipped_start;
+        flattened.duration = clipped_end - clipped_start;
+        if clipped_head > BOUNDARY_EPSILON && !child_reverse {
+            flattened.source_in = (safe_source_in(child) + clipped_head).max(0.0);
+        }
+        flattened.reverse_frames = if child_reverse { Some(true) } else { None };
+        flattened.transform.opacity = child_opacity.clamp(0.0, 1.0);
+        if child_muted {
+            flattened.muted = Some(true);
+        }
+        flattened.blend_mode = effective_child_blend;
+        if let Some(effect) = flattened.effect.as_mut() {
+            if let Some(input) = effect.input1.as_mut() {
+                if let Some(mapped) = id_map.get(input.as_str()) {
+                    *input = mapped.clone();
+                }
+            }
+            if let Some(input) = effect.input2.as_mut() {
+                if let Some(mapped) = id_map.get(input.as_str()) {
+                    *input = mapped.clone();
+                }
+            }
+        }
+        flattened.meta_clips = None;
+        out.push(ExpandedClip {
+            clip: flattened,
+            channel: meta_channel,
+            source_channel: child_source_channel,
+        });
+    }
+}
+
+/// Approximate `manifest.colorManagement` at the final composite stage with a
+/// deterministic FFmpeg `curves=master=...` filter. Exposure is applied as a
+/// linear `2^exposure` scale, AgX/Filmic are approximated with gentle
+/// smoothstep/mixed filmic tone curves, and gamma is applied as
+/// `x^(1/gamma)` before clamping to `[0, 1]`.
+fn color_management_filter(manifest: &ProjectManifest) -> Option<String> {
+    let settings = manifest.color_management.as_ref()?;
+    let exposure = if settings.exposure.is_finite() {
+        settings.exposure.clamp(-10.0, 10.0)
+    } else {
+        0.0
+    };
+    let gamma = if settings.gamma.is_finite() {
+        settings.gamma.clamp(0.1, 5.0)
+    } else {
+        1.0
+    };
+    let identity = matches!(settings.view_transform, ColorViewTransform::Standard)
+        && exposure.abs() <= 1e-9
+        && (gamma - 1.0).abs() <= 1e-9;
+    if identity {
+        return None;
+    }
+    let scale = 2.0_f64.powf(exposure).clamp(0.001, 1024.0);
+    let map = |x: f64| -> f64 {
+        let exposed = (x * scale).clamp(0.0, 1.0);
+        let viewed = match settings.view_transform {
+            ColorViewTransform::Standard => exposed,
+            ColorViewTransform::Agx => {
+                let smooth = exposed * exposed * (3.0 - 2.0 * exposed);
+                0.65 * smooth + 0.35 * exposed
+            }
+            ColorViewTransform::Filmic => {
+                let smooth = exposed * exposed * (3.0 - 2.0 * exposed);
+                0.5 * smooth + 0.5 * exposed.powf(0.85)
+            }
+        };
+        viewed.clamp(0.0, 1.0).powf(1.0 / gamma).clamp(0.0, 1.0)
+    };
+    let points = [0.0, 0.25, 0.5, 0.75, 1.0]
+        .iter()
+        .map(|x| format!("{}/{}", num(*x), num(map(*x))))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!("curves=master='{points}'"))
+}
+
 /// Build the full FFmpeg CLI argument vector for an extended manifest.
 pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String> {
     let manifest = &request.manifest;
@@ -1479,18 +2089,67 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
         fps_text: fps_text.clone(),
     };
 
-    let mut ordered: Vec<ClipMeta<'_>> = manifest
-        .clips
+    let channel_by_track: HashMap<String, i32> = manifest
+        .tracks
         .iter()
-        .map(|clip| {
+        .map(|track| (track.id.clone(), channel_for_track(track, &manifest.tracks)))
+        .collect();
+    let mut expanded_clips: Vec<ExpandedClip> = Vec::new();
+    for clip in &manifest.clips {
+        let track = track_for_clip(manifest, clip);
+        let channel = track
+            .map(|track| channel_for_track(track, &manifest.tracks))
+            .unwrap_or_else(|| legacy_kind_channel(clip.kind));
+        let strip_type = effective_strip_type(clip);
+        let hidden = track.map(|track| track.hidden).unwrap_or(false);
+        if strip_type == StripType::Meta {
+            if hidden {
+                continue;
+            }
+            let meta_start = safe_start(clip);
+            let meta_duration = safe_duration(clip);
+            let meta_track_muted = track.map(|track| track.muted).unwrap_or(false);
+            let meta_muted = meta_track_muted || clip.muted.unwrap_or(false);
+            let meta_blend = match clip_blend_mode(clip) {
+                BlendMode::Normal => None,
+                other => Some(other),
+            };
+            let id_prefix = format!("meta:{}", clip.id);
+            flatten_meta_children(
+                clip,
+                meta_start,
+                meta_duration,
+                channel,
+                &clip.track_id,
+                clip_opacity(clip),
+                meta_muted,
+                meta_blend,
+                clip.reverse_frames == Some(true),
+                manifest,
+                &channel_by_track,
+                &id_prefix,
+                0,
+                &mut expanded_clips,
+            );
+            continue;
+        }
+        expanded_clips.push(ExpandedClip {
+            clip: clip.clone(),
+            channel,
+            source_channel: channel,
+        });
+    }
+
+    let mut ordered: Vec<ClipMeta<'_>> = expanded_clips
+        .iter()
+        .map(|expanded_clip| {
+            let clip = &expanded_clip.clip;
             let track = track_for_clip(manifest, clip);
-            let channel = track
-                .map(|track| channel_for_track(track, &manifest.tracks))
-                .unwrap_or_else(|| legacy_kind_channel(clip.kind));
             ClipMeta {
                 clip,
                 strip_type: effective_strip_type(clip),
-                channel,
+                channel: expanded_clip.channel,
+                source_channel: expanded_clip.source_channel,
                 hidden: track.map(|track| track.hidden).unwrap_or(false),
                 muted: track.map(|track| track.muted).unwrap_or(false),
             }
@@ -1861,7 +2520,13 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
     }
     let _ = step;
 
-    graph.push(format!("[{current}]format=yuv420p[vout]"));
+    if let Some(color_management) = color_management_filter(manifest) {
+        graph.push(format!(
+            "[{current}]{color_management},format=yuv420p[vout]"
+        ));
+    } else {
+        graph.push(format!("[{current}]format=yuv420p[vout]"));
+    }
 
     // 5. Audio: all sound strips and movie strips with audio, any channel.
     let mut audio_labels: Vec<String> = Vec::new();

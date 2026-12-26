@@ -733,3 +733,336 @@ describe("evaluateFrame", () => {
     expect(layer.localTime).toBeCloseTo(3, 6);
   });
 });
+
+describe("canvasFilterFor extended modifiers", () => {
+  it("supports all 8 modifier types in stack order scaled by maskInfluence", () => {
+    const clip = makeClip("c1", "t1", "channel", 0, 4, {
+      saturation: 1.5,
+      modifiers: [
+        {
+          id: "bc",
+          type: "brightness_contrast",
+          enabled: true,
+          brightness: 0.2,
+          contrast: 20,
+          maskInfluence: 0.5,
+        },
+        {
+          id: "blur",
+          type: "blur",
+          enabled: true,
+          blur: 8,
+          maskInfluence: 0.5,
+        },
+        {
+          id: "hue",
+          type: "hue_correct",
+          enabled: true,
+          hueShift: 90,
+          satShift: 0.4,
+          valShift: -0.2,
+          maskInfluence: 0.5,
+        },
+        {
+          id: "cb",
+          type: "color_balance",
+          enabled: true,
+          lift: [1.2, 1, 1],
+          gamma: [1, 1, 1],
+          gain: [1, 1, 1.2],
+          maskInfluence: 1,
+        },
+        {
+          id: "curves",
+          type: "curves",
+          enabled: true,
+          lift: [0, 0, 0],
+          gamma: [1, 1, 1],
+          gain: [2, 2, 2],
+          maskInfluence: 1,
+        },
+        {
+          id: "wb",
+          type: "white_balance",
+          enabled: true,
+          whiteColor: "#FF0000",
+          maskInfluence: 0.5,
+        },
+        {
+          id: "tone",
+          type: "tone_map",
+          enabled: true,
+          toneKey: 0.28,
+          maskInfluence: 1,
+        },
+        {
+          id: "eq",
+          type: "sound_eq",
+          enabled: true,
+          eqBands: [6, -6, 3],
+        },
+      ],
+    });
+
+    const filter = canvasFilterFor(clip);
+    expect(filter).toBe(
+      [
+        "brightness(1.1)",
+        "contrast(1.1)",
+        "blur(4px)",
+        "hue-rotate(45deg)",
+        "saturate(1.2)",
+        "brightness(0.9)",
+        "brightness(1.0444)",
+        "contrast(2)",
+        "brightness(0.6667)",
+        "saturate(1.5)",
+        "sepia(0.5)",
+        "brightness(1.2)",
+        "contrast(1.1)",
+        "saturate(1.5)",
+      ].join(" ")
+    );
+    // sound_eq is audio-only and never adds a visual term.
+    expect(filter).not.toContain("eq");
+  });
+
+  it("returns none for identity modifier defaults and maskInfluence 0", () => {
+    const defaults = makeClip("c1", "t1", "channel", 0, 4, {
+      modifiers: [
+        { id: "cb", type: "color_balance", enabled: true },
+        { id: "cv", type: "curves", enabled: true },
+        {
+          id: "wb",
+          type: "white_balance",
+          enabled: true,
+          whiteColor: "#FFFFFF",
+        },
+        { id: "tm", type: "tone_map", enabled: true, toneKey: 0.18 },
+        { id: "eq", type: "sound_eq", enabled: true, eqBands: [1, 2, 3] },
+      ],
+    });
+    expect(canvasFilterFor(defaults)).toBe("none");
+
+    const maskedOut = makeClip("c2", "t1", "channel", 0, 4, {
+      modifiers: [
+        {
+          id: "bc",
+          type: "brightness_contrast",
+          enabled: true,
+          brightness: 0.5,
+          contrast: 50,
+          maskInfluence: 0,
+        },
+        { id: "bl", type: "blur", enabled: true, blur: 10, maskInfluence: 0 },
+        {
+          id: "hc",
+          type: "hue_correct",
+          enabled: true,
+          hueShift: 90,
+          satShift: 1,
+          valShift: 1,
+          maskInfluence: 0,
+        },
+        {
+          id: "cb",
+          type: "color_balance",
+          enabled: true,
+          lift: [2, 2, 2],
+          maskInfluence: 0,
+        },
+        {
+          id: "cv",
+          type: "curves",
+          enabled: true,
+          gain: [2, 2, 2],
+          maskInfluence: 0,
+        },
+        {
+          id: "wb",
+          type: "white_balance",
+          enabled: true,
+          whiteColor: "#FF0000",
+          maskInfluence: 0,
+        },
+        { id: "tm", type: "tone_map", enabled: true, toneKey: 1, maskInfluence: 0 },
+      ],
+    });
+    expect(canvasFilterFor(maskedOut)).toBe("none");
+  });
+});
+
+describe("extended timing, layer fields and meta propagation", () => {
+  it("freezes source progression for holdStart/holdEnd without breaking effect progress", () => {
+    const track = makeTrack("t1", "channel", 0, { channel: 1 });
+    const holdClip = makeClip("hold", "t1", "channel", 5, 10, {
+      stripType: "movie",
+      holdStart: 2,
+      holdEnd: 3,
+    });
+    const manifest = makeManifest([track], [holdClip]);
+    const at = (time: number) =>
+      evaluateFrame(manifest, time).channels[0].layers[0].localTime;
+    expect(at(5)).toBeCloseTo(0, 9);
+    expect(at(6)).toBeCloseTo(0, 9);
+    expect(at(7.5)).toBeCloseTo(0.5, 9);
+    expect(at(9)).toBeCloseTo(2, 9);
+    expect(at(13)).toBeCloseTo(5, 9);
+    expect(at(14.5)).toBeCloseTo(5, 9);
+
+    // Effect progress is always computed from real timeline time.
+    const t1 = makeTrack("t1", "channel", 0, { channel: 1 });
+    const t2 = makeTrack("t2", "channel", 1, { channel: 2 });
+    const t3 = makeTrack("t3", "channel", 2, { channel: 3 });
+    const effectsManifest = makeManifest(
+      [t1, t2, t3],
+      [
+        makeClip("a", "t1", "channel", 0, 6, { stripType: "color" }),
+        makeClip("b", "t2", "channel", 0, 6, { stripType: "color" }),
+        makeClip("fx", "t3", "channel", 0, 4, {
+          stripType: "effect",
+          effect: { type: "crossfade" },
+          holdStart: 2,
+        }),
+      ]
+    );
+    const fxLayer = evaluateFrame(effectsManifest, 3).channels.find(
+      (channel) => channel.channel === 3
+    )?.layers[0];
+    expect(fxLayer?.localTime).toBeCloseTo(1, 9);
+    expect(fxLayer?.effect?.progress).toBeCloseTo(0.75, 9);
+  });
+
+  it("quantizes strobe source time while keeping keyframe state smooth and carries extended fields", () => {
+    const track = makeTrack("t1", "channel", 0, { channel: 1 });
+    const clip = makeClip("strobe", "t1", "channel", 0, 5, {
+      stripType: "movie",
+      strobe: 3,
+      pan: -1.5,
+      showWaveform: false,
+      soundOffset: 0.25,
+      multiplyAlpha: true,
+      connectedGroupId: "  grp-a  ",
+      colorWidth: 640,
+      colorHeight: 360,
+      modifiers: [
+        { id: "m1", type: "tone_map", enabled: true, toneKey: 0.28 },
+      ],
+      keyframes: {
+        opacity: [
+          { id: "k1", time: 0, value: 0, easing: "linear" },
+          { id: "k2", time: 1, value: 1, easing: "linear" },
+        ],
+      },
+    });
+    const manifest = makeManifest([track], [clip], { fps: 30 });
+    const layer = evaluateFrame(manifest, 0.35).channels[0].layers[0];
+
+    // 3 frames at 30fps = 0.1s buckets; 0.35s floors to 0.3s.
+    expect(layer.localTime).toBeCloseTo(0.3, 9);
+    // Keyframe state stays on real local time (0.35), not strobed time.
+    expect(layer.state.transform.opacity).toBeCloseTo(0.35, 9);
+    expect(layer.canvasFilter).toBe("brightness(1.2) contrast(1.1)");
+    expect(layer.strobe).toBe(3);
+    expect(layer.pan).toBe(-1.5);
+    expect(layer.showWaveform).toBe(false);
+    expect(layer.soundOffset).toBe(0.25);
+    expect(layer.multiplyAlpha).toBe(true);
+    expect(layer.connectedGroupId).toBe("grp-a");
+    expect(layer.colorWidth).toBe(640);
+    expect(layer.colorHeight).toBe(360);
+    expect(layer.modifiers?.[0]).toMatchObject({
+      id: "m1",
+      type: "tone_map",
+      toneKey: 0.28,
+    });
+  });
+
+  it("propagates meta modifiers/opacity and extended nested fields", () => {
+    const t1 = makeTrack("t1", "channel", 0, { channel: 1 });
+    const t2 = makeTrack("t2", "channel", 1, { channel: 2 });
+    const meta = makeClip("meta-1", "t1", "channel", 0, 10, {
+      stripType: "meta",
+      transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.5 },
+      modifiers: [
+        { id: "meta-tone", type: "tone_map", enabled: true, toneKey: 0.28 },
+      ],
+      metaClips: [
+        makeClip("nested-color", "t2", "channel", 0, 5, {
+          stripType: "color",
+          color: "#123456",
+          transform: { ...DEFAULT_CLIP_TRANSFORM, opacity: 0.8 },
+          modifiers: [
+            { id: "nested-blur", type: "blur", enabled: true, blur: 2 },
+          ],
+          connectedGroupId: "grp-nested",
+          colorWidth: 400,
+          colorHeight: 200,
+          pan: 0.5,
+          showWaveform: true,
+          soundOffset: 0.1,
+          multiplyAlpha: true,
+        }),
+      ],
+    });
+    const manifest = makeManifest([t1, t2], [meta]);
+    const layer = evaluateFrame(manifest, 1).channels.find(
+      (channel) => channel.channel === 1
+    )?.layers[0];
+    expect(layer?.stripId).toBe("nested-color");
+    expect(layer?.opacity).toBeCloseTo(0.4, 9);
+    expect(layer?.canvasFilter).toBe("blur(2px) brightness(1.2) contrast(1.1)");
+    expect(layer?.colorWidth).toBe(400);
+    expect(layer?.colorHeight).toBe(200);
+    expect(layer?.connectedGroupId).toBe("grp-nested");
+    expect(layer?.pan).toBe(0.5);
+    expect(layer?.showWaveform).toBe(true);
+    expect(layer?.soundOffset).toBe(0.1);
+    expect(layer?.multiplyAlpha).toBe(true);
+    expect(layer?.metaClipId).toBe("meta-1");
+    expect(layer?.metaDepth).toBe(1);
+  });
+
+  it("tracks nested meta depth and reports circular meta references", () => {
+    const t1 = makeTrack("t1", "channel", 0, { channel: 1 });
+    const leaf = makeClip("leaf", "t1", "channel", 0, 5, {
+      stripType: "color",
+      color: "#ffffff",
+    });
+    const inner = makeClip("inner-meta", "t1", "channel", 0, 5, {
+      stripType: "meta",
+      metaClips: [leaf],
+    });
+    const outer = makeClip("outer-meta", "t1", "channel", 0, 10, {
+      stripType: "meta",
+      metaClips: [inner],
+    });
+    const manifest = makeManifest([t1], [outer]);
+    const layer = evaluateFrame(manifest, 1).channels[0].layers[0];
+    expect(layer?.stripId).toBe("leaf");
+    expect(layer?.metaClipId).toBe("outer-meta");
+    expect(layer?.metaDepth).toBe(2);
+
+    const loopInner = makeClip("loop-b", "t1", "channel", 0, 10, {
+      stripType: "meta",
+      metaClips: [
+        makeClip("loop-a", "t1", "channel", 0, 10, {
+          stripType: "meta",
+          metaClips: [],
+        }),
+      ],
+    });
+    const loopOuter = makeClip("loop-a", "t1", "channel", 0, 10, {
+      stripType: "meta",
+      metaClips: [loopInner],
+    });
+    const loopManifest = makeManifest([t1], [loopOuter]);
+    const loopFrame = evaluateFrame(loopManifest, 1);
+    expect(loopFrame.channels[0].layers).toEqual([]);
+    expect(
+      loopFrame.diagnostics.some((diag) =>
+        diag.message.includes("Circular meta strip reference")
+      )
+    ).toBe(true);
+  });
+});

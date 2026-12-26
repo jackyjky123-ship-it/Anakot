@@ -139,7 +139,7 @@ export function StripHeaderCard({
       {!hidePanelTitle ? (
         <div className="flex items-center gap-1.5">
           <SlidersHorizontal
-            size={13}
+            size={14}
             style={{ color: "var(--accent-blue)" }}
             aria-hidden="true"
           />
@@ -251,26 +251,31 @@ export function StripHeaderCard({
                 title={`Color tag: ${tag}`}
                 disabled={locked}
                 onClick={() => onSelectColorTag(tag)}
-                className={[
-                  "h-3.5 w-3.5 rounded-full border transition-transform disabled:cursor-not-allowed disabled:opacity-40",
-                  active
-                    ? "scale-110 border-[var(--text-primary)] ring-1 ring-[var(--accent-blue)]"
-                    : "border-[var(--border-strong)] hover:scale-105",
-                ].join(" ")}
-                style={{ backgroundColor: COLOR_TAG_SWATCH[tag] }}
-              />
+                className="flex h-[var(--control-xs)] w-[var(--control-xs)] items-center justify-center rounded-full transition-transform disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span
+                  aria-hidden="true"
+                  className={[
+                    "block h-3 w-3 rounded-full border transition-transform",
+                    active
+                      ? "scale-110 border-[var(--text-primary)] ring-1 ring-[var(--accent-blue)]"
+                      : "border-[var(--border-strong)] hover:scale-105",
+                  ].join(" ")}
+                  style={{ backgroundColor: COLOR_TAG_SWATCH[tag] }}
+                />
+              </button>
             );
           })}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
           <span
-            className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--text-primary)]"
+            className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-[var(--text-primary)]"
             style={{ backgroundColor: STRIP_TYPE_COLORS[stripType] }}
           >
             {STRIP_TYPE_LABELS[stripType]}
           </span>
-          <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
             {localTime.toFixed(2)}s
           </span>
         </div>
@@ -282,7 +287,7 @@ export function StripHeaderCard({
           data-testid="strip-locked-note"
           className="flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--accent-amber)]"
         >
-          <Lock size={11} className="shrink-0" aria-hidden="true" />
+          <Lock size={12} className="shrink-0" aria-hidden="true" />
           <span className="truncate">
             {clip.locked
               ? "Strip locked — unlock to edit"

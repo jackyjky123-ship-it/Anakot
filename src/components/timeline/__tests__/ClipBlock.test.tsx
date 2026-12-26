@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEditorStore } from "../../../store/useEditorStore";
 import {
@@ -140,6 +140,69 @@ describe("ClipBlock visuals & interactions", () => {
     expect(screen.getByTestId("blend-badge-mult")).toHaveTextContent(
       "× Multiply · 60%"
     );
+  });
+
+  it("honors per-strip and global waveform visibility settings", () => {
+    const hidden = makeClip({
+      id: "wave-hidden",
+      stripType: "sound",
+      showWaveform: false,
+    });
+    const shown = makeClip({
+      id: "wave-shown",
+      stripType: "sound",
+      showWaveform: true,
+    });
+    useEditorStore.getState().loadProject(makeManifest([hidden, shown]));
+
+    const { unmount } = render(
+      <>
+        <ClipBlock
+          clip={hidden}
+          zoom={60}
+          allClips={[hidden, shown]}
+          selected={false}
+          toolMode="select"
+          magnetEnabled={true}
+          currentTime={0}
+          keyframeLaneExpanded={false}
+          onToggleKeyframeLane={vi.fn()}
+        />
+        <ClipBlock
+          clip={shown}
+          zoom={60}
+          allClips={[hidden, shown]}
+          selected={false}
+          toolMode="select"
+          magnetEnabled={true}
+          currentTime={0}
+          keyframeLaneExpanded={false}
+          onToggleKeyframeLane={vi.fn()}
+        />
+      </>
+    );
+
+    expect(screen.queryByTestId("waveform-wave-hidden")).not.toBeInTheDocument();
+    expect(screen.getByTestId("waveform-wave-shown")).toBeInTheDocument();
+    unmount();
+
+    act(() => {
+      useEditorStore.getState().setSequencerOverlay("showWaveforms", "off");
+    });
+    render(
+      <ClipBlock
+        clip={shown}
+        zoom={60}
+        allClips={[hidden, shown]}
+        selected={false}
+        toolMode="select"
+        magnetEnabled={true}
+        currentTime={0}
+        keyframeLaneExpanded={false}
+        onToggleKeyframeLane={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId("waveform-wave-shown")).not.toBeInTheDocument();
   });
 
   it("shows lock and mute indicators and commits inline rename on double-click", () => {

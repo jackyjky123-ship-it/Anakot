@@ -7,11 +7,13 @@ import { open as dialogOpen, save as dialogSave } from "@tauri-apps/plugin-dialo
 import type {
   AgentChatEvent,
   AgentPromptRequest,
+  AiModelInfo,
   AiProviderId,
   AiProviderInfo,
   PtyExitEvent,
   PtyOutputEvent,
 } from "../types/agent";
+import { AI_MODEL_OPTIONS } from "./aiModels";
 import {
   IPC_COMMANDS,
   IPC_EVENTS,
@@ -354,6 +356,51 @@ export async function detectAiProviders(
   });
 }
 
+export async function listAiModels(
+  providerId: AiProviderId,
+  customBinaryPath?: string
+): Promise<AiModelInfo[]> {
+  if (!isTauriRuntime()) {
+    return AI_MODEL_OPTIONS[providerId]
+      .filter((option) => option.id.trim().length > 0)
+      .map((option, index) => ({
+        id: option.id,
+        label: option.label,
+        ...(option.hint ? { hint: option.hint } : {}),
+        recommended: index === 0,
+      }));
+  }
+  const trimmedPath = customBinaryPath?.trim();
+  return tauriInvoke<AiModelInfo[]>(IPC_COMMANDS.LIST_AI_MODELS, {
+    providerId,
+    customBinaryPath: trimmedPath ? trimmedPath : null,
+  });
+}
+
+export interface ProviderLoginRequest {
+  sessionId: string;
+  providerId: AiProviderId;
+  customBinaryPath?: string;
+  target?: string;
+}
+
+/** Starts the provider's guided account sign-in inside a hidden PTY. */
+export async function startProviderLogin(
+  request: ProviderLoginRequest
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  const customBinaryPath = request.customBinaryPath?.trim();
+  const target = request.target?.trim();
+  return tauriInvoke<void>(IPC_COMMANDS.AGENT_PROVIDER_LOGIN, {
+    sessionId: request.sessionId,
+    providerId: request.providerId,
+    customBinaryPath: customBinaryPath ? customBinaryPath : null,
+    target: target ? target : null,
+  });
+}
+
 export async function ptySpawn(
   sessionId: string,
   cwd: string,
@@ -533,6 +580,8 @@ export const tauriBridge = {
   extractReferenceVideo,
   exportVideo,
   detectAiProviders,
+  listAiModels,
+  startProviderLogin,
   ptySpawn,
   ptyWrite,
   ptyResize,

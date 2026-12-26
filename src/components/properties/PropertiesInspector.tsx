@@ -3,6 +3,7 @@ import type { ChangeEvent, ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Diamond,
   SlidersHorizontal,
 } from "lucide-react";
 import {
@@ -12,6 +13,7 @@ import {
   type EasingType,
   type Keyframe,
   type KeyframableProperty,
+  type ProjectManifest,
   type PropSchemaField,
   type PropValue,
   type TemplateMeta,
@@ -27,7 +29,6 @@ import {
   decimalsForStep,
   domId,
   normalizeHexColor,
-  ReadOnlyRow,
   Section,
 } from "./InspectorPrimitives";
 import { StripHeaderCard } from "./StripHeaderCard";
@@ -35,13 +36,16 @@ import {
   ColorSection,
   CompositingSection,
   EffectStripSection,
-  ModifiersSection,
   TextStripSection,
   TimeSection,
   TransformSection,
   VideoSourceSection,
   type KeyframedScrubOptions,
 } from "./StripSections";
+import { ModifiersPanel } from "./ModifiersPanel";
+import { SceneOutputSection } from "./SceneOutputSection";
+import { ViewTab, ToolTab } from "./ViewToolTabs";
+import { ProxyCacheTab } from "./ProxyCacheTab";
 
 export type PropertiesCategory =
   | "transform"
@@ -53,7 +57,11 @@ export type PropertiesCategory =
   | "source"
   | "modifiers"
   | "template"
-  | "audio";
+  | "audio"
+  | "scene"
+  | "view"
+  | "tool"
+  | "proxy";
 
 export type PropertiesSectionId =
   | "transform"
@@ -65,7 +73,11 @@ export type PropertiesSectionId =
   | "source"
   | "modifiers"
   | "audio"
-  | "template";
+  | "template"
+  | "scene"
+  | "view"
+  | "tool"
+  | "proxy";
 
 export interface TransformFocusRequest {
   field: "x" | "rotation" | "scale";
@@ -77,8 +89,13 @@ export interface PropertiesInspectorProps {
   clipId?: string;
   /** Hide the top "Properties" title bar when hosted inside a titled panel. */
   hidePanelTitle?: boolean;
-  /** Category selected from the right-hand icon rail; scrolls to that section. */
+  /**
+   * Category selected from the right-hand icon rail. When provided, only that
+   * category's section is shown (global categories render their own panel).
+   */
   activeCategory?: PropertiesCategory;
+  /** Bumped on every rail click so repeat clicks re-expand the section. */
+  categoryRequestNonce?: number;
   /** Requests expanding Transform and focusing the matching field. */
   focusRequest?: TransformFocusRequest | null;
   className?: string;
@@ -95,7 +112,24 @@ const CATEGORY_SECTION: Record<PropertiesCategory, PropertiesSectionId> = {
   modifiers: "modifiers",
   template: "template",
   audio: "audio",
+  scene: "scene",
+  view: "view",
+  tool: "tool",
+  proxy: "proxy",
 };
+
+const GLOBAL_CATEGORIES: ReadonlySet<PropertiesCategory> = new Set([
+  "scene",
+  "view",
+  "tool",
+  "proxy",
+]);
+
+function isGlobalCategory(
+  category: PropertiesCategory | undefined
+): category is "scene" | "view" | "tool" | "proxy" {
+  return Boolean(category && GLOBAL_CATEGORIES.has(category));
+}
 
 const EASING_LABELS: Record<EasingType, string> = {
   linear: "Linear",
@@ -123,6 +157,10 @@ function defaultOpenSectionsForClip(
     modifiers: true,
     audio: true,
     template: true,
+    scene: true,
+    view: true,
+    tool: true,
+    proxy: true,
   };
 }
 
@@ -138,6 +176,10 @@ function emptySectionRefs(): Record<PropertiesSectionId, HTMLElement | null> {
     modifiers: null,
     audio: null,
     template: null,
+    scene: null,
+    view: null,
+    tool: null,
+    proxy: null,
   };
 }
 
@@ -183,11 +225,13 @@ export function PropertiesInspector({
   clipId,
   hidePanelTitle = false,
   activeCategory,
+  categoryRequestNonce = 0,
   focusRequest,
   className,
 }: PropertiesInspectorProps) {
   const manifest = useEditorStore((state) => state.manifest);
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
+  const storeActiveClipId = useEditorStore((state) => state.activeClipId);
   const currentTime = useEditorStore((state) => state.currentTime);
   const selectedKeyframe = useEditorStore((state) => state.selectedKeyframe);
 
@@ -208,6 +252,12 @@ export function PropertiesInspector({
   const removeClipModifier = useEditorStore(
     (state) => state.removeClipModifier
   );
+  const reorderClipModifier = useEditorStore(
+    (state) => state.reorderClipModifier
+  );
+  const copyModifiersToSelected = useEditorStore(
+    (state) => state.copyModifiersToSelected
+  );
   const setClipColorTag = useEditorStore((state) => state.setClipColorTag);
   const setClipLocked = useEditorStore((state) => state.setClipLocked);
   const addKeyframeForProperty = useEditorStore(
@@ -217,19 +267,39 @@ export function PropertiesInspector({
   const setCurrentTime = useEditorStore((state) => state.setCurrentTime);
   const selectKeyframe = useEditorStore((state) => state.selectKeyframe);
 
+  const multiSelectTargetId =
+    selectedClipIds.length > 1
+      ? storeActiveClipId && selectedClipIds.includes(storeActiveClipId)
+        ? storeActiveClipId
+        : selectedClipIds[selectedClipIds.length - 1]
+      : null;
   const targetId =
-    clipId ?? (selectedClipIds.length === 1 ? selectedClipIds[0] : null);
+    clipId ??
+    (selectedClipIds.length === 1
+      ? selectedClipIds[0]
+      : multiSelectTargetId);
   const clip =
     targetId && manifest
       ? manifest.clips.find((candidate) => candidate.id === targetId) ?? null
       : null;
 
   const activeClipId = clip?.id ?? null;
+  const isMultiSelect = !clipId && selectedClipIds.length > 1;
+  const selectedCount = Math.max(1, selectedClipIds.length);
+  const requestedGlobalCategory = isGlobalCategory(activeCategory)
+    ? activeCategory
+    : null;
+  const activeSectionId = activeCategory
+    ? CATEGORY_SECTION[activeCategory]
+    : null;
+  const showCategorySection = (sectionId: PropertiesSectionId): boolean =>
+    activeSectionId === null ||
+    requestedGlobalCategory !== null ||
+    activeSectionId === sectionId;
 
   const [openSections, setOpenSections] = useState<
     Record<PropertiesSectionId, boolean>
   >(() => defaultOpenSectionsForClip(clip));
-  const [sceneOutputOpen, setSceneOutputOpen] = useState(true);
   const [pendingFocus, setPendingFocus] = useState<
     TransformFocusRequest["field"] | null
   >(null);
@@ -283,13 +353,36 @@ export function PropertiesInspector({
     if (typeof node.scrollIntoView === "function") {
       node.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [activeCategory, activeClipId]);
+  }, [activeCategory, activeClipId, categoryRequestNonce]);
 
   const toggleSection = (sectionId: PropertiesSectionId) => {
     setOpenSections((prev) => ({
       ...prev,
       [sectionId]: !prev[sectionId],
     }));
+  };
+
+  const renderGlobalCategoryPanel = (
+    category: "scene" | "view" | "tool" | "proxy",
+    activeManifest: ProjectManifest | null,
+    activeClip: Clip | null
+  ): ReactNode => {
+    switch (category) {
+      case "scene":
+        return activeManifest ? (
+          <SceneOutputSection
+            manifest={activeManifest}
+            open={openSections.scene}
+            onToggle={() => toggleSection("scene")}
+          />
+        ) : null;
+      case "view":
+        return <ViewTab />;
+      case "tool":
+        return <ToolTab />;
+      case "proxy":
+        return <ProxyCacheTab clipName={activeClip?.name} />;
+    }
   };
 
   if (!clip || !manifest) {
@@ -304,7 +397,8 @@ export function PropertiesInspector({
       emptyMessage = "Selected clip was not found in the project.";
     }
 
-    const markerCount = manifest?.markers?.length ?? 0;
+    const globalCategory =
+      requestedGlobalCategory ?? (manifest ? "scene" : null);
 
     return (
       <aside
@@ -321,6 +415,7 @@ export function PropertiesInspector({
           >
             <SlidersHorizontal
               size={14}
+              aria-hidden="true"
               className="text-[var(--accent-amber)]"
             />
             <h2 className="text-xs font-semibold text-[var(--text-primary)]">
@@ -337,31 +432,17 @@ export function PropertiesInspector({
               {emptyMessage}
             </p>
           </div>
-          {manifest ? (
-            <div data-testid="sequencer-summary">
-              <Section
-                title="Scene / Output"
-                open={sceneOutputOpen}
-                onToggle={() => setSceneOutputOpen((prev) => !prev)}
-              >
-                <ReadOnlyRow
-                  label="Resolution"
-                  value={`${manifest.width}×${manifest.height} px`}
-                />
-                <ReadOnlyRow
-                  label="Frame Rate"
-                  value={`${manifest.fps} fps`}
-                />
-                <ReadOnlyRow
-                  label="Channels"
-                  value={String(manifest.tracks.length)}
-                />
-                <ReadOnlyRow
-                  label="Strips"
-                  value={String(manifest.clips.length)}
-                />
-                <ReadOnlyRow label="Markers" value={String(markerCount)} />
-              </Section>
+          {globalCategory ? (
+            <div
+              ref={(node) => {
+                sectionRefs.current[CATEGORY_SECTION[globalCategory]] = node;
+              }}
+            >
+              {renderGlobalCategoryPanel(
+                globalCategory,
+                manifest,
+                null
+              )}
             </div>
           ) : null}
         </div>
@@ -386,6 +467,28 @@ export function PropertiesInspector({
   const showSource = stripType === "movie" || stripType === "image";
   const showEffect = stripType === "effect" && Boolean(clip.effect);
   const showText = stripType === "text";
+  const showModifiers = visual || stripType === "sound";
+
+  // Which sections actually have a panel for this strip; used to explain an
+  // empty tab instead of silently showing a blank inspector.
+  const sectionAvailability: Record<PropertiesSectionId, boolean> = {
+    transform: visual,
+    compositing: visual,
+    color: visual,
+    timing: true,
+    effect: showEffect,
+    text: showText,
+    template: Boolean(template && template.propSchema.length > 0),
+    source: showSource,
+    modifiers: showModifiers,
+    audio: showAudio,
+    scene: true,
+    view: true,
+    tool: true,
+    proxy: true,
+  };
+  const activeCategoryHasSection =
+    activeSectionId === null || sectionAvailability[activeSectionId];
 
   const clipVolume =
     typeof clip.volume === "number" && Number.isFinite(clip.volume)
@@ -474,7 +577,7 @@ export function PropertiesInspector({
         onClick={handleToggle}
         className={[
           "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[12px] leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-          "focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]",
+          "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]",
           atTime
             ? "bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]"
             : hasFrames
@@ -482,7 +585,11 @@ export function PropertiesInspector({
               : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-amber)]",
         ].join(" ")}
       >
-        <span aria-hidden="true">{atTime ? "◆" : "◇"}</span>
+        <Diamond
+          size={12}
+          aria-hidden="true"
+          fill={atTime ? "var(--accent-amber)" : "none"}
+        />
       </button>
     );
 
@@ -495,9 +602,9 @@ export function PropertiesInspector({
             title="Previous keyframe"
             disabled={!previous}
             onClick={() => previous && jumpTo(previous)}
-            className="flex h-5 w-4 shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
+            className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
           >
-            <ChevronLeft size={11} />
+            <ChevronLeft size={12} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -505,15 +612,15 @@ export function PropertiesInspector({
             title="Next keyframe"
             disabled={!next}
             onClick={() => next && jumpTo(next)}
-            className="flex h-5 w-4 shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
+            className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30"
           >
-            <ChevronRight size={11} />
+            <ChevronRight size={12} aria-hidden="true" />
           </button>
           <span
             data-testid={`keyframe-count-${property}`}
             aria-label={`${frames.length} keyframes`}
             title={`${frames.length} keyframe${frames.length === 1 ? "" : "s"}`}
-            className="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-[var(--text-muted)]"
+            className="w-4 shrink-0 text-center font-mono text-[11px] tabular-nums text-[var(--text-muted)]"
           >
             {frames.length}
           </span>
@@ -523,7 +630,7 @@ export function PropertiesInspector({
             value={easingTarget?.easing ?? "linear"}
             disabled={locked || !easingTarget}
             onChange={handleEasingChange}
-            className="h-5 min-w-0 flex-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] outline-none focus:border-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="h-5 min-w-0 flex-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[11px] text-[var(--text-secondary)] outline-none focus:border-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             {EASING_TYPES.map((easing) => (
               <option key={easing} value={easing}>
@@ -547,15 +654,18 @@ export function PropertiesInspector({
                 title={`${kf.value} @ ${kf.time.toFixed(2)}s — ${EASING_LABELS[kf.easing]}`}
                 onClick={() => selectKeyframe(clip.id, property, kf.id)}
                 className={[
-                  "flex items-center gap-1 rounded-[3px] border px-1 py-0.5 font-mono text-[10px] tabular-nums transition-colors",
+                  "flex min-h-[var(--control-sm)] items-center gap-1 rounded-[3px] border px-1.5 font-mono text-[11px] tabular-nums transition-colors",
                   isSelected
                     ? "border-[var(--accent-amber)] bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
-                <span aria-hidden="true" className="text-[10px] leading-none">
-                  ◆
-                </span>
+                <Diamond
+                  size={12}
+                  aria-hidden="true"
+                  fill="currentColor"
+                  className="shrink-0"
+                />
                 {kf.time.toFixed(2)}s
               </button>
             );
@@ -774,7 +884,28 @@ export function PropertiesInspector({
       />
 
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-1.5">
-        {visual ? (
+        {isMultiSelect ? (
+          <div
+            role="status"
+            className="rounded-[5px] border border-[var(--accent-blue)]/40 bg-[var(--accent-blue)]/10 px-2 py-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]"
+          >
+            Multiple clips selected — editing the active clip&apos;s properties.
+            Use Copy to Selected Strips to share modifiers.
+          </div>
+        ) : null}
+
+        {requestedGlobalCategory ? (
+          <div
+            ref={(node) => {
+              sectionRefs.current[CATEGORY_SECTION[requestedGlobalCategory]] =
+                node;
+            }}
+          >
+            {renderGlobalCategoryPanel(requestedGlobalCategory, manifest, clip)}
+          </div>
+        ) : (
+          <>
+        {visual && showCategorySection("compositing") ? (
           <CompositingSection
             clip={clip}
             locked={locked}
@@ -788,7 +919,7 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {visual ? (
+        {visual && showCategorySection("transform") ? (
           <TransformSection
             clip={clip}
             locked={locked}
@@ -803,7 +934,7 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {showEffect ? (
+        {showEffect && showCategorySection("effect") ? (
           <EffectStripSection
             clip={clip}
             manifest={manifest}
@@ -817,7 +948,7 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {showText ? (
+        {showText && showCategorySection("text") ? (
           <TextStripSection
             clip={clip}
             manifest={manifest}
@@ -831,7 +962,9 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {template && template.propSchema.length > 0 ? (
+        {template &&
+        template.propSchema.length > 0 &&
+        showCategorySection("template") ? (
           <Section
             title="Template properties"
             hint={template.name}
@@ -845,7 +978,7 @@ export function PropertiesInspector({
           </Section>
         ) : null}
 
-        {visual ? (
+        {visual && showCategorySection("color") ? (
           <ColorSection
             clip={clip}
             stripType={stripType}
@@ -859,22 +992,24 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        <TimeSection
-          clip={clip}
-          manifest={manifest}
-          currentTime={currentTime}
-          locked={locked}
-          open={openSections.timing}
-          onToggle={() => toggleSection("timing")}
-          sectionRef={(node) => {
-            sectionRefs.current.timing = node;
-          }}
-          onMoveClip={moveClip}
-          onUpdateClip={updateClip}
-          onMoveClipToChannel={moveClipToChannel}
-        />
+        {showCategorySection("timing") ? (
+          <TimeSection
+            clip={clip}
+            manifest={manifest}
+            currentTime={currentTime}
+            locked={locked}
+            open={openSections.timing}
+            onToggle={() => toggleSection("timing")}
+            sectionRef={(node) => {
+              sectionRefs.current.timing = node;
+            }}
+            onMoveClip={moveClip}
+            onUpdateClip={updateClip}
+            onMoveClipToChannel={moveClipToChannel}
+          />
+        ) : null}
 
-        {showSource ? (
+        {showSource && showCategorySection("source") ? (
           <VideoSourceSection
             clip={clip}
             open={openSections.source}
@@ -885,10 +1020,12 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {visual ? (
-          <ModifiersSection
+        {showModifiers && showCategorySection("modifiers") ? (
+          <ModifiersPanel
             clip={clip}
             locked={locked}
+            selectedCount={selectedCount}
+            asSection
             open={openSections.modifiers}
             onToggle={() => toggleSection("modifiers")}
             sectionRef={(node) => {
@@ -897,10 +1034,12 @@ export function PropertiesInspector({
             onAddModifier={addClipModifier}
             onUpdateModifier={updateClipModifier}
             onRemoveModifier={removeClipModifier}
+            onReorderModifier={reorderClipModifier}
+            onCopyToSelected={() => copyModifiersToSelected(clip.id)}
           />
         ) : null}
 
-        {showAudio ? (
+        {showAudio && showCategorySection("audio") ? (
           <Section
             title="Audio"
             open={openSections.audio}
@@ -967,6 +1106,19 @@ export function PropertiesInspector({
             </label>
           </Section>
         ) : null}
+
+        {activeSectionId &&
+        !requestedGlobalCategory &&
+        !activeCategoryHasSection ? (
+          <div
+            role="status"
+            className="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-muted)]"
+          >
+            No properties in this category for the selected strip.
+          </div>
+        ) : null}
+          </>
+        )}
       </div>
     </aside>
   );

@@ -237,12 +237,12 @@ describe("Canonical Data Contracts", () => {
     expect(JSON.parse(raw)).toEqual(manifest);
   });
 
-  it("pins all 19 IPC command names and all 6 IPC event names", () => {
+  it("pins all 21 IPC command names and all 6 IPC event names", () => {
     const commands = Object.values(IPC_COMMANDS);
     const events = Object.values(IPC_EVENTS);
 
-    expect(commands).toHaveLength(19);
-    expect(new Set(commands).size).toBe(19);
+    expect(commands).toHaveLength(21);
+    expect(new Set(commands).size).toBe(21);
     expect(commands).toEqual(
       expect.arrayContaining([
         "create_project",
@@ -254,6 +254,8 @@ describe("Canonical Data Contracts", () => {
         "extract_reference_video",
         "export_video",
         "detect_ai_providers",
+        "list_ai_models",
+        "agent_provider_login",
         "pty_spawn",
         "pty_write",
         "pty_resize",
@@ -398,6 +400,10 @@ describe("Canonical Data Contracts", () => {
       "agy",
       "opencode",
     ]);
+
+    const models = await tauriBridge.listAiModels("claude");
+    expect(models.length).toBeGreaterThan(0);
+    expect(models[0]).toMatchObject({ id: "sonnet", recommended: true });
 
     const ttsRes: TtsSynthesizeResponse = await tauriBridge.ttsSynthesize(ttsReq);
     expect(ttsRes.model).toBe("gemini-3.8-flash-lite-tts");

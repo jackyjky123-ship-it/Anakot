@@ -106,10 +106,73 @@ describe("RightStudioPanel category rail", () => {
     expect(rail.getByRole("button", { name: "Modifiers" })).toBeInTheDocument();
   });
 
-  it("scrolls to visible sections and gracefully no-ops when a category section is hidden", () => {
+  it("renders only the selected category's section and switches panels per icon", () => {
+    useEditorStore.getState().loadProject(createManifest());
+    useEditorStore.getState().selectClip("clip-movie");
+    const { container } = render(<RightStudioPanel />);
+
+    const rail = within(
+      screen.getByRole("toolbar", { name: "Property categories" })
+    );
+    const sections = () =>
+      Array.from(container.querySelectorAll("[data-section]")).map((node) =>
+        node.getAttribute("data-section")
+      );
+
+    // Transform is the default tab, so only its section renders.
+    expect(sections()).toEqual(["Transform"]);
+    expect(rail.getByRole("button", { name: "Transform" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+
+    fireEvent.click(rail.getByRole("button", { name: "Compositing" }));
+    expect(sections()).toEqual(["Compositing"]);
+    expect(rail.getByRole("button", { name: "Compositing" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(rail.getByRole("button", { name: "Transform" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+
+    fireEvent.click(rail.getByRole("button", { name: "Timing" }));
+    expect(sections()).toEqual(["Time"]);
+
+    fireEvent.click(rail.getByRole("button", { name: "Video" }));
+    expect(sections()).toEqual(["Video"]);
+  });
+
+  it("re-expands and re-scrolls the active section when its icon is clicked again", () => {
     const scrollSpy = vi.fn();
     Element.prototype.scrollIntoView = scrollSpy;
 
+    useEditorStore.getState().loadProject(createManifest());
+    useEditorStore.getState().selectClip("clip-movie");
+    const { container } = render(<RightStudioPanel />);
+
+    const rail = within(
+      screen.getByRole("toolbar", { name: "Property categories" })
+    );
+    const transformHeader = () =>
+      container.querySelector(
+        '[data-section="Transform"] button'
+      ) as HTMLButtonElement;
+
+    expect(transformHeader()).toHaveAttribute("aria-expanded", "true");
+
+    // Collapse it, then click the rail icon again: it must re-open and scroll.
+    fireEvent.click(transformHeader());
+    expect(transformHeader()).toHaveAttribute("aria-expanded", "false");
+
+    scrollSpy.mockClear();
+    fireEvent.click(rail.getByRole("button", { name: "Transform" }));
+    expect(transformHeader()).toHaveAttribute("aria-expanded", "true");
+    expect(scrollSpy).toHaveBeenCalled();
+  });
+
+  it("disables categories that do not apply to the strip and follows the selection", () => {
     useEditorStore.getState().loadProject(createManifest());
     useEditorStore.getState().selectClip("clip-movie");
     render(<RightStudioPanel />);
@@ -118,26 +181,74 @@ describe("RightStudioPanel category rail", () => {
       screen.getByRole("toolbar", { name: "Property categories" })
     );
 
-    // Compositing is visible for a movie clip -> scrolls into view
-    scrollSpy.mockClear();
-    fireEvent.click(rail.getByRole("button", { name: "Compositing" }));
-    expect(scrollSpy).toHaveBeenCalled();
+    const textButton = rail.getByRole("button", { name: "Text" });
+    expect(textButton).toBeDisabled();
+    expect(textButton).toHaveAttribute("aria-disabled", "true");
+    expect(textButton).toHaveAttribute("data-applicable", "false");
 
-    // Text is hidden for a movie clip -> clicking Text should not throw or scroll
-    scrollSpy.mockClear();
-    fireEvent.click(rail.getByRole("button", { name: "Text" }));
-    expect(scrollSpy).not.toHaveBeenCalled();
+    // Clicking a disabled icon must not steal the active state.
+    fireEvent.click(textButton);
+    expect(textButton).toHaveAttribute("aria-pressed", "false");
+    expect(rail.getByRole("button", { name: "Transform" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
 
-    // Switch to sound clip -> Transform is hidden, Audio is visible
+    // Selecting a sound strip moves the active category to the first that applies.
     act(() => {
       useEditorStore.getState().selectClip("clip-sound");
     });
-    scrollSpy.mockClear();
-    fireEvent.click(rail.getByRole("button", { name: "Transform" }));
-    expect(scrollSpy).not.toHaveBeenCalled();
+    expect(rail.getByRole("button", { name: "Transform" })).toBeDisabled();
+    expect(rail.getByRole("button", { name: "Timing" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(rail.getByRole("button", { name: "Timing" })).toBeEnabled();
+  });
 
-    fireEvent.click(rail.getByRole("button", { name: "Audio" }));
-    expect(scrollSpy).toHaveBeenCalled();
+  it("shows VSE global categories, keeps them applicable without a clip or for sound clips, and switches their panels", () => {
+    useEditorStore.getState().loadProject(createManifest());
+    render(<RightStudioPanel />);
+
+    const rail = within(
+      screen.getByRole("toolbar", { name: "Property categories" })
+    );
+
+    const globalLabels = ["Scene / Output", "View", "Tool", "Proxy / Cache"];
+    for (const label of globalLabels) {
+      const button = rail.getByRole("button", { name: label });
+      expect(button).toBeInTheDocument();
+      expect(button).toHaveAttribute("data-applicable", "true");
+    }
+    expect(
+      rail.getByTestId("property-categories-global-divider")
+    ).toBeInTheDocument();
+
+    // No clip selected: Scene / Output, View, Tool, and Proxy / Cache still work
+    fireEvent.click(rail.getByRole("button", { name: "Scene / Output" }));
+    expect(screen.getByTestId("sequencer-summary")).toBeInTheDocument();
+    expect(screen.getByLabelText("Resolution X")).toBeInTheDocument();
+
+    fireEvent.click(rail.getByRole("button", { name: "View" }));
+    expect(screen.getByTestId("view-tab")).toBeInTheDocument();
+
+    fireEvent.click(rail.getByRole("button", { name: "Tool" }));
+    expect(screen.getByTestId("tool-tab")).toBeInTheDocument();
+
+    fireEvent.click(rail.getByRole("button", { name: "Proxy / Cache" }));
+    expect(screen.getByTestId("proxy-cache-tab")).toBeInTheDocument();
+
+    // Sound clip still allows the global categories
+    act(() => {
+      useEditorStore.getState().selectClip("clip-sound");
+    });
+    for (const label of globalLabels) {
+      expect(
+        rail.getByRole("button", { name: label })
+      ).toHaveAttribute("data-applicable", "true");
+    }
+    fireEvent.click(rail.getByRole("button", { name: "Scene / Output" }));
+    expect(screen.getByTestId("sequencer-summary")).toBeInTheDocument();
   });
 
   it("dims inapplicable categories contextually and renders a divider between core and strip-type groups", () => {
@@ -165,7 +276,8 @@ describe("RightStudioPanel category rail", () => {
       "data-applicable",
       "false"
     );
-    expect(rail.getByRole("button", { name: "Text" })).toHaveClass("opacity-40");
+    expect(rail.getByRole("button", { name: "Text" })).toHaveClass("opacity-35");
+    expect(rail.getByRole("button", { name: "Text" })).toBeDisabled();
 
     // Sound clip: Timing/Audio applicable; Compositing/Video dimmed
     act(() => {
@@ -180,7 +292,8 @@ describe("RightStudioPanel category rail", () => {
       "false"
     );
     expect(rail.getByRole("button", { name: "Compositing" })).toHaveClass(
-      "opacity-40"
+      "opacity-35"
     );
+    expect(rail.getByRole("button", { name: "Compositing" })).toBeDisabled();
   });
 });

@@ -69,6 +69,8 @@ import {
   EFFECT_STRIP_TYPES,
   type BlendMode,
   type Clip,
+  type ColorManagementSettings,
+  type ColorViewTransform,
   type EffectStripType,
   type ProjectManifest,
   type StripCrop,
@@ -211,6 +213,145 @@ function formatDecimal(value: number): string {
   if (!Number.isFinite(value)) return "0";
   const rounded = Number(value.toFixed(4));
   return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Color management                                                           */
+/* ------------------------------------------------------------------------- */
+
+interface SafeColorManagement {
+  viewTransform: ColorViewTransform;
+  exposure: number;
+  gamma: number;
+}
+
+function safeColorManagement(
+  settings: ColorManagementSettings | undefined
+): SafeColorManagement | null {
+  if (!settings || typeof settings !== "object") return null;
+  const rawVt = settings.viewTransform;
+  const viewTransform: ColorViewTransform =
+    rawVt === "agx" || rawVt === "filmic" || rawVt === "standard"
+      ? rawVt
+      : "standard";
+  const exposure = clamp(finiteNumber(settings.exposure, 0), -10, 10);
+  const rawGamma = finiteNumber(settings.gamma, 1);
+  const gamma = clamp(rawGamma > 0 ? rawGamma : 1, 0.1, 5);
+  if (
+    viewTransform === "standard" &&
+    Math.abs(exposure) <= 1e-9 &&
+    Math.abs(gamma - 1) <= 1e-9
+  ) {
+    return null;
+  }
+  return { viewTransform, exposure, gamma };
+}
+
+function filmicCurve(value: number): number {
+  const x = Math.max(0, value);
+  return Math.max(
+    0,
+    (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+  );
+}
+
+function agxCurve(value: number): number {
+  const x = Math.max(0, value);
+  // Preview-scale AgX-like soft shoulder with a gentle midpoint lift.
+  return Math.max(0, (1.05 * x) / (1 + 0.15 * x));
+}
+
+/**
+ * Apply color management to straight RGBA bytes in place (mutates `data`)
+ * and return it. Order: exposure (linear multiplier `2^exposure`), view
+ * transform approximate tone curve (`filmic` ACES-fit / `agx` soft shoulder),
+ * then output gamma (`out = in^(1/gamma)`). Alpha is preserved.
+ */
+export function applyColorManagementPixels(
+  data: Uint8ClampedArray,
+  settings?: ColorManagementSettings
+): Uint8ClampedArray {
+  const safe = safeColorManagement(settings);
+  if (!safe) return data;
+  const exposureFactor = Math.pow(2, safe.exposure);
+  const gammaExponent = 1 / safe.gamma;
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    for (let c = 0; c < 3; c += 1) {
+      let value = (data[i + c] / 255) * exposureFactor;
+      if (safe.viewTransform === "filmic") {
+        value = filmicCurve(value);
+      } else if (safe.viewTransform === "agx") {
+        value = agxCurve(value);
+      }
+      if (Math.abs(gammaExponent - 1) > 1e-9) {
+        value = Math.pow(Math.max(0, value), gammaExponent);
+      }
+      data[i + c] = Math.round(clamp01(value) * 255);
+    }
+  }
+  return data;
+}
+
+/**
+ * CSS filter approximation of {@link applyColorManagementPixels} used when a
+ * Canvas2D context cannot read/write pixels (partial/fake contexts). Returns
+ * `"none"` for identity color management.
+ */
+export function colorManagementFilterFor(
+  settings?: ColorManagementSettings
+): string {
+  const safe = safeColorManagement(settings);
+  if (!safe) return "none";
+  const parts: string[] = [];
+  const exposureFactor = Math.pow(2, safe.exposure);
+  if (Math.abs(exposureFactor - 1) > 1e-6) {
+    parts.push(`brightness(${formatDecimal(exposureFactor)})`);
+  }
+  if (safe.viewTransform === "filmic") {
+    parts.push("contrast(1.1)");
+    parts.push("saturate(0.95)");
+  } else if (safe.viewTransform === "agx") {
+    parts.push("brightness(1.03)");
+    parts.push("contrast(1.05)");
+    parts.push("saturate(0.9)");
+  }
+  if (Math.abs(safe.gamma - 1) > 1e-6) {
+    // Approximate output gamma by matching mid-gray (0.5) brightness.
+    const factor = clamp(
+      Math.pow(0.5, 1 / safe.gamma - 1),
+      0.05,
+      20
+    );
+    if (Math.abs(factor - 1) > 1e-6) {
+      parts.push(`brightness(${formatDecimal(factor)})`);
+    }
+  }
+  return parts.length > 0 ? parts.join(" ") : "none";
+}
+
+function tryApplyColorManagementToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  settings?: ColorManagementSettings
+): boolean {
+  if (
+    typeof ctx.getImageData !== "function" ||
+    typeof ctx.putImageData !== "function" ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return false;
+  }
+  try {
+    const image = ctx.getImageData(0, 0, width, height);
+    if (!image || !image.data) return false;
+    applyColorManagementPixels(image.data, settings);
+    ctx.putImageData(image, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1244,6 +1385,61 @@ function rasterGeometryFor(
   });
 }
 
+/**
+ * Geometry for `"color"` strips. When `colorWidth`/`colorHeight` are provided
+ * the solid raster has that pixel size and is centred in the frame (larger
+ * strips extend past the frame edges); omitted dimensions default to the full
+ * frame. Crop fractions apply to the color strip's own raster, and the strip
+ * transform still pivots around the frame centre like other visual layers.
+ */
+function colorStripGeometryFor(
+  layer: EvaluatedLayer,
+  frameWidth: number,
+  frameHeight: number
+): LayerGeometry {
+  const width = positiveNumber(layer.colorWidth, frameWidth);
+  const height = positiveNumber(layer.colorHeight, frameHeight);
+  const left = clamp01(finiteNumber(layer.crop?.left, 0));
+  const right = clamp01(finiteNumber(layer.crop?.right, 0));
+  const top = clamp01(finiteNumber(layer.crop?.top, 0));
+  const bottom = clamp01(finiteNumber(layer.crop?.bottom, 0));
+  const widthFraction = Math.max(0, 1 - left - right);
+  const heightFraction = Math.max(0, 1 - top - bottom);
+  const fitX = (frameWidth - width) / 2;
+  const fitY = (frameHeight - height) / 2;
+  const sourceRect: RectF = {
+    x: width * left,
+    y: height * top,
+    width: width * widthFraction,
+    height: height * heightFraction,
+  };
+  const destRect: RectF = {
+    x: fitX + sourceRect.x,
+    y: fitY + sourceRect.y,
+    width: sourceRect.width,
+    height: sourceRect.height,
+  };
+  const transform = layer.transform ?? {
+    x: 0,
+    y: 0,
+    scale: 1,
+    rotation: 0,
+  };
+  return {
+    sourceRect,
+    fitRect: { x: fitX, y: fitY, width, height },
+    destRect,
+    origin: {
+      x: frameWidth / 2 + finiteNumber(transform.x, 0),
+      y: frameHeight / 2 + finiteNumber(transform.y, 0),
+    },
+    rotation: finiteNumber(transform.rotation, 0),
+    scale: positiveNumber(transform.scale, 1),
+    flipX: Boolean(layer.flipX),
+    flipY: Boolean(layer.flipY),
+  };
+}
+
 function sourceForLayer(
   layer: EvaluatedLayer,
   rctx: RenderContext
@@ -1313,7 +1509,7 @@ function canRenderLayer(
       return geometry.destRect.width > 0 && geometry.destRect.height > 0;
     }
     case "color": {
-      const geometry = rasterGeometryFor(
+      const geometry = colorStripGeometryFor(
         layer,
         rctx.frameWidth,
         rctx.frameHeight
@@ -1518,22 +1714,22 @@ function drawVisualRaster(
       typeof layer.color === "string" && layer.color.length > 0
         ? layer.color
         : "#000000";
-    const geometry = computeLayerGeometry({
-      frameWidth,
-      frameHeight,
-      sourceWidth: frameWidth,
-      sourceHeight: frameHeight,
-      transform: layer.transform,
-      crop: layer.crop,
-      flipX: layer.flipX,
-      flipY: layer.flipY,
-    });
+    const geometry = colorStripGeometryFor(layer, frameWidth, frameHeight);
     if (geometry.destRect.width <= 0 || geometry.destRect.height <= 0) {
       return false;
     }
     try {
       withLayerTransform(ctx, layer, frameWidth, frameHeight, () => {
+        // Flip around the color rect's own centre (solid fill is unaffected,
+        // kept for geometry parity with other lit rasters).
         const dest = geometry.destRect;
+        if (geometry.flipX || geometry.flipY) {
+          const cx = dest.x + dest.width / 2;
+          const cy = dest.y + dest.height / 2;
+          ctx.translate(cx, cy);
+          ctx.scale(geometry.flipX ? -1 : 1, geometry.flipY ? -1 : 1);
+          ctx.translate(-cx, -cy);
+        }
         ctx.fillStyle = color;
         ctx.fillRect(dest.x, dest.y, dest.width, dest.height);
       });
@@ -1710,17 +1906,47 @@ function drawVisualRaster(
   return false;
 }
 
+/**
+ * Effective CSS filter for a layer: `canvasFilter` (all 8 modifiers +
+ * saturation) followed by the clip's `colorMatrix.multiply` as an RGB
+ * `brightness()` term. Canvas filters preserve alpha, so RGB multiplication
+ * leaves alpha untouched unless `multiplyAlpha` is set.
+ */
+function layerAppearanceFilter(layer: EvaluatedLayer): string {
+  const base =
+    typeof layer.canvasFilter === "string" && layer.canvasFilter.length > 0
+      ? layer.canvasFilter
+      : "none";
+  const multiply = finiteNumber(layer.colorMatrix?.multiply, 1);
+  if (multiply >= 0 && Math.abs(multiply - 1) > 1e-6) {
+    const term = `brightness(${formatDecimal(multiply)})`;
+    return base === "none" ? term : `${base} ${term}`;
+  }
+  return base;
+}
+
+/**
+ * Effective alpha for a layer. `opacity` is Blender's blend alpha; when
+ * `multiplyAlpha` is true the `multiply` factor scales alpha as well (clamped
+ * to `[0, 1]`), otherwise alpha is preserved and only RGB is multiplied.
+ */
+function layerAppearanceAlpha(layer: EvaluatedLayer): number {
+  const opacity = clamp01(finiteNumber(layer.opacity, 1));
+  const multiply = finiteNumber(layer.colorMatrix?.multiply, 1);
+  if (layer.multiplyAlpha && multiply >= 0) {
+    return clamp01(opacity * multiply);
+  }
+  return opacity;
+}
+
 function applyAppearance(
   raw: BufferSurface,
   layer: EvaluatedLayer,
   prefix: string,
   rctx: RenderContext
 ): BufferSurface | null {
-  const filter =
-    typeof layer.canvasFilter === "string" && layer.canvasFilter.length > 0
-      ? layer.canvasFilter
-      : "none";
-  const alpha = clamp01(finiteNumber(layer.opacity, 1));
+  const filter = layerAppearanceFilter(layer);
+  const alpha = layerAppearanceAlpha(layer);
   if (filter === "none" && alpha >= 1) return raw;
   const out = acquireBuffer(rctx, `${prefix}:appearance`);
   if (!out) return raw;
@@ -2250,12 +2476,7 @@ function applyAdjustmentToAccum(
   if (!filtered) return;
   filtered.ctx.save();
   try {
-    setFilter(
-      filtered.ctx,
-      typeof layer.canvasFilter === "string" && layer.canvasFilter.length > 0
-        ? layer.canvasFilter
-        : "none"
-    );
+    setFilter(filtered.ctx, layerAppearanceFilter(layer));
     filtered.ctx.drawImage(
       accum.canvas,
       0,
@@ -2273,7 +2494,7 @@ function applyAdjustmentToAccum(
     }
   }
 
-  const alpha = clamp01(finiteNumber(layer.opacity, 1));
+  const alpha = layerAppearanceAlpha(layer);
   const composite = blendToComposite(layer.blendMode);
   accum.ctx.save();
   try {
@@ -2400,6 +2621,23 @@ export function renderCompositedFrame(
     }
   }
 
+  // Color management is applied to the final composite, after all strips and
+  // adjustments. Prefer exact pixel math on the accumulated buffer; partial or
+  // fake Canvas2D contexts fall back to an equivalent CSS filter on the final
+  // draw so rendering never throws.
+  let finalFilter = "none";
+  if (safeColorManagement(manifest?.colorManagement)) {
+    const pixelApplied = tryApplyColorManagementToCanvas(
+      accum.ctx,
+      accum.canvas.width,
+      accum.canvas.height,
+      manifest?.colorManagement
+    );
+    if (!pixelApplied) {
+      finalFilter = colorManagementFilterFor(manifest?.colorManagement);
+    }
+  }
+
   try {
     options.ctx.save();
     try {
@@ -2408,7 +2646,7 @@ export function renderCompositedFrame(
       }
       options.ctx.globalAlpha = 1;
       options.ctx.globalCompositeOperation = "source-over";
-      setFilter(options.ctx, "none");
+      setFilter(options.ctx, finalFilter);
       const targetCanvas = options.ctx.canvas as
         | HTMLCanvasElement
         | undefined;

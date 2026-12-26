@@ -472,7 +472,7 @@ export function LiveTerminal({
         </div>
         <span
           data-testid="terminal-status"
-          className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+          className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-[11px] font-semibold leading-none"
           style={{
             color: statusColor,
             backgroundColor: "var(--bg-surface)",
@@ -492,7 +492,7 @@ export function LiveTerminal({
         <div className="flex min-w-0 items-center gap-1.5">
           <label
             htmlFor="terminal-provider-select"
-            className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em]"
+            className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.08em]"
             style={{ color: "var(--text-muted)" }}
           >
             CLI
@@ -500,7 +500,7 @@ export function LiveTerminal({
           <select
             id="terminal-provider-select"
             aria-label="AI provider"
-            className="h-7 min-w-0 flex-1 rounded-[4px] border px-1.5 text-[11px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-60"
+            className="h-7 min-w-0 flex-1 rounded-[4px] border px-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] disabled:cursor-not-allowed disabled:opacity-60"
             style={{
               backgroundColor: "var(--bg-sunken)",
               borderColor: "var(--border-subtle)",
@@ -525,12 +525,7 @@ export function LiveTerminal({
             onClick={() => void handleLaunch()}
             disabled={status === "running"}
             title="Launch the selected CLI in the project folder"
-            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border px-2 text-[11px] font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
-            style={{
-              backgroundColor: "var(--accent-blue)",
-              borderColor: "var(--accent-blue)",
-              color: "white",
-            }}
+            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--accent-blue)] bg-[var(--accent-blue)] px-2 text-[11px] font-semibold text-white transition-colors hover:border-[var(--accent-blue-hover)] hover:bg-[var(--accent-blue-hover)] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
           >
             <Play className="h-3 w-3" aria-hidden="true" />
             Launch CLI
@@ -540,12 +535,7 @@ export function LiveTerminal({
             onClick={() => void handleStop()}
             disabled={status !== "running"}
             title="Stop the running CLI process"
-            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border px-2 text-[11px] font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--accent-danger)",
-            }}
+            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--accent-danger)] transition-colors hover:border-[var(--accent-danger)] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
           >
             <Square className="h-3 w-3" aria-hidden="true" />
             Stop
@@ -554,12 +544,7 @@ export function LiveTerminal({
             type="button"
             onClick={handleClear}
             title="Clear terminal output"
-            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border px-2 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="flex h-7 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
           >
             <Eraser className="h-3 w-3" aria-hidden="true" />
             Clear

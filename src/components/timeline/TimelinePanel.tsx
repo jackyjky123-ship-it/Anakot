@@ -252,14 +252,14 @@ export function TimelinePanel({
                   data-testid="add-channel-btn"
                   disabled={!manifest}
                   onClick={() => addChannel()}
-                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none"
+                  className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   style={{ color: "var(--text-secondary)" }}
                 >
-                  <Plus size={11} aria-hidden="true" />
+                  <Plus size={12} aria-hidden="true" />
                 </button>
               </div>
               <span
-                className="shrink-0 tabular-nums text-[10px]"
+                className="shrink-0 tabular-nums text-[11px]"
                 style={{
                   color: "var(--accent-amber)",
                   fontFamily: "var(--font-mono)",

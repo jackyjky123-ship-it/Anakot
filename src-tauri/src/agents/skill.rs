@@ -8,7 +8,7 @@
 //!
 //! The skill covers cutting/trimming/layering footage, Canvas2D motion
 //! graphics, keyframes, templates, and what the FFmpeg exporter actually
-//! renders (its preview-only limitations).
+//! renders (including documented approximations and preview/export limits).
 
 use std::fs;
 use std::io::{self, Write};
@@ -152,8 +152,24 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "`sourcePath`/`sourceIn`, `motionModule`/`props`, `volume`/`muted`/`fadeIn`/`fadeOut`, ",
     "`transform`, `keyframes`, and optional `stripType`, `blendMode`, `effect`, `text`, ",
     "`modifiers`, `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply`, `colorTag`, ",
-    "`locked`; the manifest also supports `markers[]`. Keep it valid JSON, preserve existing ",
-    "ids, and do not modify locked strips/tracks unless asked.\n",
+    "`locked`, `muted`, extended fields `metaClips`, `connectedGroupId`, `reverseFrames`, `pan`, ",
+    "`showWaveform`, `soundOffset`, `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`, ",
+    "`multiplyAlpha`, `strobe`; the manifest also supports `markers[]`, `previewRange`, and ",
+    "`colorManagement`. Keep it valid JSON, preserve existing ids, and do not modify locked ",
+    "strips/tracks unless asked.\n",
+    "- Modifier types (8): `brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`, ",
+    "`white_balance`, `tone_map`, `sound_eq`. Preview applies the 7 visual modifiers as approximate ",
+    "CSS/Canvas filters and ignores `sound_eq`; export applies all 8 approximately (visual filters ",
+    "plus `sound_eq` peaking bands on exported audio), with `maskInfluence` scaling both. Meta strips ",
+    "(`stripType: \"meta\"` + `metaClips`), `reverseFrames`, `holdStart`/`holdEnd`, `strobe`, ",
+    "`colorWidth`/`colorHeight`, and `multiplyAlpha` render/export with documented approximations. ",
+    "Exported audio also applies `pan`, `soundOffset`, audio holds, `reverseFrames`, and `sound_eq`; ",
+    "preview audio is basic sync and ignores those. `colorManagement` applies approximate final-composite ",
+    "curves in preview/export; `previewRange` restricts preview transport playback to its frame range ",
+    "(frames map to seconds via `frame / fps`, Start/End seek to range edges; export still renders the ",
+    "full timeline); `showWaveform` toggles timeline waveform visibility (no render/export effect); ",
+    "`connectedGroupId` drives editor connected selection. ",
+    "Proxy/cache controls are local UI state only (not persisted; no proxy generation or export execution).\n",
     "- `motion/<name>.ts` modules are self-contained Canvas2D code exporting ",
     "`export function render(ctx, state)`; no imports/React/DOM/network, no Math.random or ",
     "Date.now, deterministic from `state.time`/`state.progress`/`state.props`.\n",
@@ -161,11 +177,26 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "- Act on the files, don't just explain edits. Write `project.json` atomically (temp file + ",
     "rename), then report the files changed and the clip ids/time ranges touched.\n",
     "- Export facts: the extended sequencer export renders channels, strip types (movie/image/",
-    "color/text/adjustment/effect/motion), blend modes, modifiers, static transforms/crop/flip, ",
-    "and static audio (`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion ",
-    "keyframes (transform/opacity/volume) are preview-only (`motion` keyframes export via the ",
-    "overlay PNG pass). Use native `effect` strips (`crossfade`/`gamma_cross`/`wipe`) or a short ",
-    "`motion_gfx` overlay for exported transitions."
+    "color/text/adjustment/effect/motion/meta), blend modes, all 8 modifiers (approximate visual ",
+    "filters plus audio `sound_eq`), static transforms/crop/flip, `reverseFrames`, `holdStart`/`holdEnd`, ",
+    "`strobe`, `colorWidth`/`colorHeight`, `multiplyAlpha`, recursive meta flattening, and approximate ",
+    "`colorManagement` curves; exported audio also applies `volume`/`fadeIn`/`fadeOut`, `pan`, ",
+    "`soundOffset`, holds, `reverseFrames`, `sound_eq`, and `speed` `atempo`. Preview audio is basic ",
+    "sync and ignores extended audio fields/`sound_eq`; animated non-motion keyframes ",
+    "(transform/opacity/volume) are preview-only (`motion` keyframes export via the overlay PNG pass). ",
+    "`previewRange` restricts preview transport playback only (export renders the full timeline), ",
+    "`showWaveform` only toggles timeline waveform display, and proxy/cache controls are local UI state ",
+    "only; none alters export. Use native ",
+    "`effect` strips (`crossfade`/`gamma_cross`/`wipe`) or a short `motion_gfx` overlay for exported ",
+    "transitions.\n\n",
+    "INTERACTIVE QUESTIONS:\n",
+    "- If you need a decision from the user before continuing, finish your reply with a fenced ",
+    "`cutcode-question` block containing JSON such as ",
+    "{\"questions\":[{\"id\":\"style\",\"header\":\"Style\",\"question\":\"Which look should I use?\",",
+    "\"multiSelect\":false,\"options\":[{\"label\":\"Cinematic\",\"description\":\"Moody, slow pacing\",",
+    "\"recommended\":true},{\"label\":\"Playful\",\"description\":\"Bright, fast pacing\"}]}]}. ",
+    "The studio renders these as selectable choices (highlighting recommended options) and sends ",
+    "the user's answer back in the next turn.\n"
 );
 
 #[cfg(test)]
@@ -202,6 +233,54 @@ mod tests {
         for (path, content) in SKILL_FILES {
             assert!(!content.trim().is_empty(), "bundled skill file {path} is empty");
         }
+    }
+
+    #[test]
+    fn bundled_skill_documents_all_modifiers_extended_fields_and_limits() {
+        let combined: String = SKILL_FILES
+            .iter()
+            .map(|(_, content)| *content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for modifier in [
+            "brightness_contrast",
+            "blur",
+            "color_balance",
+            "curves",
+            "hue_correct",
+            "white_balance",
+            "tone_map",
+            "sound_eq",
+        ] {
+            assert!(
+                combined.contains(modifier),
+                "bundled skill docs should document modifier {modifier}"
+            );
+        }
+        for field in [
+            "reverseFrames",
+            "pan",
+            "showWaveform",
+            "soundOffset",
+            "holdStart",
+            "holdEnd",
+            "colorWidth",
+            "colorHeight",
+            "multiplyAlpha",
+            "strobe",
+            "connectedGroupId",
+            "metaClips",
+            "previewRange",
+            "colorManagement",
+        ] {
+            assert!(
+                combined.contains(field),
+                "bundled skill docs should document field {field}"
+            );
+        }
+        assert!(combined.contains("Proxy/cache"));
+        assert!(!combined.contains("Out of scope in v1:"));
+        assert!(!combined.contains("`STRIP_MODIFIER_TYPES`, 2 total"));
     }
 
     #[test]
@@ -243,6 +322,12 @@ mod tests {
         assert!(prompt.contains("motion-graphics.md"));
         assert!(prompt.contains("footage-editing.md"));
         assert!(prompt.contains("export function render"));
+        assert!(prompt.contains("brightness_contrast"));
+        assert!(prompt.contains("sound_eq"));
+        assert!(prompt.contains("metaClips"));
+        assert!(prompt.contains("previewRange"));
+        assert!(prompt.contains("colorManagement"));
+        assert!(prompt.contains("Proxy/cache"));
         assert!(prompt.contains("User request:\nCut the intro at 3.2s and add a caption"));
         assert!(!prompt.contains("  Cut the intro at 3.2s"));
     }

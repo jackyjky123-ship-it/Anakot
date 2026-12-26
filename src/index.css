@@ -11,10 +11,10 @@
   --border-subtle: #3A3A3A;
   --border-strong: #4E4E4E;
 
-  /* Text hierarchy */
+  /* Text hierarchy (all tiers ≥ 4.5:1 on panel/surface) */
   --text-primary: #E6E6E6;
-  --text-secondary: #A6A6A6;
-  --text-muted: #737373;
+  --text-secondary: #ABABAB;
+  --text-muted: #989898;
 
   /* Studio accents */
   --accent-blue: #4772B3;
@@ -39,6 +39,18 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
+
+  /* Control heights */
+  --control-xs: 20px;
+  --control-sm: 24px;
+  --control-md: 28px;
+  --control-lg: 32px;
+
+  /* Icon scale */
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
 
   /* Type scale */
   --text-meta: 11px;
@@ -74,6 +86,15 @@
   :focus-visible {
     outline: 2px solid var(--accent-amber);
     outline-offset: 1px;
+  }
+
+  /* Browsers default buttons to the arrow cursor; make clickable affordance explicit. */
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
   }
 }
 

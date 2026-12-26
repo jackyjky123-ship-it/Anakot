@@ -423,12 +423,7 @@ export function MotionCodeViewer({
             title="Refresh motion files"
             onClick={() => void handleRefresh()}
             disabled={loading || !projectRoot}
-            className="rounded border p-1 disabled:cursor-not-allowed disabled:opacity-40"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
+            className="inline-flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <RefreshCw
               className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
@@ -610,12 +605,7 @@ export function MotionCodeViewer({
           onClick={() => void handleSave()}
           disabled={!selectedFile || !isDirty || saving}
           title="Write the module to disk and hot-reload the preview"
-          className="flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border px-2 py-1 text-[11px] font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
-          style={{
-            backgroundColor: "var(--accent-amber)",
-            borderColor: "var(--accent-amber)",
-            color: "var(--bg-canvas)",
-          }}
+          className="flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--accent-amber)] bg-[var(--accent-amber)] px-2 py-1 text-[11px] font-semibold text-[var(--bg-canvas)] transition-colors hover:border-[var(--accent-amber-hover)] hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Save
             className={`h-3 w-3 ${saving ? "animate-pulse" : ""}`}

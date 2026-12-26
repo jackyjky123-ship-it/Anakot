@@ -10,10 +10,10 @@
 
 use crate::export::ExportError;
 use crate::media::probe::{probe_media, ProbeInfo};
-use crate::export::filter_graph::build_extended_export_args;
+use crate::export::filter_graph::{build_extended_export_args, connected_group_id};
 use crate::models::project::{
     infer_strip_type, Clip, ExportProgress, ExportRequest, ExportStatus, ProjectManifest,
-    StripFilter, StripType, TrackKind,
+    StripFilter, StripModifier, StripModifierType, StripType, TrackKind,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -155,6 +155,88 @@ fn has_source(clip: &Clip) -> bool {
         .unwrap_or(false)
 }
 
+fn modifier_mask_influence(modifier: &StripModifier) -> f64 {
+    modifier
+        .mask_influence
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0))
+        .unwrap_or(1.0)
+}
+
+/// Deterministic frequency layout for the `sound_eq` modifier bands. The UI
+/// exposes Low/Mid/High as bands 0..=2 and normalizes a 5-band default list.
+fn sound_eq_frequencies(count: usize) -> Vec<f64> {
+    match count {
+        0 => Vec::new(),
+        1 => vec![1000.0],
+        2 => vec![250.0, 4000.0],
+        3 => vec![100.0, 1000.0, 8000.0],
+        4 => vec![100.0, 500.0, 2000.0, 8000.0],
+        _ => vec![60.0, 250.0, 1000.0, 4000.0, 12000.0],
+    }
+}
+
+/// Translate enabled `sound_eq` modifiers on a strip into chained FFmpeg
+/// two-pole peaking `equalizer` filters. Band gains are in dB (clamped to
+/// `-12..=12`) and scaled by `mask_influence`.
+pub(super) fn sound_eq_filters(clip: &Clip) -> Vec<String> {
+    let Some(modifiers) = clip.modifiers.as_ref() else {
+        return Vec::new();
+    };
+    let mut filters = Vec::new();
+    for modifier in modifiers {
+        if !modifier.enabled || modifier.modifier_type != StripModifierType::SoundEq {
+            continue;
+        }
+        let influence = modifier_mask_influence(modifier);
+        if influence <= 1e-6 {
+            continue;
+        }
+        let Some(bands) = modifier.eq_bands.as_deref() else {
+            continue;
+        };
+        let frequencies = sound_eq_frequencies(bands.len());
+        for (index, band) in bands.iter().enumerate() {
+            if !band.is_finite() {
+                continue;
+            }
+            let gain = (band.clamp(-12.0, 12.0) * influence).clamp(-12.0, 12.0);
+            if gain.abs() <= 1e-6 {
+                continue;
+            }
+            let frequency = frequencies.get(index).copied().unwrap_or(1000.0);
+            filters.push(format!(
+                "equalizer=f={frequency:.3}:t=q:w=1.000:g={gain:.3}"
+            ));
+        }
+    }
+    filters
+}
+
+/// Clamp hold durations so their sum does not exceed the clip duration.
+fn audio_hold_bounds(clip: &Clip, duration: f64) -> (f64, f64) {
+    if !(duration.is_finite() && duration > 0.0) {
+        return (0.0, 0.0);
+    }
+    let mut hold_start = clip
+        .hold_start
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0))
+        .unwrap_or(0.0);
+    let mut hold_end = clip
+        .hold_end
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0))
+        .unwrap_or(0.0);
+    let total = hold_start + hold_end;
+    if total > duration && total > 0.0 {
+        let scale = duration / total;
+        hold_start *= scale;
+        hold_end *= scale;
+    }
+    (hold_start, hold_end)
+}
+
 pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
     let duration = if clip.duration.is_finite() {
         clip.duration.max(0.0)
@@ -171,17 +253,43 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
     } else {
         0.0
     };
+    let reverse = clip.reverse_frames == Some(true);
+    let offset = clip
+        .sound_offset
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
+        .clamp(-3600.0, 3600.0);
+    let skip_head = (-offset).max(0.0);
+    let offset_duration = if offset > 0.0 {
+        (duration - offset).max(0.0)
+    } else {
+        duration
+    };
+    let (hold_start, hold_end) = audio_hold_bounds(clip, offset_duration);
+    let has_holds = hold_start > 1e-6 || hold_end > 1e-6;
+    let mut trim_duration = if has_holds {
+        (offset_duration - hold_start - hold_end).max(0.0)
+    } else {
+        offset_duration
+    };
+    if trim_duration <= 0.0 && duration > 0.0 {
+        trim_duration = 0.001;
+    }
+    let effective_source_in = source_in + skip_head;
 
     let mut chain = format!(
-        "[{input_index}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS,volume={}",
-        format_sec(source_in),
-        format_sec(duration),
-        format_volume(clip.volume)
+        "[{input_index}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS",
+        format_sec(effective_source_in),
+        format_sec(trim_duration)
     );
+    if reverse {
+        chain.push_str(",areverse");
+    }
+    chain.push_str(&format!(",volume={}", format_volume(clip.volume)));
 
     if let Some(fade_in) = clip.fade_in {
         let fade = if fade_in.is_finite() {
-            fade_in.clamp(0.0, duration)
+            fade_in.clamp(0.0, trim_duration)
         } else {
             0.0
         };
@@ -192,12 +300,12 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
 
     if let Some(fade_out) = clip.fade_out {
         let fade = if fade_out.is_finite() {
-            fade_out.clamp(0.0, duration)
+            fade_out.clamp(0.0, trim_duration)
         } else {
             0.0
         };
         if fade > 0.0 {
-            let fade_start = (duration - fade).max(0.0);
+            let fade_start = (trim_duration - fade).max(0.0);
             chain.push_str(&format!(
                 ",afade=t=out:st={}:d={}",
                 format_sec(fade_start),
@@ -206,8 +314,22 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
         }
     }
 
-    let delay_ms = if start.is_finite() {
-        (start * 1000.0).round().max(0.0) as u64
+    for filter in sound_eq_filters(clip) {
+        chain.push(',');
+        chain.push_str(&filter);
+    }
+
+    if hold_start > 1e-6 {
+        let hold_ms = (hold_start * 1000.0).round().max(0.0) as u64;
+        chain.push_str(&format!(",adelay={hold_ms}:all=1"));
+    }
+    if hold_end > 1e-6 {
+        chain.push_str(&format!(",apad=pad_dur={}", format_sec(hold_end)));
+    }
+
+    let delay_sec = (start + offset).max(0.0);
+    let delay_ms = if delay_sec.is_finite() {
+        (delay_sec * 1000.0).round().max(0.0) as u64
     } else {
         0
     };
@@ -215,6 +337,18 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
     chain.push_str(
         ",aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
     );
+
+    if let Some(pan) = clip.pan.filter(|value| value.is_finite()) {
+        let pan = pan.clamp(-1.0, 1.0);
+        if pan.abs() > 1e-6 {
+            let left = if pan > 0.0 { 1.0 - pan } else { 1.0 };
+            let right = if pan < 0.0 { 1.0 + pan } else { 1.0 };
+            chain.push_str(&format!(
+                ",pan=stereo|c0={:.3}*c0|c1={:.3}*c1",
+                left, right
+            ));
+        }
+    }
     chain
 }
 
@@ -295,9 +429,51 @@ pub fn has_extended_sequences(manifest: &ProjectManifest) -> bool {
         if clip.multiply.is_some_and(|value| (value - 1.0).abs() > 1e-9) {
             return true;
         }
+        if clip.strip_type == Some(StripType::Meta) || clip.meta_clips.is_some() {
+            return true;
+        }
+        if connected_group_id(clip).is_some() {
+            return true;
+        }
+        if clip.reverse_frames == Some(true) {
+            return true;
+        }
+        if clip
+            .pan
+            .is_some_and(|value| value.is_finite() && value.abs() > 1e-9)
+        {
+            return true;
+        }
+        if clip
+            .sound_offset
+            .is_some_and(|value| value.is_finite() && value.abs() > 1e-9)
+        {
+            return true;
+        }
+        if clip
+            .hold_start
+            .is_some_and(|value| value.is_finite() && value > 1e-9)
+            || clip
+                .hold_end
+                .is_some_and(|value| value.is_finite() && value > 1e-9)
+        {
+            return true;
+        }
+        if clip.color_width.is_some() || clip.color_height.is_some() {
+            return true;
+        }
+        if clip.multiply_alpha == Some(true) {
+            return true;
+        }
+        if clip
+            .strobe
+            .is_some_and(|value| value.is_finite() && value > 1.0 + 1e-9)
+        {
+            return true;
+        }
     }
 
-    false
+    manifest.color_management.is_some()
 }
 
 /// Build the deterministic FFmpeg CLI argument vector (without the `ffmpeg`
@@ -809,9 +985,9 @@ mod tests {
         atempo_factors, ffmpeg_blend_mode, subtract_windows, wipe_xfade_transition, wrap_text_lines,
     };
     use crate::models::project::{
-        BlendMode, ClipTransform, EffectStripType, ProjectManifest, StripEffect, StripModifier,
-        StripModifierType, StripType, TextAlign, TextOutline, TextShadow, TextStripData,
-        TextValign, Track, WipeTransition,
+        BlendMode, ClipTransform, ColorManagementSettings, ColorViewTransform, EffectStripType,
+        PreviewRange, ProjectManifest, StripEffect, StripModifier, StripModifierType, StripType,
+        TextAlign, TextOutline, TextShadow, TextStripData, TextValign, Track, WipeTransition,
     };
     use std::path::Path;
     use std::process::Command;
@@ -2597,5 +2773,471 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn make_modifier(id: &str, modifier_type: StripModifierType) -> StripModifier {
+        StripModifier {
+            id: id.to_string(),
+            modifier_type,
+            enabled: true,
+            name: None,
+            mask_influence: None,
+            brightness: None,
+            contrast: None,
+            blur: None,
+            lift: None,
+            gamma: None,
+            gain: None,
+            hue_shift: None,
+            sat_shift: None,
+            val_shift: None,
+            white_color: None,
+            tone_key: None,
+            eq_bands: None,
+        }
+    }
+
+    fn color_clip(id: &str, track_id: &str, color: &str, start: f64, duration: f64) -> Clip {
+        let mut clip = make_clip(id, track_id, TrackKind::Channel, "", start, duration);
+        clip.source_path = None;
+        clip.strip_type = Some(StripType::Color);
+        clip.color = Some(color.to_string());
+        clip
+    }
+
+    #[test]
+    fn has_extended_sequences_detects_all_vse_fields() {
+        let mut base = make_manifest(vec![make_clip(
+            "a1",
+            "track-acut",
+            TrackKind::ACut,
+            "/tmp/a.mp4",
+            0.0,
+            2.0,
+        )]);
+        base.tracks[0].channel = Some(4);
+        base.tracks[1].channel = Some(3);
+        base.tracks[2].channel = Some(2);
+        base.tracks[3].channel = Some(1);
+        base.clips[0].strip_type = Some(StripType::Movie);
+        assert!(!has_extended_sequences(&base));
+
+        let mut meta = base.clone();
+        meta.clips[0].meta_clips = Some(Vec::new());
+        assert!(has_extended_sequences(&meta), "metaClips should trigger extended");
+
+        let mut connected = base.clone();
+        connected.clips[0].connected_group_id = Some("grp-1".to_string());
+        assert!(
+            has_extended_sequences(&connected),
+            "connectedGroupId should trigger extended"
+        );
+
+        let mut reverse = base.clone();
+        reverse.clips[0].reverse_frames = Some(true);
+        assert!(
+            has_extended_sequences(&reverse),
+            "reverseFrames should trigger extended"
+        );
+
+        let mut pan = base.clone();
+        pan.clips[0].pan = Some(-0.5);
+        assert!(has_extended_sequences(&pan), "pan should trigger extended");
+
+        let mut sound_offset = base.clone();
+        sound_offset.clips[0].sound_offset = Some(0.25);
+        assert!(
+            has_extended_sequences(&sound_offset),
+            "soundOffset should trigger extended"
+        );
+
+        let mut hold_start = base.clone();
+        hold_start.clips[0].hold_start = Some(0.5);
+        assert!(
+            has_extended_sequences(&hold_start),
+            "holdStart should trigger extended"
+        );
+
+        let mut hold_end = base.clone();
+        hold_end.clips[0].hold_end = Some(0.5);
+        assert!(
+            has_extended_sequences(&hold_end),
+            "holdEnd should trigger extended"
+        );
+
+        let mut color_size = base.clone();
+        color_size.clips[0].color_width = Some(640.0);
+        assert!(
+            has_extended_sequences(&color_size),
+            "colorWidth should trigger extended"
+        );
+
+        let mut multiply_alpha = base.clone();
+        multiply_alpha.clips[0].multiply_alpha = Some(true);
+        assert!(
+            has_extended_sequences(&multiply_alpha),
+            "multiplyAlpha should trigger extended"
+        );
+
+        let mut strobe = base.clone();
+        strobe.clips[0].strobe = Some(3.0);
+        assert!(
+            has_extended_sequences(&strobe),
+            "strobe should trigger extended"
+        );
+
+        let mut color_mgmt = base.clone();
+        color_mgmt.color_management = Some(ColorManagementSettings {
+            view_transform: ColorViewTransform::Agx,
+            exposure: 0.0,
+            gamma: 1.0,
+        });
+        assert!(
+            has_extended_sequences(&color_mgmt),
+            "colorManagement should trigger extended"
+        );
+
+        // Preview-range and waveform display flags are UI-only metadata and
+        // must not force the extended export pipeline by themselves.
+        let mut metadata_only = base.clone();
+        metadata_only.preview_range = Some(PreviewRange {
+            enabled: true,
+            start: 0.0,
+            end: 1.0,
+        });
+        metadata_only.clips[0].show_waveform = Some(true);
+        assert!(
+            !has_extended_sequences(&metadata_only),
+            "preview-range/show-waveform metadata should stay on the legacy path"
+        );
+    }
+
+    #[test]
+    fn extended_export_emits_filters_for_all_visual_modifiers() {
+        let mut clip = color_clip("c", "ch-1", "#804020", 0.0, 0.5);
+        let mut bc = make_modifier("m-bc", StripModifierType::BrightnessContrast);
+        bc.brightness = Some(0.4);
+        bc.contrast = Some(40.0);
+        bc.mask_influence = Some(0.5);
+
+        let mut blur = make_modifier("m-blur", StripModifierType::Blur);
+        blur.blur = Some(10.0);
+
+        let mut balance = make_modifier("m-balance", StripModifierType::ColorBalance);
+        balance.lift = Some([1.2, 0.8, 1.0]);
+        balance.gamma = Some([0.9, 1.1, 1.0]);
+        balance.gain = Some([1.1, 1.0, 0.9]);
+
+        let mut curves = make_modifier("m-curves", StripModifierType::Curves);
+        curves.lift = Some([1.2, 0.8, 1.0]);
+        curves.gamma = Some([0.9, 1.1, 1.0]);
+        curves.gain = Some([1.1, 1.0, 0.9]);
+
+        let mut hue = make_modifier("m-hue", StripModifierType::HueCorrect);
+        hue.hue_shift = Some(90.0);
+        hue.sat_shift = Some(0.5);
+        hue.val_shift = Some(0.3);
+
+        let mut white = make_modifier("m-white", StripModifierType::WhiteBalance);
+        white.white_color = Some("#ff8800".to_string());
+
+        let mut tone = make_modifier("m-tone", StripModifierType::ToneMap);
+        tone.tone_key = Some(0.5);
+
+        let mut sound = make_modifier("m-sound", StripModifierType::SoundEq);
+        sound.eq_bands = Some(vec![3.0, -2.0, 4.0]);
+
+        // Disabled/zero-influence modifiers must be skipped entirely.
+        let mut disabled_blur = make_modifier("m-disabled", StripModifierType::Blur);
+        disabled_blur.enabled = false;
+        disabled_blur.blur = Some(20.0);
+        let mut muted_hue = make_modifier("m-muted", StripModifierType::HueCorrect);
+        muted_hue.mask_influence = Some(0.0);
+        muted_hue.hue_shift = Some(45.0);
+
+        clip.modifiers = Some(vec![
+            bc,
+            disabled_blur,
+            blur,
+            balance,
+            curves,
+            hue,
+            muted_hue,
+            white,
+            tone,
+            sound,
+        ]);
+
+        let mut manifest = extended_manifest(vec![channel_track("ch-1", 0, 1)], vec![clip]);
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+        let graph = filter_complex_arg(&build_args_for(manifest));
+
+        assert!(
+            graph.contains("eq=brightness=0.200:contrast=1.200"),
+            "influence-scaled brightness/contrast missing: {graph}"
+        );
+        assert!(graph.contains("gblur=sigma=5.000"), "blur missing: {graph}");
+        assert!(!graph.contains("sigma=10.000"), "disabled blur leaked: {graph}");
+        assert!(
+            graph.contains("colorbalance=rs=0.200:gs=-0.200:bs=0.000:rm=-0.100:gm=0.100:bm=0.000:rh=0.100:gh=0.000:bh=-0.100"),
+            "color balance missing: {graph}"
+        );
+        assert!(
+            graph.contains("curves=red='0.000/0.000"),
+            "curves missing: {graph}"
+        );
+        assert!(
+            graph.contains("hue=h=90.000:s=1.500"),
+            "hue correct missing: {graph}"
+        );
+        assert!(
+            graph.contains("eq=brightness=0.300"),
+            "hue value shift missing: {graph}"
+        );
+        assert!(!graph.contains("hue=h=45.000"), "zero-influence hue leaked: {graph}");
+        assert!(
+            graph.contains("colorchannelmixer=rr=1.000:gg=0.533:bb=0.000"),
+            "white balance missing: {graph}"
+        );
+        assert!(
+            graph.contains("eq=brightness=-0.096:contrast=1.100"),
+            "tone map missing: {graph}"
+        );
+        assert!(
+            !graph.contains("equalizer="),
+            "sound_eq must stay out of visual chains: {graph}"
+        );
+    }
+
+    #[test]
+    fn audio_chain_applies_vse_fields_and_sound_eq() {
+        let mut clip = make_clip("s", "track-voice", TrackKind::Voice, "/tmp/a.wav", 1.0, 2.0);
+        clip.reverse_frames = Some(true);
+        clip.pan = Some(0.5);
+        clip.sound_offset = Some(0.25);
+        clip.hold_start = Some(0.5);
+        clip.hold_end = Some(0.25);
+        let mut eq = make_modifier("m-eq", StripModifierType::SoundEq);
+        eq.mask_influence = Some(0.5);
+        eq.eq_bands = Some(vec![3.0, -2.0, 4.0]);
+        clip.modifiers = Some(vec![eq]);
+
+        let chain = build_audio_chain(0, &clip);
+        assert!(
+            chain.contains("atrim=start=0.000:duration=1.000"),
+            "hold/offset disabled trim wrong: {chain}"
+        );
+        assert!(chain.contains(",areverse"), "reverse missing: {chain}");
+        assert!(
+            chain.contains("equalizer=f=100.000:t=q:w=1.000:g=1.500"),
+            "low eq band missing: {chain}"
+        );
+        assert!(
+            chain.contains("equalizer=f=1000.000:t=q:w=1.000:g=-1.000"),
+            "mid eq band missing: {chain}"
+        );
+        assert!(
+            chain.contains("equalizer=f=8000.000:t=q:w=1.000:g=2.000"),
+            "high eq band missing: {chain}"
+        );
+        assert!(
+            chain.contains("adelay=500:all=1"),
+            "start hold missing: {chain}"
+        );
+        assert!(
+            chain.contains("apad=pad_dur=0.250"),
+            "end hold missing: {chain}"
+        );
+        assert!(
+            chain.contains("adelay=1250:all=1"),
+            "sound offset delay missing: {chain}"
+        );
+        assert!(
+            chain.contains("pan=stereo|c0=0.500*c0|c1=1.000*c1"),
+            "pan missing: {chain}"
+        );
+
+        // Negative sound offset trims the source head instead of delaying.
+        let mut negative = make_clip("s", "track-voice", TrackKind::Voice, "/tmp/a.wav", 0.0, 2.0);
+        negative.sound_offset = Some(-0.5);
+        let chain = build_audio_chain(0, &negative);
+        assert!(
+            chain.contains("atrim=start=0.500:duration=2.000"),
+            "negative sound offset should skip source head: {chain}"
+        );
+        assert!(
+            chain.contains("adelay=0:all=1"),
+            "negative offset should not delay placement: {chain}"
+        );
+    }
+
+    #[test]
+    fn extended_export_flattens_meta_and_applies_strip_fields_and_color_management() {
+        let mut child_a = color_clip("red", "ch-1", "#ff0000", 0.0, 1.0);
+        child_a.reverse_frames = Some(true);
+        child_a.hold_start = Some(0.1);
+        child_a.strobe = Some(3.0);
+        child_a.transform.opacity = 0.5;
+
+        let mut child_b = color_clip("blue", "ch-1", "#0000ff", 1.0, 1.0);
+        child_b.color_width = Some(64.0);
+        child_b.color_height = Some(48.0);
+        child_b.multiply = Some(0.8);
+        child_b.multiply_alpha = Some(true);
+
+        let mut meta = make_clip("meta1", "ch-1", TrackKind::Channel, "", 1.0, 2.0);
+        meta.source_path = None;
+        meta.strip_type = Some(StripType::Meta);
+        meta.meta_clips = Some(vec![child_a, child_b]);
+
+        let mut manifest = extended_manifest(vec![channel_track("ch-1", 0, 1)], vec![meta]);
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+        manifest.color_management = Some(ColorManagementSettings {
+            view_transform: ColorViewTransform::Agx,
+            exposure: 0.5,
+            gamma: 1.2,
+        });
+        let graph = filter_complex_arg(&build_args_for(manifest));
+
+        // Meta children are offset by the meta strip's timelineStart.
+        assert!(
+            graph.contains("between(t,1.000,2.000)"),
+            "first meta child window missing: {graph}"
+        );
+        assert!(
+            graph.contains("between(t,2.000,3.000)"),
+            "second meta child window missing: {graph}"
+        );
+        // Child A: reverse + start hold + strobe + inherited opacity.
+        assert!(graph.contains(",reverse"), "reverse filter missing: {graph}");
+        assert!(
+            graph.contains("tpad=start_duration=0.100:start_mode=clone"),
+            "hold filter missing: {graph}"
+        );
+        assert!(
+            graph.contains("select='not(mod(n\\,3))'"),
+            "strobe filter missing: {graph}"
+        );
+        assert!(
+            graph.contains("colorchannelmixer=aa=0.500"),
+            "strip opacity missing: {graph}"
+        );
+        // Child B: custom color dimensions + multiply/multiplyAlpha.
+        assert!(
+            graph.contains(":s=64x48:"),
+            "custom color dimensions missing: {graph}"
+        );
+        assert!(
+            graph.contains("lutrgb=r='val*0.800':g='val*0.800':b='val*0.800'"),
+            "multiply missing: {graph}"
+        );
+        assert!(
+            graph.contains("colorchannelmixer=aa=0.800"),
+            "multiplyAlpha missing: {graph}"
+        );
+        // Color management tone map at the final output stage.
+        assert!(
+            graph.contains("curves=master='0.000/0.000"),
+            "color management curves missing: {graph}"
+        );
+        assert!(
+            graph.contains(",format=yuv420p[vout]"),
+            "final yuv420p conversion missing: {graph}"
+        );
+    }
+
+    #[test]
+    fn extended_vse_pipeline_renders_with_ffmpeg() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source_path = dir.path().join("source.mp4");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=10:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&source_path)
+            .status()
+            .expect("spawn ffmpeg synthetic clip");
+        assert!(generated.success());
+        let source = source_path.to_string_lossy().into_owned();
+
+        let mut movie = make_clip("movie", "ch-1", TrackKind::Channel, &source, 0.0, 2.0);
+        movie.strip_type = Some(StripType::Movie);
+        movie.reverse_frames = Some(true);
+        movie.hold_start = Some(0.1);
+        movie.strobe = Some(2.0);
+        movie.pan = Some(0.4);
+        movie.sound_offset = Some(0.1);
+        let mut eq = make_modifier("m-eq", StripModifierType::SoundEq);
+        eq.eq_bands = Some(vec![3.0, -2.0, 4.0]);
+        movie.modifiers = Some(vec![eq]);
+
+        let mut color = color_clip("color", "ch-2", "#ff0000", 0.0, 1.0);
+        let mut hue = make_modifier("m-hue", StripModifierType::HueCorrect);
+        hue.hue_shift = Some(20.0);
+        hue.sat_shift = Some(0.1);
+        color.modifiers = Some(vec![hue]);
+
+        let mut child = color_clip("child", "ch-2", "#00ff00", 0.0, 1.0);
+        child.hold_end = Some(0.1);
+        color.color_width = Some(80.0);
+        color.color_height = Some(45.0);
+        let mut meta = make_clip("meta", "ch-2", TrackKind::Channel, "", 1.0, 1.0);
+        meta.source_path = None;
+        meta.strip_type = Some(StripType::Meta);
+        meta.meta_clips = Some(vec![child]);
+
+        let mut manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![movie, color, meta],
+        );
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+        manifest.color_management = Some(ColorManagementSettings {
+            view_transform: ColorViewTransform::Filmic,
+            exposure: 0.1,
+            gamma: 1.1,
+        });
+
+        let out_path = dir.path().join("vse-pipeline.mp4");
+        let request = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: out_path.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(24),
+        };
+        export_video_blocking(&request, |_| {}).expect("extended VSE export");
+        let metadata = fs::metadata(&out_path).expect("output exists");
+        assert!(metadata.len() > 1_000, "output too small: {}", metadata.len());
     }
 }

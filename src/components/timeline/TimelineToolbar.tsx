@@ -9,8 +9,10 @@ import {
   LayoutTemplate,
   Lock,
   Magnet,
+  Minus,
   Music,
   Palette,
+  Plus,
   Scissors,
   SlidersHorizontal,
   Sparkles,
@@ -25,16 +27,42 @@ import { openFileDialog, type DialogFilter } from "../../lib/tauriBridge";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
   STRIP_COLOR_TAGS,
+  STRIP_MODIFIER_TYPES,
   type Marker,
+  type PlaybackSyncMode,
+  type PreviewDisplayMode,
+  type SelectGroupedCriterion,
   type StripColorTag,
+  type StripModifierType,
 } from "../../types/project";
 import {
   MenuDropdown,
   type MenuDropdownItem,
 } from "../layout/MenuDropdown";
+import { MODIFIER_LABELS } from "../properties/ModifiersPanel";
 import { SnapPopover } from "./SnapPopover";
 
 const MARKER_NEARBY_WINDOW = 0.5;
+
+const PLAYBACK_SYNC_OPTIONS: readonly {
+  mode: PlaybackSyncMode;
+  label: string;
+}[] = [
+  { mode: "av_sync", label: "Audio/Video Sync" },
+  { mode: "drop_frames", label: "Drop Frames" },
+  { mode: "every_frame", label: "Every Frame" },
+];
+
+const PREVIEW_DISPLAY_OPTIONS: readonly {
+  mode: PreviewDisplayMode;
+  label: string;
+}[] = [
+  { mode: "image", label: "Image" },
+  { mode: "luma_waveform", label: "Luma Waveform" },
+  { mode: "vectorscope", label: "Vectorscope" },
+  { mode: "histogram", label: "Histogram" },
+  { mode: "rgb_parade", label: "RGB Parade" },
+];
 
 const MOVIE_FILTERS: DialogFilter[] = [
   { name: "Video", extensions: ["mp4", "mov", "mkv", "webm", "avi", "m4v"] },
@@ -102,6 +130,9 @@ export function TimelineToolbar({
   const currentTime = useEditorStore((s) => s.currentTime);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const selectedKeyframe = useEditorStore((s) => s.selectedKeyframe);
+  const activeClipId = useEditorStore((s) => s.activeClipId);
+  const activeMetaClipId = useEditorStore((s) => s.activeMetaClipId);
+  const history = useEditorStore((s) => s.history);
   const clipboard = useEditorStore((s) => s.clipboard);
   const toolMode = useEditorStore((s) => s.toolMode);
   const setToolMode = useEditorStore((s) => s.setToolMode);
@@ -109,17 +140,65 @@ export function TimelineToolbar({
   const toggleMagnet = useEditorStore((s) => s.toggleMagnet);
   const showKeyframes = useEditorStore((s) => s.showKeyframes);
   const toggleKeyframes = useEditorStore((s) => s.toggleKeyframes);
+  const showGizmos = useEditorStore((s) => s.showGizmos);
+  const toggleGizmos = useEditorStore((s) => s.toggleGizmos);
+  const sequencerOverlays = useEditorStore((s) => s.sequencerOverlays);
+  const setSequencerOverlay = useEditorStore((s) => s.setSequencerOverlay);
+  const previewOverlays = useEditorStore((s) => s.previewOverlays);
+  const setPreviewOverlay = useEditorStore((s) => s.setPreviewOverlay);
+  const previewDisplayMode = useEditorStore((s) => s.previewDisplayMode);
+  const setPreviewDisplayMode = useEditorStore((s) => s.setPreviewDisplayMode);
+  const playbackReverse = useEditorStore((s) => s.playbackReverse);
+  const togglePlaybackReverse = useEditorStore((s) => s.togglePlaybackReverse);
+  const playbackSync = useEditorStore((s) => s.playbackSync);
+  const setPlaybackSync = useEditorStore((s) => s.setPlaybackSync);
+  const audioScrubbing = useEditorStore((s) => s.audioScrubbing);
+  const toggleAudioScrubbing = useEditorStore((s) => s.toggleAudioScrubbing);
+  const followPlayhead = useEditorStore((s) => s.followPlayhead);
+  const toggleFollowPlayhead = useEditorStore((s) => s.toggleFollowPlayhead);
+  const loop = useEditorStore((s) => s.loop);
+  const toggleLoop = useEditorStore((s) => s.toggleLoop);
+  const autoKeying = useEditorStore((s) => s.autoKeying);
+  const toggleAutoKeying = useEditorStore((s) => s.toggleAutoKeying);
   const zoomIn = useEditorStore((s) => s.zoomIn);
   const zoomOut = useEditorStore((s) => s.zoomOut);
   const zoomFit = useEditorStore((s) => s.zoomFit);
-  const selectClip = useEditorStore((s) => s.selectClip);
+  const undo = useEditorStore((s) => s.undo);
+  const redo = useEditorStore((s) => s.redo);
+  const selectAllClips = useEditorStore((s) => s.selectAllClips);
   const clearSelection = useEditorStore((s) => s.clearSelection);
+  const invertSelection = useEditorStore((s) => s.invertSelection);
+  const selectSideOfPlayhead = useEditorStore((s) => s.selectSideOfPlayhead);
+  const selectChannelClips = useEditorStore((s) => s.selectChannelClips);
+  const selectGroupedClips = useEditorStore((s) => s.selectGroupedClips);
   const cutSelected = useEditorStore((s) => s.cutSelected);
   const pasteClipboard = useEditorStore((s) => s.pasteClipboard);
   const deleteSelected = useEditorStore((s) => s.deleteSelected);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
   const duplicateSelected = useEditorStore((s) => s.duplicateSelected);
   const moveClipToChannel = useEditorStore((s) => s.moveClipToChannel);
+  const rippleDeleteSelected = useEditorStore((s) => s.rippleDeleteSelected);
+  const insertGapAtPlayhead = useEditorStore((s) => s.insertGapAtPlayhead);
+  const removeGapAtPlayhead = useEditorStore((s) => s.removeGapAtPlayhead);
+  const slipClip = useEditorStore((s) => s.slipClip);
+  const addFadeToSelected = useEditorStore((s) => s.addFadeToSelected);
+  const swapEffectInputs = useEditorStore((s) => s.swapEffectInputs);
+  const makeMetaStrip = useEditorStore((s) => s.makeMetaStrip);
+  const unmetaStrip = useEditorStore((s) => s.unmetaStrip);
+  const toggleMetaEdit = useEditorStore((s) => s.toggleMetaEdit);
+  const copyModifiersToSelected = useEditorStore(
+    (s) => s.copyModifiersToSelected
+  );
+  const removeClipModifier = useEditorStore((s) => s.removeClipModifier);
+  const connectSelectedClips = useEditorStore((s) => s.connectSelectedClips);
+  const disconnectSelectedClips = useEditorStore(
+    (s) => s.disconnectSelectedClips
+  );
+  const snapSelectedToPlayhead = useEditorStore(
+    (s) => s.snapSelectedToPlayhead
+  );
+  const jumpStripEdge = useEditorStore((s) => s.jumpStripEdge);
+  const jumpKeyframe = useEditorStore((s) => s.jumpKeyframe);
   const addStripFromMedia = useEditorStore((s) => s.addStripFromMedia);
   const addColorStrip = useEditorStore((s) => s.addColorStrip);
   const addTextStrip = useEditorStore((s) => s.addTextStrip);
@@ -178,6 +257,128 @@ export function TimelineToolbar({
       ? selectedVisualClips[0]
       : null;
 
+  const singleSelectedSound =
+    selectedClips.length === 1 && selectedSoundClips.length === 1
+      ? selectedSoundClips[0]
+      : null;
+
+  const singleSelectedClip =
+    selectedClips.length === 1 ? selectedClips[0] : null;
+
+  const activeSelectedClip = useMemo(() => {
+    if (selectedClips.length === 0) return null;
+    if (activeClipId) {
+      const active = selectedClips.find((clip) => clip.id === activeClipId);
+      if (active) return active;
+    }
+    return selectedClips[selectedClips.length - 1];
+  }, [selectedClips, activeClipId]);
+
+  const unlockedSelectedClips = useMemo(
+    () => selectedClips.filter((clip) => !clip.locked),
+    [selectedClips]
+  );
+
+  const modifierVisualTarget =
+    singleSelectedVisual && !singleSelectedVisual.locked
+      ? singleSelectedVisual
+      : null;
+  const modifierSoundTarget =
+    singleSelectedSound && !singleSelectedSound.locked
+      ? singleSelectedSound
+      : null;
+  const modifierTargetFor = (type: StripModifierType) =>
+    type === "sound_eq" ? modifierSoundTarget : modifierVisualTarget;
+  const modifierSingleTarget = modifierVisualTarget ?? modifierSoundTarget;
+  const canCopyModifiers = Boolean(
+    manifest &&
+      activeSelectedClip &&
+      selectedClips.length >= 2 &&
+      (activeSelectedClip.modifiers?.length ?? 0) > 0 &&
+      selectedClips.some(
+        (clip) => clip.id !== activeSelectedClip.id && !clip.locked
+      )
+  );
+  const canRemoveLastModifier = Boolean(
+    manifest &&
+      modifierSingleTarget &&
+      (modifierSingleTarget.modifiers?.length ?? 0) > 0
+  );
+
+  const selectedMetaClip = useMemo(() => {
+    if (activeSelectedClip && stripTypeOf(activeSelectedClip) === "meta") {
+      return activeSelectedClip;
+    }
+    return selectedClips.find((clip) => stripTypeOf(clip) === "meta") ?? null;
+  }, [activeSelectedClip, selectedClips]);
+
+  const activeMetaClip = useMemo(() => {
+    if (!activeMetaClipId) return null;
+    return clips.find((clip) => clip.id === activeMetaClipId) ?? null;
+  }, [activeMetaClipId, clips]);
+
+  const metaActionTarget = selectedMetaClip ?? activeMetaClip;
+  const canMakeMeta = Boolean(manifest) && unlockedSelectedClips.length > 0;
+  const canUnmeta = Boolean(
+    manifest &&
+      metaActionTarget &&
+      !metaActionTarget.locked &&
+      (metaActionTarget.metaClips?.length ?? 0) > 0
+  );
+  const canToggleMetaEdit = Boolean(
+    manifest && (metaActionTarget || activeMetaClipId)
+  );
+
+  const canRippleDelete = Boolean(manifest) && unlockedSelectedClips.length > 0;
+  const canInsertGap = Boolean(manifest) && clips.length > 0;
+  const canSnapSelected = Boolean(manifest) && unlockedSelectedClips.length > 0;
+  const fadeDisabled = !manifest || unlockedSelectedClips.length === 0;
+
+  const swapEffectTarget = activeSelectedClip;
+  const canSwapEffectInputs = Boolean(
+    manifest &&
+      swapEffectTarget &&
+      !swapEffectTarget.locked &&
+      swapEffectTarget.effect &&
+      (swapEffectTarget.effect.input1 || swapEffectTarget.effect.input2) &&
+      swapEffectTarget.effect.input1 !== swapEffectTarget.effect.input2
+  );
+
+  const canConnectSelected = Boolean(manifest) && unlockedSelectedClips.length >= 2;
+  const canDisconnectSelected = Boolean(
+    manifest &&
+      selectedClips.some(
+        (clip) => !clip.locked && Boolean(clip.connectedGroupId)
+      )
+  );
+
+  const slipTarget =
+    singleSelectedClip && !singleSelectedClip.locked ? singleSelectedClip : null;
+  const frameRate =
+    manifest && Number.isFinite(manifest.fps) && manifest.fps > 0
+      ? manifest.fps
+      : 30;
+  const frameDelta = 1 / frameRate;
+  const slipPresets: ReadonlyArray<{ label: string; delta: number }> = [
+    { label: "Slip Backward 1 Frame", delta: -frameDelta },
+    { label: "Slip Forward 1 Frame", delta: frameDelta },
+    { label: "Slip Backward 0.5 s", delta: -0.5 },
+    { label: "Slip Forward 0.5 s", delta: 0.5 },
+    { label: "Slip Backward 1 s", delta: -1 },
+    { label: "Slip Forward 1 s", delta: 1 },
+  ];
+
+  const hasAnyKeyframe = useMemo(() => {
+    const scope = selectedClips.length > 0 ? selectedClips : clips;
+    return scope.some(
+      (clip) =>
+        clip.keyframes &&
+        Object.values(clip.keyframes).some(
+          (frames) => Array.isArray(frames) && frames.length > 0
+        )
+    );
+  }, [selectedClips, clips]);
+
   const nearbyMarker = useMemo(
     () => findNearbyMarker(markers, currentTime),
     [markers, currentTime]
@@ -215,10 +416,24 @@ export function TimelineToolbar({
       multiple: false,
       filters,
     });
-    const filePath = Array.isArray(picked) ? picked[0] : picked;
-    if (typeof filePath === "string" && filePath.length > 0) {
+    const pickedPaths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    const seen = new Set<string>();
+    for (const filePath of pickedPaths) {
+      if (
+        typeof filePath !== "string" ||
+        filePath.length === 0 ||
+        seen.has(filePath)
+      ) {
+        continue;
+      }
+      seen.add(filePath);
       await addStripFromMedia(filePath, mediaKind);
     }
+  };
+
+  const selectGroupedBy = (criterion: SelectGroupedCriterion) => {
+    if (!activeSelectedClip) return;
+    selectGroupedClips(criterion, activeSelectedClip.id);
   };
 
   const viewItems: MenuDropdownItem[] = [
@@ -243,10 +458,235 @@ export function TimelineToolbar({
     { kind: "separator" },
     {
       kind: "action",
+      label: "Undo",
+      shortcut: "Ctrl+Z",
+      disabled: history.past.length === 0,
+      onSelect: () => undo(),
+    },
+    {
+      kind: "action",
+      label: "Redo",
+      shortcut: "Ctrl+Shift+Z",
+      disabled: history.future.length === 0,
+      onSelect: () => redo(),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
       label: "Show Keyframes",
       shortcut: "K",
       checked: showKeyframes,
       onSelect: () => toggleKeyframes(),
+    },
+    { kind: "separator" },
+    {
+      kind: "submenu",
+      label: "Sequencer Overlays",
+      items: [
+        {
+          kind: "action",
+          label: "Show Grid",
+          checked: sequencerOverlays.showGrid,
+          onSelect: () =>
+            setSequencerOverlay("showGrid", !sequencerOverlays.showGrid),
+        },
+        {
+          kind: "action",
+          label: "Show Thumbnails",
+          checked: sequencerOverlays.showThumbnails,
+          onSelect: () =>
+            setSequencerOverlay(
+              "showThumbnails",
+              !sequencerOverlays.showThumbnails
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Waveforms",
+          checked: sequencerOverlays.showWaveforms !== "off",
+          onSelect: () =>
+            setSequencerOverlay(
+              "showWaveforms",
+              sequencerOverlays.showWaveforms === "off" ? "strip" : "off"
+            ),
+        },
+        {
+          kind: "action",
+          label: "Half Waveforms",
+          checked: sequencerOverlays.halfWaveforms,
+          onSelect: () =>
+            setSequencerOverlay(
+              "halfWaveforms",
+              !sequencerOverlays.halfWaveforms
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Offsets",
+          checked: sequencerOverlays.showOffsets,
+          onSelect: () =>
+            setSequencerOverlay("showOffsets", !sequencerOverlays.showOffsets),
+        },
+        {
+          kind: "action",
+          label: "Show F-Curves",
+          checked: sequencerOverlays.showFcurves,
+          onSelect: () =>
+            setSequencerOverlay("showFcurves", !sequencerOverlays.showFcurves),
+        },
+        {
+          kind: "action",
+          label: "Show Strip Names",
+          checked: sequencerOverlays.showStripName,
+          onSelect: () =>
+            setSequencerOverlay(
+              "showStripName",
+              !sequencerOverlays.showStripName
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Strip Sources",
+          checked: sequencerOverlays.showStripSource,
+          onSelect: () =>
+            setSequencerOverlay(
+              "showStripSource",
+              !sequencerOverlays.showStripSource
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Strip Duration",
+          checked: sequencerOverlays.showStripDuration,
+          onSelect: () =>
+            setSequencerOverlay(
+              "showStripDuration",
+              !sequencerOverlays.showStripDuration
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Color Tags",
+          checked: sequencerOverlays.showColorTags,
+          onSelect: () =>
+            setSequencerOverlay(
+              "showColorTags",
+              !sequencerOverlays.showColorTags
+            ),
+        },
+        {
+          kind: "action",
+          label: "Show Seconds",
+          checked: sequencerOverlays.showSeconds,
+          onSelect: () =>
+            setSequencerOverlay("showSeconds", !sequencerOverlays.showSeconds),
+        },
+      ],
+    },
+    {
+      kind: "submenu",
+      label: "Preview Overlays",
+      items: [
+        {
+          kind: "action",
+          label: "Show Overlays",
+          checked: previewOverlays.enabled,
+          onSelect: () =>
+            setPreviewOverlay("enabled", !previewOverlays.enabled),
+        },
+        {
+          kind: "action",
+          label: "Safe Areas",
+          checked: previewOverlays.safeAreas,
+          onSelect: () =>
+            setPreviewOverlay("safeAreas", !previewOverlays.safeAreas),
+        },
+        {
+          kind: "action",
+          label: "Show Outline",
+          checked: previewOverlays.outline,
+          onSelect: () =>
+            setPreviewOverlay("outline", !previewOverlays.outline),
+        },
+        {
+          kind: "action",
+          label: "Show Metadata",
+          checked: previewOverlays.metadata,
+          onSelect: () =>
+            setPreviewOverlay("metadata", !previewOverlays.metadata),
+        },
+        {
+          kind: "action",
+          label: "Show Cursor",
+          checked: previewOverlays.cursor,
+          onSelect: () => setPreviewOverlay("cursor", !previewOverlays.cursor),
+        },
+        {
+          kind: "action",
+          label: "Show Annotations",
+          checked: previewOverlays.annotations,
+          onSelect: () =>
+            setPreviewOverlay("annotations", !previewOverlays.annotations),
+        },
+      ],
+    },
+    {
+      kind: "action",
+      label: "Show Gizmos",
+      checked: showGizmos,
+      onSelect: () => toggleGizmos(),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
+      label: "Playback Reverse",
+      checked: playbackReverse,
+      onSelect: () => togglePlaybackReverse(),
+    },
+    {
+      kind: "action",
+      label: "Loop Playback",
+      checked: loop,
+      onSelect: () => toggleLoop(),
+    },
+    {
+      kind: "action",
+      label: "Audio Scrubbing",
+      checked: audioScrubbing,
+      onSelect: () => toggleAudioScrubbing(),
+    },
+    {
+      kind: "action",
+      label: "Follow Playhead",
+      checked: followPlayhead,
+      onSelect: () => toggleFollowPlayhead(),
+    },
+    {
+      kind: "action",
+      label: "Auto Keying",
+      checked: autoKeying,
+      onSelect: () => toggleAutoKeying(),
+    },
+    { kind: "separator" },
+    {
+      kind: "submenu",
+      label: "Playback Sync",
+      items: PLAYBACK_SYNC_OPTIONS.map(({ mode, label }) => ({
+        kind: "action" as const,
+        label,
+        checked: playbackSync === mode,
+        onSelect: () => setPlaybackSync(mode),
+      })),
+    },
+    {
+      kind: "submenu",
+      label: "Preview Display",
+      items: PREVIEW_DISPLAY_OPTIONS.map(({ mode, label }) => ({
+        kind: "action" as const,
+        label,
+        checked: previewDisplayMode === mode,
+        onSelect: () => setPreviewDisplayMode(mode),
+      })),
     },
   ];
 
@@ -255,13 +695,116 @@ export function TimelineToolbar({
       kind: "action",
       label: "Select All",
       disabled: clips.length === 0,
-      onSelect: () => selectClip(clips.map((clip) => clip.id)),
+      onSelect: () => selectAllClips(),
     },
     {
       kind: "action",
       label: "Clear Selection",
       disabled: selectedClipIds.length === 0 && !selectedKeyframe,
       onSelect: () => clearSelection(),
+    },
+    {
+      kind: "action",
+      label: "Invert Selection",
+      disabled: clips.length === 0,
+      onSelect: () => invertSelection(),
+    },
+    {
+      kind: "action",
+      label: "Box Select Tool",
+      checked: toolMode === "box_select",
+      onSelect: () => setToolMode("box_select"),
+    },
+    { kind: "separator" },
+    {
+      kind: "submenu",
+      label: "Select Side of Playhead",
+      disabled: !manifest || clips.length === 0,
+      items: [
+        {
+          kind: "action",
+          label: "Before Playhead",
+          disabled: clips.length === 0,
+          onSelect: () => selectSideOfPlayhead("left"),
+        },
+        {
+          kind: "action",
+          label: "After Playhead",
+          disabled: clips.length === 0,
+          onSelect: () => selectSideOfPlayhead("right"),
+        },
+        {
+          kind: "action",
+          label: "At Playhead",
+          disabled: clips.length === 0,
+          onSelect: () => selectSideOfPlayhead("current"),
+        },
+      ],
+    },
+    {
+      kind: "submenu",
+      label: "Select Channel",
+      disabled: !manifest || clips.length === 0 || channelEntries.length === 0,
+      items: channelEntries.map(({ track, channel }) => {
+        const isCurrentChannel =
+          selectedChannels.size === 1 && selectedChannels.has(channel);
+        const label =
+          track.name === `Channel ${channel}`
+            ? `Channel ${channel}`
+            : `Channel ${channel} (${track.name})`;
+        const hasClips = clips.some((clip) => clip.trackId === track.id);
+        return {
+          kind: "action" as const,
+          label,
+          ariaLabel: `Channel ${channel}`,
+          checked: isCurrentChannel,
+          disabled: !hasClips,
+          onSelect: () => selectChannelClips(channel),
+        };
+      }),
+    },
+    {
+      kind: "submenu",
+      label: "Select Grouped",
+      disabled: !activeSelectedClip,
+      items: [
+        {
+          kind: "action",
+          label: "Type",
+          disabled: !activeSelectedClip,
+          onSelect: () => selectGroupedBy("type"),
+        },
+        {
+          kind: "action",
+          label: "Color Tag",
+          disabled: !activeSelectedClip,
+          onSelect: () => selectGroupedBy("color_tag"),
+        },
+        {
+          kind: "action",
+          label: "Channel",
+          disabled: !activeSelectedClip,
+          onSelect: () => selectGroupedBy("channel"),
+        },
+        {
+          kind: "action",
+          label: "Connected",
+          disabled: !activeSelectedClip || !activeSelectedClip.connectedGroupId,
+          onSelect: () => selectGroupedBy("connected"),
+        },
+        {
+          kind: "action",
+          label: "Effect",
+          disabled: !activeSelectedClip || !activeSelectedClip.effect?.type,
+          onSelect: () => selectGroupedBy("effect"),
+        },
+        {
+          kind: "action",
+          label: "Overlap",
+          disabled: !activeSelectedClip,
+          onSelect: () => selectGroupedBy("overlap"),
+        },
+      ],
     },
     { kind: "separator" },
     {
@@ -510,21 +1053,6 @@ export function TimelineToolbar({
         },
       ],
     },
-    { kind: "separator" },
-    {
-      kind: "action",
-      label: "Generate Speech (TTS)…",
-      ariaLabel: "Generate Speech (TTS)",
-      disabled: !onOpenSpeech,
-      onSelect: () => onOpenSpeech?.(),
-    },
-    {
-      kind: "action",
-      label: "Insert Template…",
-      ariaLabel: "Insert Template",
-      disabled: !onOpenTemplates,
-      onSelect: () => onOpenTemplates?.(),
-    },
   ];
 
   const hasLockedClips = clips.some((clip) => Boolean(clip.locked));
@@ -568,6 +1096,12 @@ export function TimelineToolbar({
       icon: <Copy size={12} aria-hidden="true" />,
       disabled: selectedClips.length === 0,
       onSelect: () => duplicateSelected(),
+    },
+    {
+      kind: "action",
+      label: "Ripple Delete",
+      disabled: !canRippleDelete,
+      onSelect: () => rippleDeleteSelected(),
     },
     {
       kind: "submenu",
@@ -689,29 +1223,199 @@ export function TimelineToolbar({
       kind: "submenu",
       label: "Modifiers",
       icon: <Wand2 size={12} aria-hidden="true" />,
-      disabled: !singleSelectedVisual,
+      disabled: !manifest || clips.length === 0,
       items: [
+        ...STRIP_MODIFIER_TYPES.map((type) => {
+          const target = modifierTargetFor(type);
+          return {
+            kind: "action" as const,
+            label: `Add ${MODIFIER_LABELS[type]}`,
+            disabled: !target,
+            onSelect: () => {
+              if (target) addClipModifier(target.id, type);
+            },
+          };
+        }),
+        { kind: "separator" as const },
         {
-          kind: "action",
-          label: "Add Bright/Contrast",
-          disabled: !singleSelectedVisual,
+          kind: "action" as const,
+          label: "Copy Modifiers to Selected",
+          disabled: !canCopyModifiers,
           onSelect: () => {
-            if (singleSelectedVisual) {
-              addClipModifier(singleSelectedVisual.id, "brightness_contrast");
+            if (activeSelectedClip) {
+              copyModifiersToSelected(activeSelectedClip.id, selectedClipIds);
             }
           },
         },
         {
-          kind: "action",
-          label: "Add Blur",
-          disabled: !singleSelectedVisual,
+          kind: "action" as const,
+          label: "Remove Last Modifier",
+          disabled: !canRemoveLastModifier,
           onSelect: () => {
-            if (singleSelectedVisual) {
-              addClipModifier(singleSelectedVisual.id, "blur");
-            }
+            if (!modifierSingleTarget) return;
+            const modifiers = modifierSingleTarget.modifiers ?? [];
+            const last = modifiers[modifiers.length - 1];
+            if (last) removeClipModifier(modifierSingleTarget.id, last.id);
           },
         },
       ],
+    },
+    {
+      kind: "submenu",
+      label: "Fade",
+      disabled: fadeDisabled,
+      items: [
+        {
+          kind: "action",
+          label: "Fade In",
+          disabled: fadeDisabled,
+          onSelect: () => addFadeToSelected("in"),
+        },
+        {
+          kind: "action",
+          label: "Fade Out",
+          disabled: fadeDisabled,
+          onSelect: () => addFadeToSelected("out"),
+        },
+        {
+          kind: "action",
+          label: "Fade In and Out",
+          disabled: fadeDisabled,
+          onSelect: () => addFadeToSelected("in_out"),
+        },
+        { kind: "separator" },
+        {
+          kind: "action",
+          label: "Fade from Playhead",
+          disabled: fadeDisabled,
+          onSelect: () =>
+            addFadeToSelected("from_playhead", { playheadTime: currentTime }),
+        },
+        {
+          kind: "action",
+          label: "Fade to Playhead",
+          disabled: fadeDisabled,
+          onSelect: () =>
+            addFadeToSelected("to_playhead", { playheadTime: currentTime }),
+        },
+        { kind: "separator" },
+        {
+          kind: "action",
+          label: "Clear Fade",
+          disabled: fadeDisabled,
+          onSelect: () => addFadeToSelected("clear"),
+        },
+      ],
+    },
+    {
+      kind: "submenu",
+      label: "Meta",
+      disabled: !manifest,
+      items: [
+        {
+          kind: "action",
+          label: "Make Meta Strip",
+          disabled: !canMakeMeta,
+          onSelect: () => {
+            makeMetaStrip();
+          },
+        },
+        {
+          kind: "action",
+          label: "Unmeta Strip",
+          disabled: !canUnmeta,
+          onSelect: () => {
+            if (metaActionTarget) unmetaStrip(metaActionTarget.id);
+          },
+        },
+        {
+          kind: "action",
+          label: "Toggle Meta Edit",
+          checked: Boolean(activeMetaClipId),
+          disabled: !canToggleMetaEdit,
+          onSelect: () => {
+            if (metaActionTarget) toggleMetaEdit(metaActionTarget.id);
+            else toggleMetaEdit();
+          },
+        },
+      ],
+    },
+    {
+      kind: "submenu",
+      label: "Slip Clip",
+      disabled: !slipTarget,
+      items: slipPresets.map(({ label, delta }) => ({
+        kind: "action" as const,
+        label,
+        disabled: !slipTarget,
+        onSelect: () => {
+          if (slipTarget) slipClip(slipTarget.id, delta);
+        },
+      })),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
+      label: "Insert Gap at Playhead",
+      disabled: !canInsertGap,
+      onSelect: () => insertGapAtPlayhead(),
+    },
+    {
+      kind: "action",
+      label: "Remove Gap at Playhead",
+      disabled: !canInsertGap,
+      onSelect: () => removeGapAtPlayhead(),
+    },
+    {
+      kind: "action",
+      label: "Snap Selected to Playhead",
+      disabled: !canSnapSelected,
+      onSelect: () => snapSelectedToPlayhead(),
+    },
+    {
+      kind: "action",
+      label: "Swap Effect Inputs",
+      disabled: !canSwapEffectInputs,
+      onSelect: () => {
+        if (swapEffectTarget) swapEffectInputs(swapEffectTarget.id);
+      },
+    },
+    {
+      kind: "action",
+      label: "Connect Selected Clips",
+      disabled: !canConnectSelected,
+      onSelect: () => connectSelectedClips(),
+    },
+    {
+      kind: "action",
+      label: "Disconnect Selected Clips",
+      disabled: !canDisconnectSelected,
+      onSelect: () => disconnectSelectedClips(),
+    },
+    { kind: "separator" },
+    {
+      kind: "action",
+      label: "Jump to Previous Strip Edge",
+      disabled: !manifest || clips.length === 0,
+      onSelect: () => jumpStripEdge("prev"),
+    },
+    {
+      kind: "action",
+      label: "Jump to Next Strip Edge",
+      disabled: !manifest || clips.length === 0,
+      onSelect: () => jumpStripEdge("next"),
+    },
+    {
+      kind: "action",
+      label: "Jump to Previous Keyframe",
+      disabled: !manifest || !hasAnyKeyframe,
+      onSelect: () => jumpKeyframe("prev"),
+    },
+    {
+      kind: "action",
+      label: "Jump to Next Keyframe",
+      disabled: !manifest || !hasAnyKeyframe,
+      onSelect: () => jumpKeyframe("next"),
     },
     { kind: "separator" },
     {
@@ -804,7 +1508,7 @@ export function TimelineToolbar({
               setInlineMarkerEdit(null);
             }
           }}
-          className="ml-1 h-5 w-28 rounded-[4px] border px-1.5 text-xs focus:outline-none"
+          className="ml-1 h-5 w-28 rounded-[4px] border px-1.5 text-xs focus-visible:outline-none"
           style={{
             backgroundColor: "var(--bg-canvas)",
             borderColor: "var(--accent-amber)",
@@ -819,9 +1523,9 @@ export function TimelineToolbar({
           aria-label="Templates"
           title="Templates"
           onClick={() => onOpenTemplates?.()}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:outline-none"
+          className="inline-flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[4px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
-          <LayoutTemplate size={13} aria-hidden="true" />
+          <LayoutTemplate size={14} aria-hidden="true" />
         </button>
 
         <button
@@ -830,16 +1534,9 @@ export function TimelineToolbar({
           title="Speech (TTS)"
           data-testid="toolbar-speech"
           onClick={() => onOpenSpeech?.()}
-          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-medium transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none"
-          style={{
-            color: "var(--track-voice)",
-            borderColor:
-              "color-mix(in srgb, var(--track-voice) 55%, var(--border-subtle))",
-            backgroundColor:
-              "color-mix(in srgb, var(--track-voice) 14%, transparent)",
-          }}
+          className="inline-flex h-[var(--control-sm)] shrink-0 items-center gap-1 rounded-[4px] border border-[color-mix(in_srgb,var(--track-voice)_55%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--track-voice)_14%,transparent)] px-2 text-[11px] font-medium text-[var(--track-voice)] transition-colors hover:bg-[color-mix(in_srgb,var(--track-voice)_26%,transparent)]"
         >
-          <AudioLines size={13} aria-hidden="true" />
+          <AudioLines size={14} aria-hidden="true" />
           Speech
         </button>
 
@@ -851,20 +1548,20 @@ export function TimelineToolbar({
             aria-pressed={magnetEnabled}
             onClick={() => toggleMagnet()}
             className={[
-              "inline-flex h-6 shrink-0 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors focus:outline-none",
+              "inline-flex h-[var(--control-sm)] shrink-0 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
               magnetEnabled
                 ? "bg-[var(--accent-blue)] text-white"
                 : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
-            <Magnet size={13} aria-hidden="true" />
+            <Magnet size={14} aria-hidden="true" />
             Snap
           </button>
           <SnapPopover />
         </div>
 
         <div
-          className="flex h-6 shrink-0 items-center overflow-hidden rounded-[4px] border"
+          className="flex h-[var(--control-sm)] shrink-0 items-center overflow-hidden rounded-[4px] border"
           style={{
             borderColor: "var(--border-subtle)",
             backgroundColor: "var(--bg-panel)",
@@ -875,19 +1572,19 @@ export function TimelineToolbar({
             aria-label="Zoom Out"
             title="Zoom Out (-)"
             onClick={() => zoomOut()}
-            className="flex h-full w-6 items-center justify-center text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:outline-none"
+            className="flex h-full w-7 items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
-            −
+            <Minus size={12} aria-hidden="true" />
           </button>
           <button
             type="button"
             aria-label="Zoom In"
             title="Zoom In (+)"
             onClick={() => zoomIn()}
-            className="flex h-full w-6 items-center justify-center border-l text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:outline-none"
+            className="flex h-full w-7 items-center justify-center border-l text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            +
+            <Plus size={12} aria-hidden="true" />
           </button>
         </div>
       </div>

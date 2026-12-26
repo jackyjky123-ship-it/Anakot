@@ -97,7 +97,7 @@ export function PanelResizer({
       onDoubleClick={handleDoubleClick}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className={`group relative flex shrink-0 select-none items-center justify-center focus:outline-none ${
+      className={`group relative flex shrink-0 select-none items-center justify-center ${
         isVertical ? "w-[5px] cursor-col-resize" : "h-[5px] cursor-row-resize"
       }`}
       style={{ backgroundColor: "transparent" }}

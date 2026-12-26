@@ -172,6 +172,7 @@ export function TemplateLibraryDrawer({
           <div className="flex items-center gap-2 text-[15px] font-semibold">
             <LayoutTemplate
               className="h-4 w-4"
+              aria-hidden="true"
               style={{ color: "var(--accent-amber)" }}
             />
             Template Library
@@ -196,7 +197,7 @@ export function TemplateLibraryDrawer({
               color: "var(--text-secondary)",
             }}
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -213,6 +214,7 @@ export function TemplateLibraryDrawer({
           >
             <Search
               className="h-3.5 w-3.5 shrink-0"
+              aria-hidden="true"
               style={{ color: "var(--text-muted)" }}
             />
             <input
@@ -249,7 +251,7 @@ export function TemplateLibraryDrawer({
               <article
                 key={template.id}
                 data-testid={`template-card-${template.id}`}
-                className="rounded-lg border p-3"
+                className="rounded-[var(--radius-md)] border p-3"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
@@ -260,6 +262,7 @@ export function TemplateLibraryDrawer({
                     <div className="flex items-center gap-1.5">
                       <Sparkles
                         className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
                         style={{ color: "var(--track-motion)" }}
                       />
                       <h3 className="truncate text-xs font-semibold">
@@ -284,7 +287,7 @@ export function TemplateLibraryDrawer({
                       color: "var(--accent-amber)",
                     }}
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Insert
                   </button>
                 </div>
@@ -305,7 +308,7 @@ export function TemplateLibraryDrawer({
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3 w-3" />
+                    <Clock className="h-3 w-3" aria-hidden="true" />
                     {template.defaultDuration}s
                   </span>
                   <span>

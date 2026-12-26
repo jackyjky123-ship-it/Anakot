@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
 } from "react";
@@ -22,7 +23,7 @@ import {
 import { getKeyframeLaneHeight } from "./KeyframeLane";
 import { computeTickInterval } from "./TimeRuler";
 
-export const TRACK_HEADER_WIDTH = 124;
+export const TRACK_HEADER_WIDTH = 152;
 
 type TrackFlag = "muted" | "hidden" | "locked";
 
@@ -61,13 +62,13 @@ function FlagButton({
       title={label}
       aria-pressed={pressed}
       onClick={onClick}
-      className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none"
+      className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] bg-[var(--flag-bg)] text-[var(--flag-color)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
       style={{
-        color: pressed ? activeColor : "var(--text-muted)",
-        backgroundColor: pressed
+        "--flag-bg": pressed
           ? `color-mix(in srgb, ${activeColor} 16%, transparent)`
           : "transparent",
-      }}
+        "--flag-color": pressed ? activeColor : "var(--text-muted)",
+      } as CSSProperties}
     >
       {icon}
     </button>
@@ -205,7 +206,7 @@ export function TrackRow({
         <span
           data-testid={`track-channel-${testIdSuffix}`}
           aria-label={`Channel ${channelNumber}`}
-          className="w-3.5 shrink-0 text-center font-mono text-[10px] tabular-nums text-[var(--text-muted)]"
+          className="w-3.5 shrink-0 text-center font-mono text-[11px] tabular-nums text-[var(--text-muted)]"
         >
           {channelNumber}
         </span>
@@ -220,7 +221,7 @@ export function TrackRow({
             onChange={(event) => setRenameDraft(event.target.value)}
             onBlur={commitRename}
             onKeyDown={handleRenameKeyDown}
-            className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-[11px] font-medium focus:outline-none"
+            className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-[11px] font-medium focus-visible:outline-none"
             style={{
               backgroundColor: "var(--bg-canvas)",
               borderColor: "var(--accent-amber)",
@@ -251,19 +252,15 @@ export function TrackRow({
             title={track.hidden ? `Show ${track.name}` : `Hide ${track.name}`}
             aria-pressed={track.hidden}
             onClick={() => handleToggleFlag("hidden")}
-            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] border transition-colors focus:outline-none"
-            style={{
-              borderColor: track.hidden
-                ? "var(--border-subtle)"
-                : "var(--accent-blue)",
-              backgroundColor: track.hidden
-                ? "transparent"
-                : "var(--accent-blue)",
-              color: "white",
-            }}
+            className={[
+              "flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] border transition-colors",
+              track.hidden
+                ? "border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                : "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white hover:border-[var(--accent-blue-hover)] hover:bg-[var(--accent-blue-hover)]",
+            ].join(" ")}
           >
             {track.hidden ? null : (
-              <Check size={10} strokeWidth={3} aria-hidden="true" />
+              <Check size={12} strokeWidth={3} aria-hidden="true" />
             )}
           </button>
           <FlagButton
@@ -272,9 +269,9 @@ export function TrackRow({
             activeColor="var(--accent-amber)"
             icon={
               track.locked ? (
-                <Lock size={10} aria-hidden="true" />
+                <Lock size={12} aria-hidden="true" />
               ) : (
-                <LockOpen size={10} aria-hidden="true" />
+                <LockOpen size={12} aria-hidden="true" />
               )
             }
             onClick={() => handleToggleFlag("locked")}
@@ -285,9 +282,9 @@ export function TrackRow({
             activeColor="var(--accent-danger)"
             icon={
               track.muted ? (
-                <VolumeX size={10} aria-hidden="true" />
+                <VolumeX size={12} aria-hidden="true" />
               ) : (
-                <Volume2 size={10} aria-hidden="true" />
+                <Volume2 size={12} aria-hidden="true" />
               )
             }
             onClick={() => handleToggleFlag("muted")}

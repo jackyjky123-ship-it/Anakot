@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Diamond, X } from "lucide-react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -210,7 +211,7 @@ export function KeyframeLane({
           type="button"
           aria-label={`Delete selected keyframe ${property}`}
           title="Delete selected keyframe (Del)"
-          className="absolute right-1 top-0 z-20 flex h-4 w-4 items-center justify-center rounded text-[11px] leading-none transition-colors hover:bg-[var(--bg-elevated)]"
+          className="absolute right-0.5 top-0 z-20 flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[3px] text-[11px] leading-none transition-colors hover:bg-[var(--bg-elevated)]"
           style={{ color: "var(--text-secondary)" }}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
@@ -218,7 +219,7 @@ export function KeyframeLane({
             removeSelectedKeyframe();
           }}
         >
-          ×
+          <X size={12} aria-hidden="true" />
         </button>
       )}
 
@@ -227,7 +228,7 @@ export function KeyframeLane({
         tabIndex={0}
         aria-label={`Keyframe lane ${property}`}
         data-testid={`keyframe-lane-${clip.id}-${property}`}
-        className="absolute bottom-0 left-0 right-0 top-[13px] cursor-copy focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-amber)]"
+        className="absolute bottom-0 left-0 right-0 top-[13px] cursor-copy focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-amber)]"
         style={{
           backgroundImage:
             "linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 60%, transparent) 1px, transparent 1px)",
@@ -266,21 +267,32 @@ export function KeyframeLane({
                 e.stopPropagation();
                 if (!disabled) selectKeyframe(clip.id, property, keyframe.id);
               }}
-              className="absolute top-1/2 z-10 flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm text-[13px] leading-none transition-transform hover:scale-125 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
+              className="group absolute top-1/2 z-10 flex h-[var(--control-sm)] w-[var(--control-sm)] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm leading-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
               style={{
                 left: time * safeZoom,
                 color: isSelected
                   ? "var(--accent-amber)"
                   : "var(--text-secondary)",
-                backgroundColor: isSelected
-                  ? "color-mix(in srgb, var(--accent-amber) 18%, transparent)"
-                  : "transparent",
-                textShadow: isSelected
-                  ? "0 0 6px color-mix(in srgb, var(--accent-amber) 80%, transparent)"
-                  : undefined,
               }}
             >
-              ◆
+              <span
+                aria-hidden="true"
+                className="flex h-4 w-4 items-center justify-center rounded-sm transition-transform group-hover:scale-125"
+                style={{
+                  backgroundColor: isSelected
+                    ? "color-mix(in srgb, var(--accent-amber) 18%, transparent)"
+                    : "transparent",
+                  textShadow: isSelected
+                    ? "0 0 6px color-mix(in srgb, var(--accent-amber) 80%, transparent)"
+                    : undefined,
+                }}
+              >
+                <Diamond
+                  size={12}
+                  aria-hidden="true"
+                  fill={isSelected ? "var(--accent-amber)" : "none"}
+                />
+              </span>
             </button>
           );
         })}

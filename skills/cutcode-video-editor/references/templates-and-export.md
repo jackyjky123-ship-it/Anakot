@@ -143,6 +143,36 @@ Fields:
 - `modulePath` must match `motion/<file>.ts`; module source should read props
   with fallbacks equal to `defaultValue`.
 
+## 3b. Scene settings, extended strip fields & proxy/cache settings
+
+- Root `previewRange`: `{ "enabled": boolean, "start": frame >= 0, "end":
+  frame >= start }`. The Scene / Output inspector edits frame numbers
+  defaulting to `startFrame`/`endFrame`. When enabled, preview transport maps
+  frames to seconds (`frame / fps`), seeks Start/End to the range edges, and
+  loops/pauses inside the range; the FFmpeg exporter still renders the full
+  timeline, not just this range.
+- Root `colorManagement`: `{ "viewTransform": "standard" | "agx" | "filmic",
+  "exposure": -10..10, "gamma": 0.1..5 }`. Applied to the final composite in
+  both preview and export as approximate exposure/view-transform/gamma curves
+  (`standard` + exposure `0` + gamma `1` is identity).
+- Extended clip fields: `metaClips` (nested strips for `stripType: "meta"`,
+  flattened in preview and export), `connectedGroupId` (editor connected
+  selection; triggers extended export path but has no render effect),
+  `reverseFrames` (reverses visual playback/frame order in preview and export,
+  and exported audio), `pan` (`-2..2`, exported audio only; filter clamps to
+  `-1..1`), `showWaveform` (timeline waveform visibility; no render/export
+  effect), `soundOffset` (`-10..10`s,
+  exported audio only), `holdStart`/`holdEnd` (`>= 0`, visual preview/export
+  and exported audio), `colorWidth`/`colorHeight` (`>= 1` px, centered `color`
+  strips in preview/export), `multiplyAlpha` (scales alpha by `multiply`),
+  `strobe` (`>= 1`, visual preview/export). Preview audio ignores
+  `pan`/`soundOffset`/holds/reverse/EQ. See
+  `references/sequencer-and-effects.md` §1 for defaults and examples.
+- Proxy/cache controls in the inspector are local UI state only today: proxy
+  storage (`per_strip`/`project`), resolution checkboxes (25/50/75/100%),
+  quality, timecode index, and disk-cache layer toggles are not persisted to
+  `project.json`, do not generate proxy media, and do not affect preview/export.
+
 ### Adding a custom template — checklist
 
 1. Write `motion/custom-stat-card.ts` exporting `render(ctx, state)`.
@@ -165,16 +195,25 @@ between two pipelines automatically:
 - **Extended channel-ordered path** (`has_extended_sequences == true`):
   triggered automatically whenever the manifest uses `channel` tracks, custom
   channel numbers, non-inferred `stripType` (`image`, `text`, `color`,
-  `adjustment`, `effect`), `blendMode`, `effect`, `text`, `modifiers`, `crop`,
-  `flipX`/`flipY`, non-`bilinear` `filter`, or `saturation`/`multiply !== 1`.
+  `adjustment`, `effect`, `meta`), `blendMode`, `effect`, `text`, `modifiers`,
+  `crop`, `flipX`/`flipY`, non-`bilinear` `filter`,
+  `saturation`/`multiply !== 1`, `meta`/`metaClips`, non-empty
+  `connectedGroupId`, `reverseFrames`, non-zero `pan`/`soundOffset`,
+  `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`, `multiplyAlpha`,
+  `strobe > 1`, or `colorManagement` (`previewRange` and `showWaveform` alone
+  do not trigger it).
   Pipeline steps:
   1. **Base canvas:** black RGBA `width×height` at `fps`, duration =
      `max(clip.timelineStart + clip.duration)` (or `1`s if empty).
   2. **Per-strip chains (ascending `channel` order):** builds full-frame RGBA
      chains for `movie`, `image`, `color`, and `text` strips with `crop`,
      `flipX`/`flipY`, static `transform` (`x`, `y`, `scale`, `rotation`),
-     resampling `filter`, `modifiers` (`brightness_contrast`, `blur`),
-     `saturation`, `multiply`, and static `transform.opacity`.
+     resampling `filter`, all applied `modifiers` (7 visual filters plus audio
+     `sound_eq` on the audio chain), `saturation`, `multiply`,
+     `multiplyAlpha`, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
+     `colorWidth`/`colorHeight`, and static `transform.opacity`. Meta strips
+     recursively flatten `metaClips` onto the container channel with inherited
+     opacity/mute/blend/reverse state and remapped nested effect inputs.
   3. **Effect strips:** resolves 1-input (`glow`, `gaussian_blur`, `speed`) and
      2-input (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`,
      `multiply`, `alpha_over`, `alpha_under`, `color_mix`) effects from lower
@@ -185,12 +224,14 @@ between two pipelines automatically:
      `motion` strips gate copies of the rendered PNG overlay sequence
      (`frame_%06d.png` in `<project>/.anakot_overlays/export_<timestamp>/`) to
      each strip's `[timelineStart, timelineStart + duration]` window at its
-     channel position.
+     channel position. A final `colorManagement` `curves=master` pass is
+     applied to the composite when non-identity.
   5. **Audio:** mixes audio from every non-muted `sound` and `movie` strip on
      any channel (`atrim`, static `volume`, `fadeIn`, `fadeOut`, `adelay`,
-     48kHz stereo; `speed` effects chain `atempo` filters in `0.5..=2.0`).
-     Video clips without an audio stream are auto-muted automatically.
-     `volume` keyframes are NOT applied in export.
+     `soundOffset`, `holdStart`/`holdEnd`, `reverseFrames`/`areverse`,
+     `pan`, `sound_eq` peaking bands, 48kHz stereo; `speed` effects chain
+     `atempo` filters in `0.5..=2.0`). Video clips without an audio stream are
+     auto-muted automatically. `volume` keyframes are NOT applied in export.
   6. **Output:** H.264/AAC MP4 (`yuv420p`, `-movflags +faststart`), optional
      CRF (default `20`).
 
@@ -201,8 +242,21 @@ between two pipelines automatically:
 | Channel-ordered stacking (`channel` 1..N, hidden/muted tracks) | ✅ | ✅ |
 | `movie`, `image`, `color`, `text`, `adjustment` strips | ✅ | ✅ (extended path) |
 | All 12 `effect` strips (`crossfade`, `gamma_cross`, `wipe`, `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`, `glow`, `gaussian_blur`, `speed`) | ✅ | ✅ (extended path; see approximations) |
-| All 14 `blendMode`s & `modifiers` (`brightness_contrast`, `blur`) | ✅ | ✅ (extended path) |
+| All 14 `blendMode`s & all 8 `modifiers` (visual approximations; `sound_eq` export audio only) | ✅ (7 visual modifiers; `sound_eq` ignored) | ✅ (extended path; see approximations) |
+| All 7 visual modifier types (`brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`) | ✅ (approximate CSS/Canvas filters) | ✅ (approximate FFmpeg filters) |
+| `sound_eq` modifier | ❌ (audio-only; preview audio ignores it) | ✅ (exported audio peaking bands) |
 | Static strip `transform` (`x/y/scale/rotation/opacity`), `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply` | ✅ | ✅ (extended path; ignored on legacy path) |
+| Meta strip container (`stripType: "meta"` + `metaClips`) | ✅ (flattened nested strips) | ✅ (recursively flattened in extended path) |
+| `reverseFrames` | ✅ (visual) | ✅ (visual `reverse`; audio `areverse`) |
+| `holdStart`/`holdEnd`, `strobe` | ✅ (visual) | ✅ (visual `tpad`/`select`; audio `adelay`/`apad`) |
+| `colorWidth`/`colorHeight` | ✅ (centered color raster) | ✅ (centered color source) |
+| `multiplyAlpha` | ✅ | ✅ |
+| `pan`, `soundOffset` | ❌ (preview audio is basic sync) | ✅ (exported audio) |
+| `showWaveform` | Timeline waveform visibility (also respects global Show Waveforms overlay) | ❌ (no render effect) |
+| `connectedGroupId` | Editor connected selection/grouping only | ❌ (no render effect; triggers extended path) |
+| `previewRange` scene setting | ✅ restricts transport playback and loops/pauses within range; Start/End seek to edges | ❌ (full timeline exported) |
+| `colorManagement` scene setting | ✅ (final composite approximate pass) | ✅ (final `curves=master` pass) |
+| Proxy/cache controls | UI/settings only (local state; no proxy generation) | ❌ (no proxy/cache execution) |
 | Animated `transform`/`opacity` keyframes on non-motion strips | ✅ | ❌ preview-only (static values exported) |
 | Static `volume`, `fadeIn`, `fadeOut`, `muted` + `speed` audio `atempo` | ✅ | ✅ |
 | `volume` keyframes | ✅ | ❌ preview-only |
@@ -230,6 +284,23 @@ See `references/sequencer-and-effects.md` §9 for full details:
   sigma `effect.blur` (default `8`) + additive blend.
 - **Speed:** video `setpts=PTS/speed`; audio chained `atempo` steps in
   `0.5..=2.0`.
+- **Modifiers:** all 8 types apply in export (`eq`, `gblur`, `colorbalance`,
+  `curves`, `hue`, `colorchannelmixer`, and audio `equalizer` bands). Preview
+  applies the 7 visual types as CSS/Canvas filter approximations and ignores
+  `sound_eq`; `maskInfluence` scales effects in both paths. `color_balance`/
+  `curves` preview filters summarize RGB tuples and `tone_map`/`white_balance`
+  are heuristics, so preview and export are not pixel-identical.
+- **Meta strips, reverse, hold/strobe:** export recursively flattens meta
+  children, clips them to the container window, and inherits container
+  opacity/mute/blend/reverse; `reverse`/`areverse`, `tpad` video holds,
+  `adelay`/`apad` audio holds, and `select` every Nth frame for `strobe` are
+  approximate temporal mappings.
+- **Audio extended fields:** exported audio applies `pan` (clamped `-1..1`),
+  `soundOffset`, holds, `reverseFrames`, and `sound_eq`; preview audio is
+  basic `HTMLAudioElement` sync and ignores them.
+- **Color management:** preview applies approximate exposure/`filmic`/`agx`/
+  gamma curves to the final composite (CSS filter fallback), and export uses
+  a deterministic 5-point `curves=master` approximation.
 
 Implications:
 
@@ -240,11 +311,19 @@ Implications:
 - Want an animated camera move that survives export? Non-motion transform
   keyframes are preview-only; express animated graphics with `motion` clips
   and use static transforms/crops/modifiers on footage strips.
-- Need exported audio changes? Use static `volume`, `fadeIn`/`fadeOut`, and
-  `muted`; split clips for ducking instead of volume keyframes.
-- Do not invent unsupported v1 features (Multicam, Meta/Scene/Mask strips,
-  retiming keys, proxy/cache settings, compositor node modifiers, or audio
-  modifiers).
+- Need exported audio changes? Use static `volume`, `fadeIn`/`fadeOut`,
+  `muted`, `pan`, `soundOffset`, `reverseFrames`, holds, or `sound_eq`
+  modifiers; split clips for ducking instead of volume keyframes. Preview
+  audio is basic sync and ignores those extended audio fields.
+- Meta strips (`metaClips`), `reverseFrames`, holds, strobe, custom color
+  sizes, `multiplyAlpha`, and `colorManagement` export through the extended
+  path with the approximations above. `previewRange` restricts preview
+  transport playback only and does not trim export. Proxy/cache inspector
+  controls are local UI state only — no proxy media is generated or consumed
+  by preview or export.
+- Do not invent unsupported features (Multicam, Scene/Mask/MovieClip strips,
+  retiming keys, compositor node modifiers, or audio effects beyond the
+  `sound_eq` modifier).
 - The agent should not attempt to invoke the Tauri export command manually;
   the studio's Export button is the normal path (the user decides when to
   render an MP4). Only mention export details when relevant, and warn about the

@@ -1,16 +1,20 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Blend,
   Clock,
+  Database,
+  Eye,
   Film,
   Layers,
   LayoutTemplate,
+  Monitor,
   Move,
   Palette,
   SlidersHorizontal,
-  Sparkles,
   Type,
   Volume2,
   Wand2,
+  Wrench,
 } from "lucide-react";
 import { isVisualStrip, stripTypeOf } from "../../engine/sequencer";
 import { useEditorStore } from "../../store/useEditorStore";
@@ -30,7 +34,7 @@ interface CategoryDef {
   id: PropertiesCategory;
   label: string;
   icon: typeof Move;
-  group: "core" | "strip";
+  group: "core" | "strip" | "global";
 }
 
 export const PROPERTY_CATEGORIES: ReadonlyArray<CategoryDef> = [
@@ -41,11 +45,16 @@ export const PROPERTY_CATEGORIES: ReadonlyArray<CategoryDef> = [
   { id: "color", label: "Color", icon: Palette, group: "core" },
   { id: "modifiers", label: "Modifiers", icon: Wand2, group: "core" },
   // Strip-type-specific properties
-  { id: "effect", label: "Effect Strip", icon: Sparkles, group: "strip" },
+  { id: "effect", label: "Effect Strip", icon: Blend, group: "strip" },
   { id: "text", label: "Text", icon: Type, group: "strip" },
   { id: "source", label: "Video", icon: Film, group: "strip" },
   { id: "template", label: "Template", icon: LayoutTemplate, group: "strip" },
   { id: "audio", label: "Audio", icon: Volume2, group: "strip" },
+  // Scene / editor-wide settings
+  { id: "scene", label: "Scene / Output", icon: Monitor, group: "global" },
+  { id: "view", label: "View", icon: Eye, group: "global" },
+  { id: "tool", label: "Tool", icon: Wrench, group: "global" },
+  { id: "proxy", label: "Proxy / Cache", icon: Database, group: "global" },
 ];
 
 const CORE_CATEGORIES = PROPERTY_CATEGORIES.filter(
@@ -54,11 +63,36 @@ const CORE_CATEGORIES = PROPERTY_CATEGORIES.filter(
 const STRIP_CATEGORIES = PROPERTY_CATEGORIES.filter(
   (category) => category.group === "strip"
 );
+const GLOBAL_CATEGORIES = PROPERTY_CATEGORIES.filter(
+  (category) => category.group === "global"
+);
+const GLOBAL_CATEGORY_IDS = new Set<PropertiesCategory>(
+  GLOBAL_CATEGORIES.map((category) => category.id)
+);
+
+/** The category the rail opens on when a strip is first selected. */
+function primaryCategoryFor(clip: Clip | null): PropertiesCategory {
+  if (!clip) return "scene";
+  const match = PROPERTY_CATEGORIES.find(
+    (category) =>
+      category.group !== "global" &&
+      isCategoryApplicable(category.id, clip)
+  );
+  return match?.id ?? "scene";
+}
 
 function isCategoryApplicable(
   category: PropertiesCategory,
   clip: Clip | null
 ): boolean {
+  if (
+    category === "scene" ||
+    category === "view" ||
+    category === "tool" ||
+    category === "proxy"
+  ) {
+    return true;
+  }
   if (!clip) return false;
   const stripType = stripTypeOf(clip);
   const visual = isVisualStrip(clip);
@@ -66,8 +100,9 @@ function isCategoryApplicable(
     case "transform":
     case "compositing":
     case "color":
-    case "modifiers":
       return visual;
+    case "modifiers":
+      return visual || stripType === "sound";
     case "timing":
       return true;
     case "effect":
@@ -95,6 +130,9 @@ export function RightStudioPanel({
 }: RightStudioPanelProps) {
   const [activeCategory, setActiveCategory] =
     useState<PropertiesCategory>("transform");
+  // Bumped on every rail click so clicking the already-active icon re-expands
+  // and re-scrolls its section instead of silently doing nothing.
+  const [categoryNonce, setCategoryNonce] = useState(0);
   const manifest = useEditorStore((state) => state.manifest);
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
 
@@ -104,25 +142,55 @@ export function RightStudioPanel({
     return manifest.clips.find((clip) => clip.id === id) ?? null;
   }, [manifest, selectedClipIds]);
 
+  // Keep the rail in sync with the selection. Selecting a different strip (or
+  // clearing the selection) moves the rail to that strip's primary category, and
+  // a category that no longer applies can never stay highlighted.
+  const syncedClipId = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const clipId = selectedClip?.id ?? null;
+    if (syncedClipId.current === clipId) return;
+    syncedClipId.current = clipId;
+    setActiveCategory((current) => {
+      const keepCurrent =
+        clipId !== null &&
+        !GLOBAL_CATEGORY_IDS.has(current) &&
+        isCategoryApplicable(current, selectedClip);
+      return keepCurrent ? current : primaryCategoryFor(selectedClip);
+    });
+  }, [selectedClip]);
+
+  const selectCategory = (category: PropertiesCategory) => {
+    setActiveCategory(category);
+    setCategoryNonce((value) => value + 1);
+  };
+
   const renderCategoryButton = (category: CategoryDef) => {
     const Icon = category.icon;
-    const active = activeCategory === category.id;
     const applicable = isCategoryApplicable(category.id, selectedClip);
+    const active = applicable && activeCategory === category.id;
     return (
       <button
         key={category.id}
         type="button"
         aria-label={category.label}
         aria-pressed={active}
+        aria-disabled={!applicable}
+        disabled={!applicable}
         data-applicable={applicable ? "true" : "false"}
-        title={category.label}
-        onClick={() => setActiveCategory(category.id)}
+        title={
+          applicable
+            ? category.label
+            : `${category.label} — not available for this strip`
+        }
+        onClick={() => selectCategory(category.id)}
         className={[
-          "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] transition-colors focus:outline-none",
+          "relative flex h-[var(--control-md)] w-[var(--control-md)] shrink-0 items-center justify-center rounded-[4px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]",
           active
-            ? "bg-[var(--accent-blue)] text-[var(--text-primary)]"
+            ? "bg-[var(--accent-blue)] text-white"
             : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
-          !applicable && !active ? "opacity-40" : "",
+          !applicable
+            ? "cursor-not-allowed opacity-35 hover:bg-transparent hover:text-[var(--text-secondary)]"
+            : "",
         ].join(" ")}
       >
         {active ? (
@@ -164,7 +232,7 @@ export function RightStudioPanel({
           role="toolbar"
           aria-label="Property categories"
           aria-orientation="vertical"
-          className="flex w-[30px] shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r py-1.5"
+          className="flex w-8 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r py-1.5"
           style={{
             backgroundColor: "var(--bg-sunken)",
             borderColor: "var(--border-subtle)",
@@ -179,12 +247,21 @@ export function RightStudioPanel({
             style={{ backgroundColor: "var(--border-subtle)" }}
           />
           {STRIP_CATEGORIES.map(renderCategoryButton)}
+          <span
+            role="separator"
+            aria-orientation="horizontal"
+            data-testid="property-categories-global-divider"
+            className="my-1 h-px w-4 shrink-0"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          />
+          {GLOBAL_CATEGORIES.map(renderCategoryButton)}
         </div>
 
         <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
           <PropertiesInspector
             hidePanelTitle
             activeCategory={activeCategory}
+            categoryRequestNonce={categoryNonce}
             focusRequest={focusRequest}
             className="h-full"
           />

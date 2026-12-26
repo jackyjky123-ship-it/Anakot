@@ -21,6 +21,27 @@ export interface AiProviderInfo {
   authHint?: string;
 }
 
+export interface AiModelInfo {
+  id: string;
+  label: string;
+  hint?: string;
+  recommended?: boolean;
+}
+
+export interface AgentQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface AgentQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options: AgentQuestionOption[];
+}
+
 export interface AgentPromptRequest {
   runId?: string;
   providerId: AiProviderId;
@@ -44,6 +65,7 @@ export type AgentChatEventKind =
   | "delta"
   | "tool_use"
   | "file_changed"
+  | "question"
   | "completed"
   | "error"
   | "stopped";
@@ -55,6 +77,7 @@ export interface AgentChatEvent {
   text?: string;
   toolName?: string;
   filePath?: string;
+  questions?: AgentQuestion[];
   timestamp: string;
 }
 

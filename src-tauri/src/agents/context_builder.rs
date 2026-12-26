@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use crate::models::agent::AgentPromptRequest;
 use crate::models::project::{
-    channel_of_track, infer_strip_type, BlendMode, Clip, EffectStripType, PropFieldType, PropValue,
-    ProjectManifest, StripColorTag, StripFilter, StripModifierType, StripType, TemplateMeta,
-    TextAlign, TextValign, Track, TrackKind, WipeTransition,
+    channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
+    PropFieldType, PropValue, ProjectManifest, StripColorTag, StripFilter, StripModifier,
+    StripModifierType, StripType, TemplateMeta, TextAlign, TextValign, Track, TrackKind,
+    WipeTransition,
 };
 
 pub const CONTEXT_DIR: &str = ".ai-editor";
@@ -37,6 +38,7 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
     )
     .unwrap();
     writeln!(out, "- Project Root: {}", manifest.root_dir).unwrap();
+    write_scene_settings(&mut out, manifest);
     writeln!(out).unwrap();
 
     write_tracks(&mut out, manifest);
@@ -117,9 +119,15 @@ self-contained (no imports), and be deterministic (no random or clock calls). Ti
 `time` and motion `state.time` are clip-local. Make edits directly on disk (atomic write for `project.json`) \
 and report what changed.\n\n\
 Export facts: the extended sequencer pipeline renders channels, strip types (`movie`/`image`/`color`/`text`/\
-`adjustment`/`effect`/`motion`), blend modes, modifiers, static transforms/crop/flip, and static audio \
-(`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion keyframes (transform/opacity/volume) \
-are preview-only (`motion` keyframes export via the PNG overlay pass).\n",
+`adjustment`/`effect`/`motion`/`meta`), blend modes, all 8 modifiers (approximate visual filters plus audio \
+`sound_eq`), static transforms/crop/flip, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`, \
+`colorWidth`/`colorHeight`, `multiplyAlpha`, recursive meta flattening, and approximate `colorManagement` \
+curves; exported audio also applies `volume`/`fadeIn`/`fadeOut`, `pan`, `soundOffset`, holds, \
+`reverseFrames`, `sound_eq`, and `speed` `atempo`. Preview audio is basic sync and ignores extended audio \
+fields/`sound_eq`; animated non-motion keyframes (transform/opacity/volume) are preview-only (`motion` \
+keyframes export via the PNG overlay pass). `previewRange` restricts preview transport playback only \
+(export renders the full timeline), `showWaveform` toggles timeline waveform display only, and proxy/cache \
+controls are local UI state only; none alters export.\n",
     );
 
     out
@@ -160,6 +168,37 @@ fn format_number(value: f64) -> String {
         formatted = "0".to_string();
     }
     formatted
+}
+
+fn write_scene_settings(out: &mut String, manifest: &ProjectManifest) {
+    if let Some(range) = &manifest.preview_range {
+        writeln!(
+            out,
+            "- Preview Range: enabled={}, start={} frame, end={} frame",
+            range.enabled,
+            format_number(range.start),
+            format_number(range.end)
+        )
+        .unwrap();
+    }
+    if let Some(cm) = &manifest.color_management {
+        writeln!(
+            out,
+            "- Color Management: viewTransform={}, exposure={}, gamma={}",
+            color_view_transform_label(cm.view_transform),
+            format_number(cm.exposure),
+            format_number(cm.gamma)
+        )
+        .unwrap();
+    }
+}
+
+fn color_view_transform_label(view_transform: ColorViewTransform) -> &'static str {
+    match view_transform {
+        ColorViewTransform::Standard => "standard",
+        ColorViewTransform::Agx => "agx",
+        ColorViewTransform::Filmic => "filmic",
+    }
 }
 
 fn track_kind_label(kind: TrackKind) -> &'static str {
@@ -418,7 +457,7 @@ fn write_available_capabilities(out: &mut String) {
     writeln!(out, "## Available strip capabilities").unwrap();
     writeln!(
         out,
-        "- Strip types: `movie`, `image`, `sound`, `text`, `color`, `adjustment`, `effect`, `motion`"
+        "- Strip types: `movie`, `image`, `sound`, `text`, `color`, `adjustment`, `effect`, `motion`, `meta`"
     )
     .unwrap();
     writeln!(
@@ -433,12 +472,22 @@ fn write_available_capabilities(out: &mut String) {
     .unwrap();
     writeln!(
         out,
-        "- Modifiers: `brightness_contrast` (brightness -1..1, contrast -100..100), `blur` (0..100 px)"
+        "- Modifiers (8): `brightness_contrast` (brightness -1..1, contrast -100..100), `blur` (0..100 px), `color_balance` (lift/gamma/gain RGB), `curves` (lift/gamma/gain RGB), `hue_correct` (hueShift, satShift, valShift), `white_balance` (whiteColor hex), `tone_map` (toneKey), `sound_eq` (eqBands[]); optional `name`, `maskInfluence` 0..1. Preview applies the 7 visual modifiers approximately and ignores `sound_eq`; export applies all 8 approximately (`sound_eq` peaking bands on exported audio)."
     )
     .unwrap();
     writeln!(
         out,
-        "- Filters: `nearest`, `bilinear`, `bicubic` | Color tags: `none`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`"
+        "- Extended clip fields: `metaClips` (nested strips for `meta`, flattened in preview/export), `connectedGroupId` (editor grouping; no render effect), `reverseFrames` (visual preview/export and exported audio), `pan` (-2..2, exported audio only), `showWaveform` (timeline waveform visibility; hidden when false or global Show Waveforms overlay is off; no render/export effect), `soundOffset` (exported audio only), `holdStart`/`holdEnd` (>= 0, visual preview/export and exported audio), `colorWidth`/`colorHeight` (>= 1, centered color raster), `multiplyAlpha` (alpha scaling with `multiply`), `strobe` (>= 1, visual preview/export)"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Filters: `nearest`, `bilinear`, `bicubic` | Color tags: `none`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `indigo`, `purple`, `pink`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Scene settings: `previewRange` (`enabled`/`start`/`end`, frame numbers mapped to seconds via `frame / fps`; restricts preview transport playback and loops/pauses within the range, Start/End seek to range edges, export still renders the full timeline), `colorManagement` (`viewTransform`: standard|agx|filmic, `exposure` -10..10, `gamma` 0.1..5; approximate final-composite curves in preview/export). Proxy/cache controls are local UI state only."
     )
     .unwrap();
     writeln!(out).unwrap();
@@ -538,6 +587,46 @@ fn write_clip_summary(out: &mut String, clip: &Clip) {
                 .collect();
             write!(line, ", modifiers: [{}]", names.join(", ")).unwrap();
         }
+    }
+    if clip.reverse_frames == Some(true) {
+        line.push_str(", reverseFrames");
+    }
+    if let Some(pan) = clip.pan {
+        write!(line, ", pan: {}", format_number(pan)).unwrap();
+    }
+    if let Some(show_waveform) = clip.show_waveform {
+        write!(line, ", showWaveform: {show_waveform}").unwrap();
+    }
+    if let Some(sound_offset) = clip.sound_offset {
+        write!(line, ", soundOffset: {}s", format_number(sound_offset)).unwrap();
+    }
+    if let Some(hold_start) = clip.hold_start {
+        write!(line, ", holdStart: {}s", format_number(hold_start)).unwrap();
+    }
+    if let Some(hold_end) = clip.hold_end {
+        write!(line, ", holdEnd: {}s", format_number(hold_end)).unwrap();
+    }
+    if let Some(color_width) = clip.color_width {
+        write!(line, ", colorWidth: {}", format_number(color_width)).unwrap();
+    }
+    if let Some(color_height) = clip.color_height {
+        write!(line, ", colorHeight: {}", format_number(color_height)).unwrap();
+    }
+    if let Some(multiply_alpha) = clip.multiply_alpha {
+        write!(line, ", multiplyAlpha: {multiply_alpha}").unwrap();
+    }
+    if let Some(strobe) = clip.strobe {
+        write!(line, ", strobe: {}", format_number(strobe)).unwrap();
+    }
+    if let Some(group_id) = clip
+        .connected_group_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        write!(line, ", connectedGroup: {group_id}").unwrap();
+    }
+    if let Some(meta_clips) = &clip.meta_clips {
+        write!(line, ", metaClips: {}", meta_clips.len()).unwrap();
     }
     if clip.locked == Some(true) {
         line.push_str(", locked");
@@ -651,6 +740,118 @@ fn resolve_effect_input_labels(
     }
 
     (label1, label2)
+}
+
+fn format_rgb_tuple(tuple: [f64; 3]) -> String {
+    format!(
+        "[{}, {}, {}]",
+        format_number(tuple[0]),
+        format_number(tuple[1]),
+        format_number(tuple[2])
+    )
+}
+
+fn modifier_detail_strings(modifier: &StripModifier) -> Vec<String> {
+    let mut details = vec![format!("enabled={}", modifier.enabled)];
+    if let Some(name) = modifier.name.as_deref().filter(|value| !value.trim().is_empty()) {
+        details.push(format!("name=\"{}\"", name.replace('"', "\\\"")));
+    }
+    if let Some(influence) = modifier.mask_influence {
+        details.push(format!("maskInfluence={}", format_number(influence)));
+    }
+    if let Some(brightness) = modifier.brightness {
+        details.push(format!("brightness={}", format_number(brightness)));
+    }
+    if let Some(contrast) = modifier.contrast {
+        details.push(format!("contrast={}", format_number(contrast)));
+    }
+    if let Some(blur) = modifier.blur {
+        details.push(format!("blur={}", format_number(blur)));
+    }
+    if let Some(lift) = modifier.lift {
+        details.push(format!("lift={}", format_rgb_tuple(lift)));
+    }
+    if let Some(gamma) = modifier.gamma {
+        details.push(format!("gamma={}", format_rgb_tuple(gamma)));
+    }
+    if let Some(gain) = modifier.gain {
+        details.push(format!("gain={}", format_rgb_tuple(gain)));
+    }
+    if let Some(hue_shift) = modifier.hue_shift {
+        details.push(format!("hueShift={}", format_number(hue_shift)));
+    }
+    if let Some(sat_shift) = modifier.sat_shift {
+        details.push(format!("satShift={}", format_number(sat_shift)));
+    }
+    if let Some(val_shift) = modifier.val_shift {
+        details.push(format!("valShift={}", format_number(val_shift)));
+    }
+    if let Some(white_color) = modifier.white_color.as_deref() {
+        details.push(format!("whiteColor={white_color}"));
+    }
+    if let Some(tone_key) = modifier.tone_key {
+        details.push(format!("toneKey={}", format_number(tone_key)));
+    }
+    if let Some(eq_bands) = &modifier.eq_bands {
+        let bands: Vec<String> = eq_bands.iter().map(|band| format_number(*band)).collect();
+        details.push(format!("eqBands=[{}]", bands.join(", ")));
+    }
+    details
+}
+
+fn write_selected_extended_fields(out: &mut String, clip: &Clip) {
+    if clip.reverse_frames == Some(true) {
+        writeln!(out, "- Reverse Frames: true").unwrap();
+    }
+    if let Some(pan) = clip.pan {
+        writeln!(out, "- Pan: {}", format_number(pan)).unwrap();
+    }
+    if let Some(show_waveform) = clip.show_waveform {
+        writeln!(out, "- Show Waveform: {show_waveform}").unwrap();
+    }
+    if let Some(sound_offset) = clip.sound_offset {
+        writeln!(out, "- Sound Offset: {}s", format_number(sound_offset)).unwrap();
+    }
+    if let Some(hold_start) = clip.hold_start {
+        writeln!(out, "- Hold Start: {}s", format_number(hold_start)).unwrap();
+    }
+    if let Some(hold_end) = clip.hold_end {
+        writeln!(out, "- Hold End: {}s", format_number(hold_end)).unwrap();
+    }
+    if let Some(color_width) = clip.color_width {
+        writeln!(out, "- Color Width: {}", format_number(color_width)).unwrap();
+    }
+    if let Some(color_height) = clip.color_height {
+        writeln!(out, "- Color Height: {}", format_number(color_height)).unwrap();
+    }
+    if let Some(multiply_alpha) = clip.multiply_alpha {
+        writeln!(out, "- Multiply Alpha: {multiply_alpha}").unwrap();
+    }
+    if let Some(strobe) = clip.strobe {
+        writeln!(out, "- Strobe: {}", format_number(strobe)).unwrap();
+    }
+    if let Some(group_id) = clip
+        .connected_group_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        writeln!(out, "- Connected Group: {group_id}").unwrap();
+    }
+    if let Some(meta_clips) = &clip.meta_clips {
+        writeln!(out, "- Meta Clips: {} nested", meta_clips.len()).unwrap();
+        for nested in meta_clips {
+            writeln!(
+                out,
+                "  - `{}` \"{}\" ({}): start {}s, duration {}s",
+                nested.id,
+                nested.name,
+                strip_type_label(effective_strip_type(nested)),
+                format_number(nested.timeline_start),
+                format_number(nested.duration)
+            )
+            .unwrap();
+        }
+    }
 }
 
 fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_ids: &[String]) {
@@ -819,33 +1020,19 @@ fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_i
             if !modifiers.is_empty() {
                 writeln!(out, "- Modifiers:").unwrap();
                 for modifier in modifiers {
-                    let mut params = Vec::new();
-                    if let Some(b) = modifier.brightness {
-                        params.push(format!("brightness={}", format_number(b)));
-                    }
-                    if let Some(c) = modifier.contrast {
-                        params.push(format!("contrast={}", format_number(c)));
-                    }
-                    if let Some(blur) = modifier.blur {
-                        params.push(format!("blur={}", format_number(blur)));
-                    }
-                    let param_str = if params.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {}", params.join(", "))
-                    };
+                    let details = modifier_detail_strings(modifier);
                     writeln!(
                         out,
-                        "  - `{}` ({}, enabled={}{})",
+                        "  - `{}` ({}, {})",
                         modifier.id,
                         modifier_type_label(modifier.modifier_type),
-                        modifier.enabled,
-                        param_str
+                        details.join(", ")
                     )
                     .unwrap();
                 }
             }
         }
+        write_selected_extended_fields(out, clip);
         writeln!(
             out,
             "- Audio: volume={}, muted={}, fadeIn={}, fadeOut={}",
@@ -1597,5 +1784,215 @@ mod tests {
         let beat_pos = md.find("1.25s — Beat").expect("Beat marker present");
         let outro_pos = md.find("4.5s — Outro").expect("Outro marker present");
         assert!(beat_pos < outro_pos);
+    }
+
+    #[test]
+    fn context_markdown_renders_all_modifiers_extended_fields_and_scene_settings() {
+        use crate::models::project::{
+            ColorManagementSettings, ColorViewTransform, PreviewRange, StripModifier,
+        };
+
+        let make_modifier = |id: &str, modifier_type: StripModifierType| StripModifier {
+            id: id.to_string(),
+            modifier_type,
+            enabled: true,
+            name: None,
+            mask_influence: None,
+            brightness: None,
+            contrast: None,
+            blur: None,
+            lift: None,
+            gamma: None,
+            gain: None,
+            hue_shift: None,
+            sat_shift: None,
+            val_shift: None,
+            white_color: None,
+            tone_key: None,
+            eq_bands: None,
+        };
+
+        let mut modifiers = vec![
+            make_modifier("mod-bc", StripModifierType::BrightnessContrast),
+            make_modifier("mod-blur", StripModifierType::Blur),
+            make_modifier("mod-cb", StripModifierType::ColorBalance),
+            make_modifier("mod-curves", StripModifierType::Curves),
+            make_modifier("mod-hue", StripModifierType::HueCorrect),
+            make_modifier("mod-wb", StripModifierType::WhiteBalance),
+            make_modifier("mod-tone", StripModifierType::ToneMap),
+            make_modifier("mod-eq", StripModifierType::SoundEq),
+        ];
+        modifiers[0].name = Some("Grade".to_string());
+        modifiers[0].mask_influence = Some(0.8);
+        modifiers[0].brightness = Some(0.15);
+        modifiers[0].contrast = Some(20.0);
+        modifiers[1].blur = Some(6.0);
+        modifiers[2].lift = Some([1.0, 1.0, 1.0]);
+        modifiers[2].gamma = Some([1.0, 1.0, 1.0]);
+        modifiers[2].gain = Some([1.1, 1.0, 0.9]);
+        modifiers[3].lift = Some([0.98, 1.0, 1.02]);
+        modifiers[4].hue_shift = Some(12.0);
+        modifiers[4].sat_shift = Some(0.1);
+        modifiers[4].val_shift = Some(0.05);
+        modifiers[5].white_color = Some("#FFF4E6".to_string());
+        modifiers[6].tone_key = Some(0.18);
+        modifiers[7].eq_bands = Some(vec![2.0, 0.0, -1.5]);
+
+        let mut request = sample_request();
+        request.manifest.preview_range = Some(PreviewRange {
+            enabled: true,
+            start: 1.0,
+            end: 5.0,
+        });
+        request.manifest.color_management = Some(ColorManagementSettings {
+            view_transform: ColorViewTransform::Agx,
+            exposure: 0.5,
+            gamma: 1.1,
+        });
+        request.manifest.clips = vec![Clip {
+            id: "clip-extended".to_string(),
+            track_id: "t-motion".to_string(),
+            kind: TrackKind::Channel,
+            name: "Extended Meta".to_string(),
+            timeline_start: 0.0,
+            duration: 4.0,
+            source_path: None,
+            source_in: 0.0,
+            source_duration: None,
+            motion_module: None,
+            props: None,
+            transform: ClipTransform::default(),
+            volume: 1.0,
+            muted: None,
+            fade_in: None,
+            fade_out: None,
+            waveform_peaks: None,
+            keyframes: None,
+            color: None,
+            notes: None,
+            strip_type: Some(StripType::Meta),
+            blend_mode: None,
+            locked: None,
+            color_tag: None,
+            effect: None,
+            text: None,
+            modifiers: Some(modifiers),
+            filter: None,
+            flip_x: None,
+            flip_y: None,
+            crop: None,
+            saturation: None,
+            multiply: None,
+            meta_clips: Some(vec![Clip {
+                id: "inner-1".to_string(),
+                track_id: "t-motion".to_string(),
+                kind: TrackKind::Channel,
+                name: "Inner".to_string(),
+                timeline_start: 0.5,
+                duration: 2.0,
+                source_path: None,
+                source_in: 0.0,
+                source_duration: None,
+                motion_module: None,
+                props: None,
+                transform: ClipTransform::default(),
+                volume: 1.0,
+                muted: None,
+                fade_in: None,
+                fade_out: None,
+                waveform_peaks: None,
+                keyframes: None,
+                color: None,
+                notes: None,
+                strip_type: Some(StripType::Text),
+                blend_mode: None,
+                locked: None,
+                color_tag: None,
+                effect: None,
+                text: None,
+                modifiers: None,
+                filter: None,
+                flip_x: None,
+                flip_y: None,
+                crop: None,
+                saturation: None,
+                multiply: None,
+                meta_clips: None,
+                connected_group_id: None,
+                reverse_frames: None,
+                pan: None,
+                show_waveform: None,
+                sound_offset: None,
+                hold_start: None,
+                hold_end: None,
+                color_width: None,
+                color_height: None,
+                multiply_alpha: None,
+                strobe: None,
+            }]),
+            connected_group_id: Some("grp-1".to_string()),
+            reverse_frames: Some(true),
+            pan: Some(-0.5),
+            show_waveform: Some(true),
+            sound_offset: Some(0.02),
+            hold_start: Some(0.5),
+            hold_end: Some(0.25),
+            color_width: Some(640.0),
+            color_height: Some(360.0),
+            multiply_alpha: Some(true),
+            strobe: Some(2.0),
+        }];
+        request.selected_clip_ids = vec!["clip-extended".to_string()];
+
+        let md = build_context_markdown(&request);
+
+        for modifier in [
+            "brightness_contrast",
+            "blur",
+            "color_balance",
+            "curves",
+            "hue_correct",
+            "white_balance",
+            "tone_map",
+            "sound_eq",
+        ] {
+            assert!(
+                md.contains(&format!("`{modifier}`")),
+                "capabilities should list modifier {modifier}"
+            );
+        }
+        assert!(md.contains("- Preview Range: enabled=true, start=1 frame, end=5 frame"));
+        assert!(md.contains("- Color Management: viewTransform=agx, exposure=0.5, gamma=1.1"));
+        assert!(md.contains("- Strip Type: meta"));
+        assert!(md.contains("name=\"Grade\""));
+        assert!(md.contains("maskInfluence=0.8"));
+        assert!(md.contains("brightness=0.15"));
+        assert!(md.contains("contrast=20"));
+        assert!(md.contains("blur=6"));
+        assert!(md.contains("lift=[1, 1, 1]"));
+        assert!(md.contains("gain=[1.1, 1, 0.9]"));
+        assert!(md.contains("lift=[0.98, 1, 1.02]"));
+        assert!(md.contains("hueShift=12"));
+        assert!(md.contains("satShift=0.1"));
+        assert!(md.contains("valShift=0.05"));
+        assert!(md.contains("whiteColor=#FFF4E6"));
+        assert!(md.contains("toneKey=0.18"));
+        assert!(md.contains("eqBands=[2, 0, -1.5]"));
+        assert!(md.contains("- Reverse Frames: true"));
+        assert!(md.contains("- Pan: -0.5"));
+        assert!(md.contains("- Show Waveform: true"));
+        assert!(md.contains("- Sound Offset: 0.02s"));
+        assert!(md.contains("- Hold Start: 0.5s"));
+        assert!(md.contains("- Hold End: 0.25s"));
+        assert!(md.contains("- Color Width: 640"));
+        assert!(md.contains("- Color Height: 360"));
+        assert!(md.contains("- Multiply Alpha: true"));
+        assert!(md.contains("- Strobe: 2"));
+        assert!(md.contains("- Connected Group: grp-1"));
+        assert!(md.contains("- Meta Clips: 1 nested"));
+        assert!(md.contains("`inner-1` \"Inner\" (text): start 0.5s, duration 2s"));
+        assert!(md.contains(
+            ", reverseFrames, pan: -0.5, showWaveform: true, soundOffset: 0.02s, holdStart: 0.5s, holdEnd: 0.25s, colorWidth: 640, colorHeight: 360, multiplyAlpha: true, strobe: 2, connectedGroup: grp-1, metaClips: 1"
+        ));
     }
 }

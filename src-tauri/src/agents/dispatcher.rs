@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::models::agent::{
-    AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AiProviderId,
+    AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AgentQuestion, AgentQuestionOption,
+    AiProviderId,
 };
 
 use super::context_builder;
@@ -129,6 +130,24 @@ impl NdjsonParser {
             text: non_empty(text),
             tool_name: non_empty(tool_name),
             file_path: non_empty(file_path),
+            questions: None,
+            timestamp: now_timestamp(),
+        }
+    }
+
+    fn question_event(
+        &self,
+        text: Option<String>,
+        questions: Vec<AgentQuestion>,
+    ) -> AgentChatEvent {
+        AgentChatEvent {
+            run_id: self.run_id.clone(),
+            provider_id: self.provider_id,
+            kind: AgentChatEventKind::Question,
+            text: non_empty(text),
+            tool_name: None,
+            file_path: None,
+            questions: Some(questions),
             timestamp: now_timestamp(),
         }
     }
@@ -222,6 +241,23 @@ impl NdjsonParser {
                     .map(extract_error_text)
                     .unwrap_or_else(|| extract_error_text(obj));
                 return self.error_event(Some(text));
+            }
+        }
+
+        // Structured questions from providers or the studio question protocol.
+        if matches!(
+            top_type,
+            "question"
+                | "ask_user"
+                | "ask_user_question"
+                | "ask_question"
+                | "user_question"
+                | "question_request"
+        ) {
+            let questions = parse_questions_from_value(value);
+            if !questions.is_empty() {
+                let text = questions.first().map(|question| question.question.clone());
+                return vec![self.question_event(text, questions)];
             }
         }
 
@@ -372,6 +408,18 @@ impl NdjsonParser {
             let file_path = find_file_path(&params)
                 .or_else(|| find_file_path(&tool_info))
                 .or_else(|| find_file_path(&Value::Object(update.clone())));
+
+            if is_question_tool(&tool_name) {
+                let questions = parse_questions_from_value(&params)
+                    .into_iter()
+                    .chain(parse_questions_from_value(&tool_info))
+                    .chain(parse_questions_from_value(&Value::Object(update.clone())))
+                    .collect::<Vec<_>>();
+                if !questions.is_empty() && self.seen_tool_items.insert(format!("{base_key}:question")) {
+                    let text = questions.first().map(|question| question.question.clone());
+                    return vec![self.question_event(text, questions)];
+                }
+            }
 
             let mut events = Vec::new();
             if self.seen_tool_items.insert(format!("{base_key}:use")) {
@@ -561,6 +609,14 @@ impl NdjsonParser {
             .map(parse_maybe_json)
             .unwrap_or(Value::Null);
 
+        if is_question_tool(&name) {
+            let questions = parse_questions_from_value(&normalized_input);
+            if !questions.is_empty() {
+                let text = questions.first().map(|question| question.question.clone());
+                return vec![self.question_event(text, questions)];
+            }
+        }
+
         let file_path = find_file_path(&normalized_input).or_else(|| find_file_path(value));
         let summary = tool_summary(&normalized_input, part, value);
 
@@ -740,6 +796,138 @@ impl NdjsonParser {
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.is_empty())
+}
+
+fn is_question_tool(name: &str) -> bool {
+    let normalized: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "askuserquestion" | "askquestion" | "askuser" | "userquestion" | "requestuserinput"
+    ) || normalized.contains("askuserquestion")
+        || normalized.contains("askquestion")
+}
+
+fn parse_questions_from_value(value: &Value) -> Vec<AgentQuestion> {
+    let owned;
+    let value = match value {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => {
+                owned = parsed;
+                &owned
+            }
+            Err(_) => return Vec::new(),
+        },
+        other => other,
+    };
+    if let Some(raw_questions) = value.get("questions") {
+        let parsed_questions = parse_maybe_json(raw_questions);
+        if let Some(array) = parsed_questions.as_array() {
+            let questions = parse_question_list(array);
+            if !questions.is_empty() {
+                return questions;
+            }
+        }
+    }
+    if value
+        .get("question")
+        .and_then(Value::as_str)
+        .is_some_and(|question| !question.trim().is_empty())
+    {
+        return parse_question_list(std::slice::from_ref(value));
+    }
+    Vec::new()
+}
+
+fn parse_question_list(items: &[Value]) -> Vec<AgentQuestion> {
+    let mut questions = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(question) = first_string_in(obj, &["question", "text", "message", "prompt"])
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        let header = first_string_in(obj, &["header", "title", "label"])
+            .filter(|text| !text.trim().is_empty());
+        let multi_select = obj
+            .get("multiSelect")
+            .or_else(|| obj.get("multi_select"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let id = first_string_in(obj, &["id"])
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| format!("q-{}", index + 1));
+        let mut options = parse_question_options(obj);
+        normalize_recommended(&mut options);
+        questions.push(AgentQuestion {
+            id,
+            header,
+            question,
+            multi_select,
+            options,
+        });
+    }
+    questions
+}
+
+fn parse_question_options(obj: &Map<String, Value>) -> Vec<AgentQuestionOption> {
+    let Some(raw_options) = obj
+        .get("options")
+        .or_else(|| obj.get("choices"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut options = Vec::new();
+    for raw in raw_options {
+        let (label, description, explicit_recommended) = match raw {
+            Value::String(text) => (text.trim().to_string(), None, false),
+            Value::Object(map) => {
+                let label = first_string_in(map, &["label", "text", "title", "value"])
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let description = first_string_in(map, &["description", "detail", "hint"])
+                    .filter(|text| !text.trim().is_empty());
+                let recommended = map
+                    .get("recommended")
+                    .or_else(|| map.get("isRecommended"))
+                    .or_else(|| map.get("recommendedOption"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (label, description, recommended)
+            }
+            _ => continue,
+        };
+        if label.is_empty() {
+            continue;
+        }
+        let mentioned = label.to_ascii_lowercase().contains("recommended")
+            || description
+                .as_deref()
+                .is_some_and(|text| text.to_ascii_lowercase().contains("recommended"));
+        options.push(AgentQuestionOption {
+            label,
+            description,
+            recommended: explicit_recommended || mentioned,
+        });
+    }
+    options
+}
+
+fn normalize_recommended(options: &mut [AgentQuestionOption]) {
+    if options.is_empty() || options.iter().any(|option| option.recommended) {
+        return;
+    }
+    if let Some(first) = options.first_mut() {
+        first.recommended = true;
+    }
 }
 
 fn value_to_message(value: &Value) -> Option<String> {
@@ -1221,6 +1409,7 @@ where
                 text: Some("Stopped by user".to_string()),
                 tool_name: None,
                 file_path: None,
+                questions: None,
                 timestamp: now_timestamp(),
             });
         } else {
@@ -1244,6 +1433,7 @@ where
                             text: Some(text),
                             tool_name: None,
                             file_path: None,
+                            questions: None,
                             timestamp: now_timestamp(),
                         });
                     }
@@ -1255,6 +1445,7 @@ where
                             text: Some("Completed".to_string()),
                             tool_name: None,
                             file_path: None,
+                            questions: None,
                             timestamp: now_timestamp(),
                         });
                     }
@@ -1266,6 +1457,7 @@ where
                             text: Some("Agent process terminated unexpectedly".to_string()),
                             tool_name: None,
                             file_path: None,
+                            questions: None,
                             timestamp: now_timestamp(),
                         });
                     }
@@ -1762,5 +1954,48 @@ mod tests {
         let stopped = stopped.expect("expected a Stopped chat event");
         assert_eq!(stopped.run_id, "run-test");
         assert_eq!(stopped.provider_id, AiProviderId::Claude);
+    }
+
+    #[test]
+    fn ask_user_question_tool_maps_to_question_event_with_recommended_option() {
+        let mut parser = NdjsonParser::new("run-q", AiProviderId::Claude);
+        let stream = concat!(
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[",
+            "{\"type\":\"tool_use\",\"id\":\"q1\",\"name\":\"AskUserQuestion\",\"input\":{",
+            "\"questions\":[{\"question\":\"Which style?\",\"header\":\"Style\",",
+            "\"multiSelect\":false,\"options\":[",
+            "{\"label\":\"Cinematic\",\"description\":\"Moody\",\"recommended\":true},",
+            "{\"label\":\"Playful\",\"description\":\"Bright\"}]}]}}]}}\n",
+        );
+        let events = parser.push_chunk(stream);
+        assert_eq!(kinds(&events), vec![AgentChatEventKind::Question]);
+        let question_event = &events[0];
+        assert_eq!(question_event.text.as_deref(), Some("Which style?"));
+        let questions = question_event.questions.as_ref().expect("questions");
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].id, "q-1");
+        assert_eq!(questions[0].header.as_deref(), Some("Style"));
+        assert_eq!(questions[0].options.len(), 2);
+        assert!(questions[0].options[0].recommended);
+        assert!(!questions[0].options[1].recommended);
+    }
+
+    #[test]
+    fn structured_question_line_marks_first_option_recommended_when_missing() {
+        let mut parser = NdjsonParser::new("run-q2", AiProviderId::OpenCode);
+        let stream = concat!(
+            "{\"type\":\"ask_user_question\",\"questions\":[{",
+            "\"id\":\"pace\",\"question\":\"How fast should the intro be?\",",
+            "\"multiSelect\":true,\"options\":[",
+            "{\"label\":\"Quick\",\"description\":\"1 second\"},",
+            "{\"label\":\"Cinematic\",\"description\":\"4 seconds\"}]}]}\n",
+        );
+        let events = parser.push_chunk(stream);
+        assert_eq!(kinds(&events), vec![AgentChatEventKind::Question]);
+        let questions = events[0].questions.as_ref().expect("questions");
+        assert_eq!(questions[0].id, "pace");
+        assert!(questions[0].multi_select);
+        assert!(questions[0].options[0].recommended);
+        assert!(!questions[0].options[1].recommended);
     }
 }

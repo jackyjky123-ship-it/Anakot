@@ -41,11 +41,11 @@ export function StatusBar({ className = "" }: StatusBarProps) {
         {SHORTCUT_HINTS.map(({ action, key }) => (
           <span
             key={action}
-            className="flex shrink-0 items-center gap-1 text-[10px] leading-none"
+            className="flex shrink-0 items-center gap-1 text-[11px] leading-none"
           >
             <span style={{ color: "var(--text-muted)" }}>{action}</span>
             <kbd
-              className="rounded-[3px] px-1 py-0.5 font-mono text-[10px] leading-none"
+              className="rounded-[3px] px-1 py-0.5 font-mono text-[11px] leading-none"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 color: "var(--text-secondary)",
@@ -58,7 +58,7 @@ export function StatusBar({ className = "" }: StatusBarProps) {
         ))}
       </div>
       <span
-        className="shrink-0 font-mono text-[10px] leading-none tabular-nums"
+        className="shrink-0 font-mono text-[11px] leading-none tabular-nums"
         style={{ color: "var(--text-muted)" }}
       >
         {width}×{height} · {fps} fps

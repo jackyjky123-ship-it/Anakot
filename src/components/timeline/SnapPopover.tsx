@@ -68,12 +68,12 @@ export function SnapPopover({ className = "" }: SnapPopoverProps) {
         aria-expanded={open}
         data-testid="snap-popover-trigger"
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-6 w-5 shrink-0 items-center justify-center rounded-[4px] border transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus:outline-none"
-        style={{
-          borderColor: open ? "var(--border-strong)" : "var(--border-subtle)",
-          backgroundColor: open ? "var(--bg-elevated)" : "var(--bg-panel)",
-          color: open ? "var(--text-primary)" : "var(--text-secondary)",
-        }}
+        className={[
+          "inline-flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[4px] border transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+          open
+            ? "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]",
+        ].join(" ")}
       >
         <ChevronDown className="h-3 w-3" aria-hidden="true" />
       </button>
@@ -90,7 +90,7 @@ export function SnapPopover({ className = "" }: SnapPopoverProps) {
           }}
         >
           <div
-            className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide"
+            className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide"
             style={{ color: "var(--text-muted)" }}
           >
             Snapping

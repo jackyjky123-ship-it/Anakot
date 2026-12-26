@@ -11,9 +11,13 @@ every JSON edit (mentally or with a tool):
       `sourceIn`, `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`,
       `waveformPeaks`, `keyframes`, `stripType`, `blendMode`, `colorTag`,
       `flipX`, `flipY`, `wrapWidth`, `propSchema`, `defaultDuration`,
-      `modulePath`, `defaultValue`, `createdAt`, `updatedAt`. Wrong-case keys
-      (`timeline_start`, `motion_module`, `strip_type`, `blend_mode`, ...) are
-      silently ignored or cause deserialization/default issues.
+      `modulePath`, `defaultValue`, `previewRange`, `colorManagement`,
+      `metaClips`, `connectedGroupId`, `reverseFrames`, `pan`, `showWaveform`,
+      `soundOffset`, `holdStart`, `holdEnd`, `colorWidth`, `colorHeight`,
+      `multiplyAlpha`, `strobe`, `viewTransform`, `createdAt`, `updatedAt`.
+      Wrong-case keys (`timeline_start`, `motion_module`, `strip_type`,
+      `blend_mode`, `preview_range`, `color_management`, ...) are silently
+      ignored or cause deserialization/default issues.
 - [ ] `id` and `name` non-empty; `rootDir` still points at the project folder;
       `width`, `height` > 0; `fps` > 0 (finite); `version` stays `"1.0.0"`.
 - [ ] Track ids, clip ids, modifier ids, and marker ids are unique (including
@@ -23,8 +27,20 @@ every JSON edit (mentally or with a tool):
       of `"a_cut"`, `"b_cut"`, `"voice"`, `"motion_gfx"`, `"channel"`;
       `track.channel` (when set) is a positive integer `>= 1`.
 - [ ] `stripType`, `blendMode`, `effect.type`, `effect.transition`,
-      `modifiers[].type`, `filter`, `colorTag`, `text.align`, and `text.valign`
-      use exact wire values from `references/sequencer-and-effects.md`.
+      `modifiers[].type`, `filter`, `colorTag`, `text.align`, `text.valign`,
+      `colorManagement.viewTransform`, and `previewRange` use exact wire values
+      from `references/sequencer-and-effects.md`. All 8 modifier types are valid:
+      `brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`,
+      `white_balance`, `tone_map`, `sound_eq`.
+- [ ] Modifier fields are in valid ranges (`brightness -1..1`, `contrast
+      -100..100`, `blur 0..100`, `maskInfluence 0..1`); `pan -2..2`, `strobe >= 1`,
+      `holdStart`/`holdEnd >= 0`, `colorWidth`/`colorHeight >= 1`,
+      `previewRange.start >= 0`, `previewRange.end >= start`,
+      `colorManagement.exposure -10..10`, `colorManagement.gamma 0.1..5`.
+- [ ] `stripType: "meta"` strips have `metaClips[]` with unique child ids and
+      child `timelineStart` values relative to the meta strip start (meta
+      strips flatten in preview and the extended export path; prefer unmeta
+      when independent top-level editing is needed).
 - [ ] Effect strips sit on a channel strictly above their lower-channel input
       strip(s) (1 input for `glow`/`gaussian_blur`/`speed`; 2 inputs for all
       other effect types).
@@ -90,7 +106,11 @@ still write `easing` explicitly for clarity.)
 | Audio missing in preview | Track/clip muted, store volume 0, voice clip no `sourcePath`/missing file | Check `track.muted`, `clip.muted`, `volume`, `muted`, file existence |
 | Exported MP4 missing audio for a clip | Clip muted, track muted, video has no audio stream (auto-muted), or `sourcePath` missing | Unmute; ensure source has audio; verify file exists |
 | Exported MP4 does not show A/B transform or crossfade | Legacy manifests (no sequencer extensions) ignore static A/B transforms; animated non-motion keyframes (transform/opacity/volume) are preview-only in both paths | Use a native `effect` strip (`crossfade`/`wipe`) on a higher channel or a `motion_gfx` overlay for exported transitions; use extended sequencer fields (`blendMode`, `crop`, `modifiers`, `channel` track) for exported static transforms; use static `volume` + `fadeIn`/`fadeOut` for export audio |
-| `blendMode` ignored or effect/modifier disappears on load | Misspelled or unsupported `blendMode`, `effect.type`, `stripType`, or `modifiers[].type` — tolerant deserialization drops invalid enum values (`blendMode` falls back to `"normal"`, invalid `effect` becomes `null`, invalid modifier items are dropped) | Check exact snake_case/lowercase wire values in `references/sequencer-and-effects.md` (`alpha_over`, `soft_light`, `gamma_cross`, `gaussian_blur`, `brightness_contrast`, etc.) |
+| `blendMode` ignored or effect/modifier disappears on load | Misspelled or unsupported `blendMode`, `effect.type`, `stripType`, or `modifiers[].type` — tolerant deserialization drops invalid enum values (`blendMode` falls back to `"normal"`, invalid `effect` becomes `null`, invalid modifier items are dropped) | Check exact snake_case/lowercase wire values in `references/sequencer-and-effects.md` (`alpha_over`, `soft_light`, `gamma_cross`, `gaussian_blur`, `brightness_contrast`, `color_balance`, `hue_correct`, `white_balance`, `tone_map`, `sound_eq`, etc.) |
+| Modifier saved but preview/export differs from expected | All 8 modifiers apply in export; preview applies the 7 visual types as CSS/Canvas approximations and ignores `sound_eq`. `color_balance`/`curves`/`white_balance`/`tone_map` are deterministic approximations, not pixel-identical to export, and `maskInfluence: 0` or `enabled: false` disables them | Verify exact wire values, `enabled: true`, non-empty `id`, and parameter ranges; set `maskInfluence` explicitly; expect approximate parity rather than pixel-identical color grading |
+| Meta strip content missing from exported MP4 | A `stripType: "meta"` container must be on a channel with valid `metaClips[]` (unique child ids, relative child `timelineStart`); empty meta strips render nothing, and child clips are clipped to the container window | Populate `metaClips[]`, ensure the container duration/window covers the children, and check container muted/hidden/opacity state; meta strips flatten in the extended path, so unmeta to top-level clips if nested effect inputs or independent editing are needed |
+| `reverseFrames` / `holdStart` / `holdEnd` / `strobe` only affect visuals, or preview audio ignores `pan` / `soundOffset` | Exported audio applies `pan`, `soundOffset`, holds, `reverseFrames`, and `sound_eq`; preview audio is basic `HTMLAudioElement` sync with volume/fades and ignores those extended audio fields. `showWaveform` only toggles timeline waveform visibility, and `connectedGroupId` only drives editor connected selection | Check the exported MP4 to hear extended audio; for preview parity keep static volume/fades. Use `pan`/`soundOffset`/holds/reverse/EQ when export-only audio processing is acceptable |
+| `previewRange` does not trim export, does not affect a clip, or proxy-cache controls do nothing | `previewRange` frames are converted via `frame / fps` and restrict preview transport playback, Start/End seeking, and looping only; exported output always renders the full timeline. Proxy/cache controls are local UI state only and do not persist or generate proxy media. `colorManagement` does apply to the final composite in preview/export (approximate curves) | Adjust strip timing to trim exported output; use `previewRange` only for previewing a section; expect approximate color-management parity rather than a linear color-managed pipeline; treat proxy/cache controls as non-persistent UI settings |
 | Effect strip does nothing / lower strips draw pass-through | Effect strip is missing required lower-channel input(s) (`channel < effectChannel`), references a hidden track, points `input1`/`input2` at a strip on the same or higher channel, or lacks 2 inputs for a two-input effect | Move the effect strip to a higher `channel` than its input(s); verify inputs are active/overlapping and not hidden; set explicit `input1` (and `input2` for two-input effects) to valid lower-channel clip IDs |
 | Studio rejects edit or user expects locked strip preserved | Clip has `locked: true` or its track has `locked: true` | Do not modify, move, trim, or delete locked clips/tracks unless the user explicitly asks to unlock them first |
 | Exported text, wipe, glow, blur, or color mix differs slightly from preview | Known FFmpeg export approximations: `drawtext` uses `font=Sans` + estimated wrapping (`0.55 * size`) and ignores `shadow.blur`; `gamma_cross` uses sRGB `fade`; `wipe` `single`/`double` angles snap to 90° quadrants; `color_mix` without `power` defaults to `0.5`; `gblur` sigma is `blur / 2` | Set `effect.power` explicitly on `color_mix`; use 0°/90°/180°/270° wipe angles for exact parity; keep text margins generous; inform the user of documented approximations (see `references/sequencer-and-effects.md` §9) |
@@ -147,5 +167,9 @@ in a fake context; in the app the real canvas handles them.)
 - Never delete unrelated clips or assets; never reference external/absolute
   paths unless the user provided them and they exist.
 - After edits, state exactly which files changed, which clip ids/times were
-  touched, and any preview-only behavior the user should expect in the exported
-  MP4.
+  touched, and any approximate preview/export behavior the user should expect
+  in the exported MP4 (non-motion keyframes are preview-only; modifier and
+  color-management filters are approximations; preview audio ignores extended
+  audio fields; `previewRange` only restricts preview transport playback,
+  `showWaveform` only toggles timeline waveform display, and proxy-cache
+  controls don't affect export).

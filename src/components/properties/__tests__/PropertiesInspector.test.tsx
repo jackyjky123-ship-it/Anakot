@@ -196,7 +196,7 @@ describe("PropertiesInspector Blender sub-panels and single-diamond keyframing",
     render(<PropertiesInspector />);
 
     const toggle = screen.getByTestId("keyframe-toggle-x");
-    expect(toggle).toHaveTextContent("◇");
+    expect(toggle.querySelector("svg")).toHaveAttribute("fill", "none");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByLabelText("X easing")).not.toBeInTheDocument();
     expect(
@@ -205,7 +205,10 @@ describe("PropertiesInspector Blender sub-panels and single-diamond keyframing",
 
     fireEvent.click(toggle);
 
-    expect(toggle).toHaveTextContent("◆");
+    expect(toggle.querySelector("svg")).toHaveAttribute(
+      "fill",
+      "var(--accent-amber)"
+    );
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("keyframe-count-x")).toHaveTextContent("1");
     expect(screen.getByLabelText("X easing")).toBeInTheDocument();

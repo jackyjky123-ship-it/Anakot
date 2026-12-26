@@ -339,7 +339,7 @@ export function TransformSection({
       />
 
       <div className="space-y-0.5" data-testid="transform-position-group">
-        <span className="block pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <span className="block pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Position
         </span>
         {renderScrubWithKeyframes(
@@ -416,7 +416,7 @@ export function TransformSection({
             className={[
               "h-[22px] rounded-[4px] border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
               clip.flipX
-                ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white"
                 : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
@@ -431,7 +431,7 @@ export function TransformSection({
             className={[
               "h-[22px] rounded-[4px] border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
               clip.flipY
-                ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white"
                 : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
@@ -444,7 +444,7 @@ export function TransformSection({
         className="space-y-0.5 border-t border-[var(--border-subtle)] pt-1.5"
         data-testid="transform-crop-group"
       >
-        <span className="block pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <span className="block pb-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Crop
         </span>
         <ScrubNumberInput
@@ -720,7 +720,7 @@ export function EffectStripSection({
       ) : null}
 
       <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-        <span className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Inputs
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -728,7 +728,7 @@ export function EffectStripSection({
             data-testid="effect-input-1"
             className="inline-flex max-w-full items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
           >
-            <span className="text-[10px] text-[var(--text-muted)]">In 1:</span>
+            <span className="text-[11px] text-[var(--text-muted)]">In 1:</span>
             <span className="truncate font-medium">
               {resolved.input1?.name ?? "None"}
             </span>
@@ -738,7 +738,7 @@ export function EffectStripSection({
               data-testid="effect-input-2"
               className="inline-flex max-w-full items-center gap-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
             >
-              <span className="text-[10px] text-[var(--text-muted)]">
+              <span className="text-[11px] text-[var(--text-muted)]">
                 In 2:
               </span>
               <span className="truncate font-medium">
@@ -748,7 +748,7 @@ export function EffectStripSection({
           ) : null}
         </div>
         {!resolved.satisfied && resolved.diagnostics.length > 0 ? (
-          <p className="text-[10px] text-[var(--accent-amber)]">
+          <p className="text-[11px] text-[var(--accent-amber)]">
             {resolved.diagnostics[0].message}
           </p>
         ) : null}
@@ -878,7 +878,7 @@ export function TextStripSection({
                 className={[
                   "h-[22px] rounded-[4px] border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                   active
-                    ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                    ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white"
                     : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
@@ -917,7 +917,7 @@ export function TextStripSection({
                 className={[
                   "h-[22px] rounded-[4px] border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                   active
-                    ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-[var(--text-primary)]"
+                    ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white"
                     : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
@@ -942,7 +942,7 @@ export function TextStripSection({
       />
 
       <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-        <span className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Outline
         </span>
         <ScrubNumberInput
@@ -975,7 +975,7 @@ export function TextStripSection({
       </div>
 
       <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-        <span className="block text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Shadow
         </span>
         <ScrubNumberInput
@@ -1257,9 +1257,9 @@ export function ModifiersSection({
                     title="Remove modifier"
                     disabled={locked}
                     onClick={() => onRemoveModifier(clip.id, modifier.id)}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-danger)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <Trash2 size={11} aria-hidden="true" />
+                    <Trash2 size={12} aria-hidden="true" />
                   </button>
                 </div>
 

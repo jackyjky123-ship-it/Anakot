@@ -5,11 +5,13 @@ import {
   STRIP_TYPES,
   type BlendMode,
   type Clip,
+  type ColorRgbTuple,
   type EffectStripType,
   type ProjectManifest,
   type PropValue,
   type StripCrop,
   type StripFilter,
+  type StripModifier,
   type StripType,
   type TextStripData,
   type Track,
@@ -109,6 +111,32 @@ export interface EvaluatedLayer {
   text?: TextStripData;
   color?: string;
   props?: Record<string, PropValue>;
+  /** Enabled/disabled strip modifiers in stack order (copied from the clip). */
+  modifiers?: StripModifier[];
+  /** Stereo audio pan `[-2, 2]` (audio-only metadata for preview/export). */
+  pan?: number;
+  /** Per-strip audio waveform visibility flag. */
+  showWaveform?: boolean;
+  /** Sub-frame audio offset in seconds. */
+  soundOffset?: number;
+  /** Frozen lead-in hold seconds. */
+  holdStart?: number;
+  /** Frozen tail hold seconds. */
+  holdEnd?: number;
+  /** Optional color strip width override in pixels. */
+  colorWidth?: number;
+  /** Optional color strip height override in pixels. */
+  colorHeight?: number;
+  /** Whether `colorMatrix.multiply` also scales alpha. */
+  multiplyAlpha?: boolean;
+  /** Effective strobe step in frames (`>= 1`). */
+  strobe?: number;
+  /** Shared group identifier for connected strips. */
+  connectedGroupId?: string;
+  /** Root meta strip that produced this flattened layer, when nested. */
+  metaClipId?: string;
+  /** Nesting depth inside meta strips (direct child = 1). */
+  metaDepth?: number;
 }
 
 /** Timeline marker decorated with whether it is active at the evaluated frame. */
@@ -558,14 +586,82 @@ export function resolveEffectInputs(
   };
 }
 
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function safeRgbTuple(value: ColorRgbTuple | undefined): ColorRgbTuple {
+  if (!Array.isArray(value)) return [1, 1, 1];
+  const tuple: ColorRgbTuple = [1, 1, 1];
+  for (let i = 0; i < 3; i++) {
+    const entry = value[i];
+    tuple[i] =
+      typeof entry === "number" && Number.isFinite(entry)
+        ? clamp(entry, 0, 2)
+        : 1;
+  }
+  return tuple;
+}
+
+function averageRgb(tuple: ColorRgbTuple): number {
+  return (tuple[0] + tuple[1] + tuple[2]) / 3;
+}
+
+/** Scale a modifier's effect strength by `maskInfluence` (default 1). */
+function modifierInfluence(mod: StripModifier): number {
+  return typeof mod.maskInfluence === "number" &&
+    Number.isFinite(mod.maskInfluence)
+    ? clamp(mod.maskInfluence, 0, 1)
+    : 1;
+}
+
+function parseHexColor(
+  hex: string | undefined
+): { r: number; g: number; b: number } | null {
+  if (typeof hex !== "string") return null;
+  const raw = hex.trim();
+  const match = /^#([0-9a-fA-F]{3,8})$/.exec(raw);
+  if (!match) return null;
+  let digits = match[1];
+  if (digits.length === 3 || digits.length === 4) {
+    digits = digits
+      .slice(0, 3)
+      .split("")
+      .map((c) => c + c)
+      .join("");
+  } else if (digits.length === 6 || digits.length === 8) {
+    digits = digits.slice(0, 6);
+  } else {
+    return null;
+  }
+  return {
+    r: parseInt(digits.slice(0, 2), 16) / 255,
+    g: parseInt(digits.slice(2, 4), 16) / 255,
+    b: parseInt(digits.slice(4, 6), 16) / 255,
+  };
+}
+
 /**
  * Compose the Canvas2D / CSS filter string for a strip's enabled modifiers
- * (in stack order) plus `colorMatrix.saturation`.
+ * (in stack order) plus `colorMatrix.saturation`. Every modifier term is
+ * linearly blended from identity by `maskInfluence` (`[0, 1]`, default `1`),
+ * so `maskInfluence = 0` disables a modifier's visible effect.
  *
- * Formulas (mirrored by the FFmpeg exporter in Task 05):
- * - `brightness_contrast`: `brightness(1 + brightness) contrast(1 + contrast / 100)`
- * - `blur`: `blur(Npx)`
- * - saturation: `saturate(s)`
+ * Deterministic formulas (mirrored by the FFmpeg exporter):
+ * - `brightness_contrast`: `brightness(1 + b) contrast(1 + c / 100)`
+ * - `blur`: `blur(radius px)`
+ * - `hue_correct`: `hue-rotate(hue) saturate(1 + sat) brightness(1 + val)`
+ * - `color_balance`: averages of lift/gamma/gain tuples -> brightness/contrast;
+ *   brightness = `1 + avg((lift-1)+(gamma-1)+(gain-1))/3`,
+ *   contrast = `1 + ((gainAvg-liftAvg)+(gammaAvg-1))/2`
+ * - `curves`: lift/gamma/gain represent black/mid/white curves;
+ *   brightness = `1 + ((midAvg-1)+((blackAvg+whiteAvg)/2-1))/2`,
+ *   contrast = `1 + ((whiteAvg-blackAvg)+(midAvg-1))/2`
+ * - `white_balance`: hex white color -> brightness `avg(r,g,b)`, saturate
+ *   `1 + chroma`, and warm sepia `max(0, r - b)` (all scaled by influence)
+ * - `tone_map`: `key` defaults to `0.18`; delta = `key - 0.18` drives
+ *   brightness `1 + 2*delta` and contrast `1 + delta`
+ * - `sound_eq`: audio-only; intentionally contributes no visual filter.
  *
  * Returns `"none"` when no non-identity filter terms apply so callers can
  * safely assign `ctx.filter = layer.canvasFilter`.
@@ -579,42 +675,28 @@ export function canvasFilterFor(
   if (Array.isArray(clip?.modifiers)) {
     for (const mod of clip.modifiers) {
       if (!mod || !mod.enabled) continue;
+      const influence = modifierInfluence(mod);
+
       if (mod.type === "brightness_contrast") {
-        const b =
-          typeof mod.brightness === "number" && Number.isFinite(mod.brightness)
-            ? clamp(mod.brightness, -1, 1)
-            : 0;
-        const c =
-          typeof mod.contrast === "number" && Number.isFinite(mod.contrast)
-            ? clamp(mod.contrast, -100, 100)
-            : 0;
-        if (Math.abs(b) > 1e-6) {
-          parts.push(`brightness(${formatFilterNumber(1 + b)})`);
+        const b = clamp(finiteOr(mod.brightness, 0), -1, 1);
+        const c = clamp(finiteOr(mod.contrast, 0), -100, 100);
+        const brightness = Math.max(0, 1 + b * influence);
+        const contrast = Math.max(0, 1 + (c / 100) * influence);
+        if (Math.abs(brightness - 1) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(brightness)})`);
         }
-        if (Math.abs(c) > 1e-6) {
-          parts.push(`contrast(${formatFilterNumber(1 + c / 100)})`);
+        if (Math.abs(contrast - 1) > 1e-6) {
+          parts.push(`contrast(${formatFilterNumber(contrast)})`);
         }
       } else if (mod.type === "blur") {
-        const radius =
-          typeof mod.blur === "number" && Number.isFinite(mod.blur)
-            ? clamp(mod.blur, 0, 100)
-            : 0;
+        const radius = clamp(finiteOr(mod.blur, 0), 0, 100) * influence;
         if (radius > 1e-6) {
           parts.push(`blur(${formatFilterNumber(radius)}px)`);
         }
       } else if (mod.type === "hue_correct") {
-        const hue =
-          typeof mod.hueShift === "number" && Number.isFinite(mod.hueShift)
-            ? mod.hueShift
-            : 0;
-        const sat =
-          typeof mod.satShift === "number" && Number.isFinite(mod.satShift)
-            ? mod.satShift
-            : 0;
-        const val =
-          typeof mod.valShift === "number" && Number.isFinite(mod.valShift)
-            ? mod.valShift
-            : 0;
+        const hue = clamp(finiteOr(mod.hueShift, 0), -180, 180) * influence;
+        const sat = clamp(finiteOr(mod.satShift, 0), -1, 2) * influence;
+        const val = clamp(finiteOr(mod.valShift, 0), -1, 2) * influence;
         if (Math.abs(hue) > 1e-6) {
           parts.push(`hue-rotate(${formatFilterNumber(hue)}deg)`);
         }
@@ -624,7 +706,79 @@ export function canvasFilterFor(
         if (Math.abs(val) > 1e-6) {
           parts.push(`brightness(${formatFilterNumber(Math.max(0, 1 + val))})`);
         }
+      } else if (mod.type === "color_balance") {
+        const liftAvg = averageRgb(safeRgbTuple(mod.lift));
+        const gammaAvg = averageRgb(safeRgbTuple(mod.gamma));
+        const gainAvg = averageRgb(safeRgbTuple(mod.gain));
+        const balanceDelta =
+          ((liftAvg - 1) + (gammaAvg - 1) + (gainAvg - 1)) / 3;
+        const brightness = clamp(
+          1 + balanceDelta * influence,
+          0,
+          4
+        );
+        const contrast = clamp(
+          1 + (((gainAvg - liftAvg) + (gammaAvg - 1)) / 2) * influence,
+          0,
+          3
+        );
+        if (Math.abs(brightness - 1) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(brightness)})`);
+        }
+        if (Math.abs(contrast - 1) > 1e-6) {
+          parts.push(`contrast(${formatFilterNumber(contrast)})`);
+        }
+      } else if (mod.type === "curves") {
+        const blackAvg = averageRgb(safeRgbTuple(mod.lift));
+        const midAvg = averageRgb(safeRgbTuple(mod.gamma));
+        const whiteAvg = averageRgb(safeRgbTuple(mod.gain));
+        const brightness = clamp(
+          1 +
+            (((midAvg - 1) + ((blackAvg + whiteAvg) / 2 - 1)) / 2) * influence,
+          0,
+          4
+        );
+        const contrast = clamp(
+          1 + (((whiteAvg - blackAvg) + (midAvg - 1)) / 2) * influence,
+          0,
+          3
+        );
+        if (Math.abs(brightness - 1) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(brightness)})`);
+        }
+        if (Math.abs(contrast - 1) > 1e-6) {
+          parts.push(`contrast(${formatFilterNumber(contrast)})`);
+        }
+      } else if (mod.type === "white_balance") {
+        const rgb = parseHexColor(mod.whiteColor) ?? { r: 1, g: 1, b: 1 };
+        const avg = (rgb.r + rgb.g + rgb.b) / 3;
+        const chroma = Math.max(rgb.r, rgb.g, rgb.b) - Math.min(rgb.r, rgb.g, rgb.b);
+        const warmth = clamp(rgb.r - rgb.b, -1, 1);
+        const brightness = clamp(1 + (avg - 1) * influence, 0, 4);
+        const saturate = clamp(1 + chroma * influence, 0, 3);
+        const sepiaAmount = warmth > 0 ? clamp(warmth * influence, 0, 1) : 0;
+        if (Math.abs(brightness - 1) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(brightness)})`);
+        }
+        if (Math.abs(saturate - 1) > 1e-6) {
+          parts.push(`saturate(${formatFilterNumber(saturate)})`);
+        }
+        if (sepiaAmount > 1e-6) {
+          parts.push(`sepia(${formatFilterNumber(sepiaAmount)})`);
+        }
+      } else if (mod.type === "tone_map") {
+        const key = clamp(finiteOr(mod.toneKey, 0.18), 0.01, 1);
+        const delta = key - 0.18;
+        const brightness = clamp(1 + delta * 2 * influence, 0, 4);
+        const contrast = clamp(1 + delta * influence, 0, 3);
+        if (Math.abs(brightness - 1) > 1e-6) {
+          parts.push(`brightness(${formatFilterNumber(brightness)})`);
+        }
+        if (Math.abs(contrast - 1) > 1e-6) {
+          parts.push(`contrast(${formatFilterNumber(contrast)})`);
+        }
       }
+      // `sound_eq` is processed by the audio engine only.
     }
   }
 
@@ -709,6 +863,175 @@ function resolveLayerState(clip: Clip, localTime: number): ResolvedClipState {
   );
 }
 
+const DEFAULT_FPS = 30;
+
+function safeFps(fps: number | undefined): number {
+  return typeof fps === "number" && Number.isFinite(fps) && fps > 0
+    ? fps
+    : DEFAULT_FPS;
+}
+
+function nonNegativeFinite(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, value)
+    : 0;
+}
+
+/**
+ * Freeze source progression for `holdStart` seconds at the clip start and
+ * `holdEnd` seconds at the clip end. The playable source span is
+ * `duration - holdStart - holdEnd` (clamped to at least 0):
+ * - `forward <= holdStart` -> source time 0 (first frame held)
+ * - `forward >= duration - holdEnd` -> source time `duration - holdStart - holdEnd`
+ *   (last frame held)
+ * - between -> `forward - holdStart`
+ */
+function applyHoldMapping(
+  forward: number,
+  duration: number,
+  holdStart: number,
+  holdEnd: number
+): number {
+  if (duration <= 0 || (holdStart <= 0 && holdEnd <= 0)) return forward;
+  const startHold = clamp(holdStart, 0, duration);
+  const endHold = clamp(holdEnd, 0, Math.max(0, duration - startHold));
+  const endFreeze = duration - endHold;
+  const maxSource = Math.max(0, endFreeze - startHold);
+  if (forward <= startHold) return 0;
+  if (forward >= endFreeze) return maxSource;
+  return forward - startHold;
+}
+
+/**
+ * Quantize effective source time to `strobe`-frame buckets using `fps`.
+ * `strobe <= 1` leaves time untouched (1 frame is identity). Buckets start at
+ * clip start (time 0) so frames hold for N frames at a time.
+ */
+function quantizeStrobeTime(
+  localTime: number,
+  strobe: number | undefined,
+  fps: number
+): number {
+  if (typeof strobe !== "number" || !Number.isFinite(strobe)) return localTime;
+  const frames = Math.floor(strobe);
+  if (frames <= 1 || localTime <= 0) return localTime;
+  const step = frames / safeFps(fps);
+  if (!Number.isFinite(step) || step <= 0) return localTime;
+  const bucket = Math.floor(localTime / step + 1e-9);
+  return (bucket * frames) / safeFps(fps);
+}
+
+interface ResolvedClipTiming {
+  /** Effective source-local time used for media/motion/frame sampling. */
+  localTime: number;
+  /** Post hold/reverse time before strobe; drives keyframe state smoothly. */
+  stateLocalTime: number;
+}
+
+/**
+ * Resolve clip timing for a visual layer:
+ * 1. Start from timeline local time (or `overrideLocalTime` from a speed effect).
+ * 2. Apply holdStart/holdEnd freeze mapping (see {@link applyHoldMapping}).
+ * 3. Apply reverseFrames (`duration - local`) unless a speed effect supplied
+ *    an explicit source time (preserves existing speed-remap semantics).
+ * 4. Apply strobe frame quantization to the visual source time.
+ *
+ * Keyframe state is evaluated before strobe quantization so overlays/transforms
+ * stay smooth while footage frames strobe; effect progress is computed by
+ * callers from real timeline `time` and is never frozen by hold/strobe.
+ */
+function resolveClipTiming(
+  clip: Clip,
+  time: number,
+  fps: number,
+  overrideLocalTime?: number
+): ResolvedClipTiming {
+  const duration = safeDuration(clip);
+  const rawForward =
+    overrideLocalTime !== undefined ? overrideLocalTime : time - safeStart(clip);
+  const forward = Number.isFinite(rawForward) ? rawForward : 0;
+  const holdStart = nonNegativeFinite(clip.holdStart);
+  const holdEnd = nonNegativeFinite(clip.holdEnd);
+  let mapped = applyHoldMapping(forward, duration, holdStart, holdEnd);
+  if (clip.reverseFrames && overrideLocalTime === undefined && duration > 0) {
+    mapped = clamp(duration - mapped, 0, duration);
+  }
+  if (!Number.isFinite(mapped)) mapped = 0;
+  const stateLocalTime = Object.is(mapped, -0) ? 0 : mapped;
+  const localRaw = quantizeStrobeTime(stateLocalTime, clip.strobe, fps);
+  const localTime = Number.isFinite(localRaw)
+    ? Object.is(localRaw, -0)
+      ? 0
+      : localRaw
+    : 0;
+  return { localTime, stateLocalTime };
+}
+
+function cloneModifier(mod: StripModifier): StripModifier {
+  return {
+    ...mod,
+    ...(Array.isArray(mod.lift)
+      ? { lift: [...mod.lift] as ColorRgbTuple }
+      : {}),
+    ...(Array.isArray(mod.gamma)
+      ? { gamma: [...mod.gamma] as ColorRgbTuple }
+      : {}),
+    ...(Array.isArray(mod.gain)
+      ? { gain: [...mod.gain] as ColorRgbTuple }
+      : {}),
+    ...(Array.isArray(mod.eqBands) ? { eqBands: [...mod.eqBands] } : {}),
+  };
+}
+
+function safeLayerModifiers(clip: Clip): StripModifier[] | undefined {
+  if (!Array.isArray(clip.modifiers)) return undefined;
+  const kept = clip.modifiers
+    .filter(
+      (mod): mod is StripModifier =>
+        Boolean(mod && typeof mod === "object" && typeof mod.type === "string")
+    )
+    .map(cloneModifier);
+  return kept.length > 0 ? kept : undefined;
+}
+
+function extendedLayerFields(clip: Clip): Partial<EvaluatedLayer> {
+  const fields: Partial<EvaluatedLayer> = {};
+  if (typeof clip.connectedGroupId === "string") {
+    const trimmed = clip.connectedGroupId.trim();
+    if (trimmed.length > 0) fields.connectedGroupId = trimmed;
+  }
+  if (typeof clip.pan === "number" && Number.isFinite(clip.pan)) {
+    fields.pan = clamp(clip.pan, -2, 2);
+  }
+  if (typeof clip.showWaveform === "boolean") {
+    fields.showWaveform = clip.showWaveform;
+  }
+  if (typeof clip.soundOffset === "number" && Number.isFinite(clip.soundOffset)) {
+    fields.soundOffset = clamp(clip.soundOffset, -10, 10);
+  }
+  if (typeof clip.holdStart === "number" && Number.isFinite(clip.holdStart)) {
+    fields.holdStart = Math.max(0, clip.holdStart);
+  }
+  if (typeof clip.holdEnd === "number" && Number.isFinite(clip.holdEnd)) {
+    fields.holdEnd = Math.max(0, clip.holdEnd);
+  }
+  if (typeof clip.colorWidth === "number" && Number.isFinite(clip.colorWidth)) {
+    fields.colorWidth = Math.max(1, clip.colorWidth);
+  }
+  if (typeof clip.colorHeight === "number" && Number.isFinite(clip.colorHeight)) {
+    fields.colorHeight = Math.max(1, clip.colorHeight);
+  }
+  if (typeof clip.multiplyAlpha === "boolean") {
+    fields.multiplyAlpha = clip.multiplyAlpha;
+  }
+  if (typeof clip.strobe === "number" && Number.isFinite(clip.strobe)) {
+    fields.strobe = Math.max(1, clip.strobe);
+  }
+  const modifiers = safeLayerModifiers(clip);
+  if (modifiers) fields.modifiers = modifiers;
+  return fields;
+}
+
 function buildEvaluatedLayer(
   clip: Clip,
   channel: number,
@@ -717,25 +1040,14 @@ function buildEvaluatedLayer(
   channelByTrackId: ReadonlyMap<string, number>,
   diagnostics: SequencerDiagnostic[],
   visiting: Set<string>,
+  fps: number,
   overrideLocalTime?: number
 ): EvaluatedLayer | null {
   const stripType = stripTypeOf(clip);
-  const duration = safeDuration(clip);
-  const rawForward =
-    overrideLocalTime !== undefined
-      ? overrideLocalTime
-      : time - safeStart(clip);
-  const rawLocal =
-    clip.reverseFrames && overrideLocalTime === undefined && duration > 0
-      ? clamp(duration - rawForward, 0, duration)
-      : rawForward;
-  const localTime = Number.isFinite(rawLocal)
-    ? Object.is(rawLocal, -0)
-      ? 0
-      : rawLocal
-    : 0;
+  const timing = resolveClipTiming(clip, time, fps, overrideLocalTime);
+  const localTime = timing.localTime;
 
-  const state = resolveLayerState(clip, localTime);
+  const state = resolveLayerState(clip, timing.stateLocalTime);
   const opacity = clamp(state.transform.opacity, 0, 1);
   const transform = safeTransform(state.transform, clip.transform);
   const colorMatrix = safeColorMatrix(clip);
@@ -764,6 +1076,7 @@ function buildEvaluatedLayer(
     canvasFilter,
     muted: Boolean(clip.muted),
     ...(clip.reverseFrames ? { reverseFrames: true } : {}),
+    ...extendedLayerFields(clip),
     ...(typeof clip.sourcePath === "string"
       ? { sourcePath: clip.sourcePath }
       : {}),
@@ -832,6 +1145,7 @@ function buildEvaluatedLayer(
       channelByTrackId,
       diagnostics,
       visiting,
+      fps,
       speedLocalTime
     );
     if (evaluated1) {
@@ -849,7 +1163,8 @@ function buildEvaluatedLayer(
       channelStack,
       channelByTrackId,
       diagnostics,
-      visiting
+      visiting,
+      fps
     );
     if (evaluated2) {
       sources.input2 = evaluated2;
@@ -872,6 +1187,17 @@ function buildEvaluatedLayer(
   return layer;
 }
 
+function mergeCanvasFilters(first: string, second: string): string {
+  const parts: string[] = [];
+  if (typeof first === "string" && first.length > 0 && first !== "none") {
+    parts.push(first);
+  }
+  if (typeof second === "string" && second.length > 0 && second !== "none") {
+    parts.push(second);
+  }
+  return parts.length > 0 ? parts.join(" ") : "none";
+}
+
 function flattenMetaStripLayers(
   metaClip: Clip,
   channel: number,
@@ -879,7 +1205,10 @@ function flattenMetaStripLayers(
   channelStack: readonly ChannelClips[],
   channelByTrackId: ReadonlyMap<string, number>,
   diagnostics: SequencerDiagnostic[],
-  visiting: Set<string>
+  visiting: Set<string>,
+  fps: number,
+  rootMetaId: string,
+  metaDepth: number
 ): EvaluatedLayer[] {
   if (visiting.has(metaClip.id)) {
     diagnostics.push({
@@ -890,21 +1219,22 @@ function flattenMetaStripLayers(
   }
 
   const nestedClips = Array.isArray(metaClip.metaClips)
-    ? metaClip.metaClips
+    ? metaClip.metaClips.filter(
+        (nested): nested is Clip =>
+          Boolean(nested && typeof nested === "object")
+      )
     : [];
   if (nestedClips.length === 0) return [];
 
-  const duration = safeDuration(metaClip);
-  const forwardLocal = time - safeStart(metaClip);
-  const metaLocalTime =
-    metaClip.reverseFrames && duration > 0
-      ? clamp(duration - forwardLocal, 0, duration)
-      : forwardLocal;
-
-  const metaState = resolveLayerState(metaClip, metaLocalTime);
+  const timing = resolveClipTiming(metaClip, time, fps);
+  const metaLocalTime = timing.localTime;
+  const metaState = resolveLayerState(metaClip, timing.stateLocalTime);
   const metaOpacity = clamp(metaState.transform.opacity, 0, 1);
   const metaMuted = Boolean(metaClip.muted);
   const metaBlend = safeBlendMode(metaClip.blendMode);
+  const metaFilter = canvasFilterFor(metaClip, metaState);
+  const metaColorMatrix = safeColorMatrix(metaClip);
+  const metaMultiplyAlpha = Boolean(metaClip.multiplyAlpha);
 
   // Order nested clips bottom-to-top using their original track channel when available.
   const orderedNested = nestedClips
@@ -968,7 +1298,10 @@ function flattenMetaStripLayers(
         nestedStack,
         channelByTrackId,
         diagnostics,
-        visiting
+        visiting,
+        fps,
+        rootMetaId,
+        metaDepth + 1
       );
       for (const sub of subLayers) {
         flattened.push({
@@ -980,6 +1313,14 @@ function flattenMetaStripLayers(
             sub.blendMode === "normal" && metaBlend !== "normal"
               ? metaBlend
               : sub.blendMode,
+          canvasFilter: mergeCanvasFilters(sub.canvasFilter, metaFilter),
+          colorMatrix: {
+            ...sub.colorMatrix,
+            multiply: sub.colorMatrix.multiply * metaColorMatrix.multiply,
+          },
+          ...(metaMultiplyAlpha ? { multiplyAlpha: true } : {}),
+          metaClipId: rootMetaId,
+          metaDepth: sub.metaDepth ?? metaDepth,
         });
       }
       continue;
@@ -992,7 +1333,8 @@ function flattenMetaStripLayers(
       nestedStack,
       channelByTrackId,
       diagnostics,
-      visiting
+      visiting,
+      fps
     );
     if (evaluated) {
       flattened.push({
@@ -1004,6 +1346,14 @@ function flattenMetaStripLayers(
           evaluated.blendMode === "normal" && metaBlend !== "normal"
             ? metaBlend
             : evaluated.blendMode,
+        canvasFilter: mergeCanvasFilters(evaluated.canvasFilter, metaFilter),
+        colorMatrix: {
+          ...evaluated.colorMatrix,
+          multiply: evaluated.colorMatrix.multiply * metaColorMatrix.multiply,
+        },
+        ...(metaMultiplyAlpha ? { multiplyAlpha: true } : {}),
+        metaClipId: rootMetaId,
+        metaDepth,
       });
     }
   }
@@ -1023,6 +1373,7 @@ export function evaluateFrame(
   time: number
 ): EvaluatedFrame {
   const safeTime = typeof time === "number" && Number.isFinite(time) ? time : 0;
+  const fps = safeFps(manifest?.fps);
   const tracks = Array.isArray(manifest?.tracks) ? manifest.tracks : [];
   const clips = Array.isArray(manifest?.clips) ? manifest.clips : [];
 
@@ -1067,7 +1418,10 @@ export function evaluateFrame(
           renderableChannels,
           channelByTrackId,
           diagnostics,
-          new Set<string>()
+          new Set<string>(),
+          fps,
+          clip.id,
+          1
         );
         layers.push(...metaLayers);
         continue;
@@ -1079,7 +1433,8 @@ export function evaluateFrame(
         renderableChannels,
         channelByTrackId,
         diagnostics,
-        new Set<string>()
+        new Set<string>(),
+        fps
       );
       if (layer) {
         layers.push(layer);

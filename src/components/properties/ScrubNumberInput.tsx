@@ -269,7 +269,7 @@ export function ScrubNumberInput({
           onClick={() => stepBy(-1)}
           className="flex h-full w-4 shrink-0 items-center justify-center text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-0"
         >
-          <ChevronLeft className="h-3 w-3" />
+          <ChevronLeft className="h-3 w-3" aria-hidden="true" />
         </button>
         <input
           id={inputId}
@@ -288,7 +288,7 @@ export function ScrubNumberInput({
           className="h-full w-full min-w-0 bg-transparent px-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
         />
         {suffix ? (
-          <span className="pr-0.5 font-mono text-[10px] font-medium text-[var(--text-muted)]">
+          <span className="pr-0.5 font-mono text-[11px] font-medium text-[var(--text-muted)]">
             {suffix}
           </span>
         ) : null}
@@ -302,7 +302,7 @@ export function ScrubNumberInput({
           onClick={() => stepBy(1)}
           className="flex h-full w-4 shrink-0 items-center justify-center text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-0"
         >
-          <ChevronRight className="h-3 w-3" />
+          <ChevronRight className="h-3 w-3" aria-hidden="true" />
         </button>
       </div>
     </div>

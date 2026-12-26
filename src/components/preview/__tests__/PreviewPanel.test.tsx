@@ -294,6 +294,20 @@ describe("TransportBar", () => {
     expect(useEditorStore.getState().currentTime).toBe(5);
   });
 
+  it("Start and End honor an enabled preview range", () => {
+    loadProject([makeClip({ duration: 5 })], {
+      fps: 30,
+      previewRange: { enabled: true, start: 30, end: 120 },
+    });
+    render(<TransportBar />);
+    act(() => useEditorStore.getState().setCurrentTime(3));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1, 5);
+
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(4, 5);
+  });
+
   it("toggles loop, zoom modes, volume and mute", () => {
     loadProject([makeClip({ duration: 5 })]);
     render(<TransportBar />);
@@ -614,6 +628,145 @@ describe("VideoStage & PreviewPanel", () => {
     advance(250); // 1.1 -> wraps to 0.1
     expect(useEditorStore.getState().isPlaying).toBe(true);
     expect(useEditorStore.getState().currentTime).toBeCloseTo(0.1, 5);
+
+    unmount();
+    rafSpy.mockRestore();
+    cancelSpy.mockRestore();
+  });
+
+  it("plays only inside an enabled preview range and loops within it", async () => {
+    loadProject([makeClip({ duration: 5 })], {
+      fps: 30,
+      previewRange: { enabled: true, start: 30, end: 60 },
+    });
+    useEditorStore.getState().setLoop(true);
+    const callbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    const { unmount } = render(<VideoStage />);
+    act(() => {
+      useEditorStore.getState().play();
+    });
+    await waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
+
+    let clock = 1000;
+    const advance = (ms: number) => {
+      clock += ms;
+      act(() => {
+        const cb = callbacks.shift();
+        cb?.(clock);
+      });
+    };
+
+    // Starting at 0 enters the range at its start (frame 30 = 1s).
+    advance(0);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1, 5);
+
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1.25, 5);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1.5, 5);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1.75, 5);
+    // 1.75 + 0.15 = 1.9; then + 0.15 wraps within [1, 2] to 1.05.
+    advance(150);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1.9, 5);
+    advance(150);
+    expect(useEditorStore.getState().isPlaying).toBe(true);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(1.05, 5);
+
+    unmount();
+    rafSpy.mockRestore();
+    cancelSpy.mockRestore();
+  });
+
+  it("pauses at the preview range end when loop is disabled", async () => {
+    loadProject([makeClip({ duration: 5 })], {
+      fps: 30,
+      previewRange: { enabled: true, start: 30, end: 60 },
+    });
+    const callbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    const { unmount } = render(<VideoStage />);
+    act(() => {
+      useEditorStore.getState().setCurrentTime(1.8);
+      useEditorStore.getState().play();
+    });
+    await waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
+
+    let clock = 1000;
+    const advance = (ms: number) => {
+      clock += ms;
+      act(() => {
+        const cb = callbacks.shift();
+        cb?.(clock);
+      });
+    };
+
+    advance(0);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBe(2);
+    expect(useEditorStore.getState().isPlaying).toBe(false);
+
+    unmount();
+    rafSpy.mockRestore();
+    cancelSpy.mockRestore();
+  });
+
+  it("plays backward when playback reverse is enabled", async () => {
+    loadProject([makeClip({ duration: 2 })], { fps: 30 });
+    const callbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        callbacks.push(callback);
+        return callbacks.length;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    const { unmount } = render(<VideoStage />);
+    act(() => {
+      useEditorStore.getState().setCurrentTime(1);
+      useEditorStore.getState().setPlaybackReverse(true);
+      useEditorStore.getState().play();
+    });
+    await waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
+
+    let clock = 1000;
+    const advance = (ms: number) => {
+      clock += ms;
+      act(() => {
+        const cb = callbacks.shift();
+        cb?.(clock);
+      });
+    };
+
+    advance(0);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(0.75, 5);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(0.5, 5);
+    advance(250);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(0.25, 5);
 
     unmount();
     rafSpy.mockRestore();

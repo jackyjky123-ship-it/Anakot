@@ -74,7 +74,8 @@ and load the relevant reference in
 \`.ai-editor/skills/cutcode-video-editor/references/\`:
 
 - \`sequencer-and-effects.md\` — Blender-style channels, strip types, effect
-  strips, blend modes, modifiers, crops/flips/filters, and timeline markers.
+  strips, blend modes, all 8 modifier types, meta strips, extended strip fields,
+  crops/flips/filters, scene settings, and timeline markers.
 - \`footage-editing.md\` — cut/trim/split/layer footage, audio, captions, and
   matching a reference storyboard.
 - \`motion-graphics.md\` — Canvas2D motion-graphics contract, helpers, and recipes.
@@ -94,18 +95,44 @@ and load the relevant reference in
   manifests without \`channel\` derive it from \`order\`.
 - Clips are **strips**. \`clip.trackId\` must reference an existing track.
   Optional \`stripType\` is one of \`"movie"\`, \`"image"\`, \`"sound"\`, \`"text"\`,
-  \`"color"\`, \`"adjustment"\`, \`"effect"\`, \`"motion"\` (inferred from \`kind\` /
-  \`sourcePath\` when absent).
+  \`"color"\`, \`"adjustment"\`, \`"effect"\`, \`"motion"\`, \`"meta"\` (inferred from
+  \`kind\` / \`sourcePath\` when absent).
 - Optional sequencer fields on clips: \`blendMode\` (14 modes, default
   \`"normal"\`), \`effect\` (12 effect types: \`crossfade\`, \`gamma_cross\`, \`wipe\`,
   \`add\`, \`subtract\`, \`multiply\`, \`alpha_over\`, \`alpha_under\`, \`color_mix\`,
-  \`glow\`, \`gaussian_blur\`, \`speed\`), \`text\`, \`modifiers[]\`
-  (\`brightness_contrast\`, \`blur\`), \`crop\`, \`flipX\`/\`flipY\`, \`filter\`
-  (\`nearest\`/\`bilinear\`/\`bicubic\`), \`saturation\`, \`multiply\`, \`color\` (fill
-  color for \`color\` strips), \`colorTag\`, \`locked\`, \`muted\`. See
-  \`references/sequencer-and-effects.md\` for exact wire values and examples.
-- Top-level \`markers[]\` stores timeline markers:
-  \`{ "id", "name", "time", "color?" }\`.
+  \`glow\`, \`gaussian_blur\`, \`speed\`), \`text\`, \`modifiers[]\` (all 8 types:
+  \`brightness_contrast\`, \`blur\`, \`color_balance\`, \`curves\`, \`hue_correct\`,
+  \`white_balance\`, \`tone_map\`, \`sound_eq\`), \`crop\`, \`flipX\`/\`flipY\`,
+  \`filter\` (\`nearest\`/\`bilinear\`/\`bicubic\`), \`saturation\`, \`multiply\`,
+  \`color\` (fill color for \`color\` strips), \`colorTag\`, \`locked\`, \`muted\`.
+  Extended fields: \`metaClips\` (nested strips for \`"meta"\` containers),
+  \`connectedGroupId\`, \`reverseFrames\`, \`pan\`, \`showWaveform\`, \`soundOffset\`,
+  \`holdStart\`/\`holdEnd\`, \`colorWidth\`/\`colorHeight\`, \`multiplyAlpha\`, \`strobe\`.
+  See \`references/sequencer-and-effects.md\` for exact wire values, ranges,
+  defaults, and examples.
+- Root-level \`markers[]\` stores timeline markers:
+  \`{ "id", "name", "time", "color?" }\`. Optional scene settings:
+  \`previewRange\` (\`{ "enabled", "start", "end" }\`) and \`colorManagement\`
+  (\`{ "viewTransform": "standard"|"agx"|"filmic", "exposure": -10..10,
+  "gamma": 0.1..5 }\`).
+- Capability limits: preview applies all 7 visual modifiers
+  (\`brightness_contrast\`, \`blur\`, \`color_balance\`, \`curves\`, \`hue_correct\`,
+  \`white_balance\`, \`tone_map\`) as approximate CSS/Canvas filters and ignores
+  \`sound_eq\`; export applies all 8 modifiers approximately (visual filters plus
+  \`sound_eq\` peaking equalizers on exported audio), with \`maskInfluence\`
+  scaling effects in both paths. Meta strips (\`stripType: "meta"\` +
+  \`metaClips\`), \`reverseFrames\`, \`holdStart\`/\`holdEnd\`, \`strobe\`,
+  \`colorWidth\`/\`colorHeight\`, and \`multiplyAlpha\` render/export with
+  documented approximations. Exported audio also applies \`pan\`,
+  \`soundOffset\`, audio holds, \`reverseFrames\`, and \`sound_eq\`; preview audio
+  is basic sync and ignores those. \`colorManagement\` applies approximate
+  final-composite curves in preview and export; \`previewRange\` restricts
+  preview transport playback to the frame range (frames map to seconds via
+  \`frame / fps\`; Start/End seek to range edges; export still renders the full
+  timeline); \`showWaveform\` toggles that strip's timeline waveform visibility
+  (no render/export effect); \`connectedGroupId\` drives editor connected
+  selection. Proxy/cache controls are local UI state only — not persisted, no
+  proxy media is generated or consumed by preview/export.
 - Keep \`rootDir\` pointing at this folder, keep existing ids stable, and do not
   edit or delete locked clips (\`clip.locked: true\`) or tracks
   (\`track.locked: true\`) unless asked.
@@ -179,13 +206,21 @@ Each template id maps to \`motion/<id>.ts\` and can be inserted on the
 - Validate a module quickly by rendering it at \`progress = 0, 0.5, 1.0\`; a
   compile or runtime error will appear as a red "MOTION ERROR" diagnostic badge.
 - Export limits: the extended sequencer pipeline exports channels, strip types
-  (\`movie\`/\`image\`/\`color\`/\`text\`/\`adjustment\`/\`effect\`/\`motion\`), blend
-  modes, modifiers, static transforms/crop/flip, and static audio
-  (\`volume\`/\`fadeIn\`/\`fadeOut\` + \`speed\` \`atempo\`); animated non-motion
-  keyframes (transform/opacity/volume) are preview-only (\`motion\` keyframes
-  export via the overlay PNG pass). Use native \`effect\` strips
-  (\`crossfade\`/\`gamma_cross\`/\`wipe\`) or a short \`motion_gfx\` overlay for
-  exported transitions.
+  (\`movie\`/\`image\`/\`color\`/\`text\`/\`adjustment\`/\`effect\`/\`motion\`/\`meta\`),
+  blend modes, all 8 modifiers (approximate visual filters plus audio
+  \`sound_eq\`), static transforms/crop/flip, \`reverseFrames\`,
+  \`holdStart\`/\`holdEnd\`, \`strobe\`, \`colorWidth\`/\`colorHeight\`,
+  \`multiplyAlpha\`, recursive meta flattening, and approximate \`colorManagement\`
+  curves; audio applies static \`volume\`/\`fadeIn\`/\`fadeOut\`, \`pan\`,
+  \`soundOffset\`, holds, \`reverseFrames\`, \`sound_eq\`, and \`speed\`
+  \`atempo\`. Animated non-motion keyframes (transform/opacity/volume) are
+  preview-only (\`motion\` keyframes export via the overlay PNG pass).
+  \`previewRange\` restricts preview transport playback only (export always
+  renders the full timeline), proxy/cache controls are local UI state only and
+  do not alter export, and preview audio ignores extended audio fields and
+  \`sound_eq\`. Use
+  native \`effect\` strips (\`crossfade\`/\`gamma_cross\`/\`wipe\`) or a short
+  \`motion_gfx\` overlay for exported transitions.
 `;
 
 function escapeRegExp(text: string): string {

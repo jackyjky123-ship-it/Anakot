@@ -321,7 +321,7 @@ export function AppShell() {
           <>
             <aside
               aria-label="AI Workbench"
-              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[8px] border"
+              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
               style={{
                 width: leftWidth,
                 backgroundColor: "var(--bg-panel)",
@@ -368,7 +368,7 @@ export function AppShell() {
 
         <main
           aria-label="Center preview"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[8px] border"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
           style={{
             backgroundColor: "var(--bg-panel)",
             borderColor: "var(--border-subtle)",
@@ -404,7 +404,7 @@ export function AppShell() {
 
             <aside
               aria-label="Inspector"
-              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[8px] border"
+              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
               style={{
                 width: rightWidth,
                 backgroundColor: "var(--bg-panel)",
@@ -431,7 +431,7 @@ export function AppShell() {
 
       <section
         aria-label="Timeline"
-        className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-[8px] border"
+        className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
         style={{
           height: bottomHeight,
           backgroundColor: "var(--bg-panel)",

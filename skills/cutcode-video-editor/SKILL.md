@@ -18,6 +18,32 @@ The two source-of-truth artifacts are:
 **Act on the files, don't just explain edits.** Read the timeline context,
 make the smallest correct file edits, and report what changed.
 
+## Asking the user a question
+
+When you need a choice from the user before continuing, do not guess and do not
+ask in plain prose only. Finish that reply with a fenced `cutcode-question`
+block containing JSON:
+
+```cutcode-question
+{
+  "questions": [
+    {
+      "id": "style",
+      "header": "Style",
+      "question": "Which look should I use?",
+      "multiSelect": false,
+      "options": [
+        { "label": "Cinematic", "description": "Moody, slow pacing", "recommended": true },
+        { "label": "Playful", "description": "Bright, fast pacing" }
+      ]
+    }
+  ]
+}
+```
+
+The studio hides the block, renders the choices as buttons, highlights the
+recommended option, and sends the user's answer back in the next turn.
+
 ## Read the right reference before editing
 
 This file is injected into every anakot agent run. Detailed recipes live
@@ -25,7 +51,7 @@ next to it in `.ai-editor/skills/cutcode-video-editor/references/`:
 
 | Task | Reference |
 | :--- | :--- |
-| Add Blender-style strips, channels, transitions/effects, blend modes, modifiers, markers | `references/sequencer-and-effects.md` |
+| Add Blender-style strips, channels, transitions/effects, blend modes, modifiers (8 types), meta strips, extended strip fields, scene settings, markers | `references/sequencer-and-effects.md` |
 | Cut / trim / split / ripple / layer footage, B-roll, audio, captions, transitions | `references/footage-editing.md` |
 | Write or modify Canvas2D motion graphics (`motion/*.ts`) | `references/motion-graphics.md` |
 | Animate transforms, props, or volume with keyframes | `references/keyframes.md` |
@@ -120,6 +146,12 @@ assets/refs/                     Reference videos for inspiration
   "markers": [
     { "id": "marker-1", "name": "Beat", "time": 3.2, "color": "#F59E0B" }
   ],
+  "previewRange": { "enabled": false, "start": 0, "end": 5 },
+  "colorManagement": {
+    "viewTransform": "standard",
+    "exposure": 0,
+    "gamma": 1
+  },
   "templates": [],
   "createdAt": "...",
   "updatedAt": "..."
@@ -132,26 +164,53 @@ Hard schema rules:
   `"voice"`, or `"channel"` (generic stacked channel).
 - `track.channel` is a 1-based positive integer (**higher channel composites on
   top**). When omitted on legacy manifests, it is derived from `order`.
-- Every `clip.trackId` must reference an existing track id; ids are unique.
+- Every `clip.trackId` must reference an existing track id; ids are unique
+  (including nested `metaClips` ids and modifier/keyframe/marker ids).
 - `timelineStart >= 0`, `duration > 0` (practical minimum 0.05s), `fps > 0`.
 - `rootDir` must stay pointing at the project folder.
 - Clip fields are camelCase: `trackId`, `timelineStart`, `sourcePath`, `sourceIn`,
   `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`, `waveformPeaks`,
   `keyframes`, `stripType`, `blendMode`, `colorTag`, `locked`, `effect`, `text`,
   `modifiers`, `crop`, `flipX`, `flipY`, `filter`, `saturation`, `multiply`,
-  `propSchema`, `defaultDuration`, `modulePath`, `defaultValue`.
+  `metaClips`, `connectedGroupId`, `reverseFrames`, `pan`, `showWaveform`,
+  `soundOffset`, `holdStart`, `holdEnd`, `colorWidth`, `colorHeight`,
+  `multiplyAlpha`, `strobe`, `propSchema`, `defaultDuration`, `modulePath`,
+  `defaultValue`.
 - Optional sequencer strip fields: `stripType` (`movie`, `image`, `sound`,
-  `text`, `color`, `adjustment`, `effect`, `motion`), `blendMode` (14 modes,
-  default `"normal"`), `effect`, `text`, `modifiers[]`, `crop`, `flipX`/`flipY`,
-  `filter` (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`,
-  `colorTag`, `locked`, and top-level `markers[]` (`{ id, name, time, color? }`).
-  See `references/sequencer-and-effects.md` for exact schemas.
+  `text`, `color`, `adjustment`, `effect`, `motion`, `meta`), `blendMode` (14
+  modes, default `"normal"`), `effect`, `text`, `modifiers[]` (8 types:
+  `brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`,
+  `white_balance`, `tone_map`, `sound_eq`), `crop`, `flipX`/`flipY`, `filter`
+  (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`, `colorTag`,
+  `locked`; extended strip fields `metaClips`, `connectedGroupId`,
+  `reverseFrames`, `pan`, `showWaveform`, `soundOffset`, `holdStart`/`holdEnd`,
+  `colorWidth`/`colorHeight`, `multiplyAlpha`, `strobe`; root-level `markers[]`
+  (`{ id, name, time, color? }`), `previewRange`
+  (`{ enabled, start, end }`), and `colorManagement`
+  (`{ viewTransform, exposure, gamma }`). See
+  `references/sequencer-and-effects.md` for exact schemas, ranges, and
+  preview/export behavior.
 - `motion_gfx` / `motion` clips point at a module with `motionModule` (e.g.
   `"motion/my-title.ts"`) and store template values in `props`.
 - Respect `clip.locked: true` and `track.locked: true` — do not edit or delete
   locked strips unless explicitly asked to unlock them.
-- Do not invent unsupported v1 features (no Multicam, Meta/Scene/Mask strips,
-  retiming keys, proxy settings, compositor node modifiers, or audio modifiers).
+- Do not invent unsupported features. All 8 modifier types and the extended
+  strip fields are valid schema and mostly render/export with documented
+  approximations: visual modifiers (`brightness_contrast`, `blur`,
+  `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`) apply
+  in preview and export; `sound_eq` applies to exported audio only (preview
+  audio ignores it). Meta strips (`metaClips`), `reverseFrames`,
+  `holdStart`/`holdEnd`, `strobe`, `colorWidth`/`colorHeight`, and
+  `multiplyAlpha` render/export (audio pan/soundOffset/hold/reverse/EQ are
+  export-only; preview audio is basic sync). `showWaveform` controls timeline
+  waveform visibility (no render/export effect), `connectedGroupId` drives
+  editor connected selection, `previewRange` restricts preview transport
+  playback to that frame range (Start/End seek to range edges; export still
+  renders the full timeline), `colorManagement` is applied to the final
+  composite in preview and export (approximate view transforms), and
+  proxy/cache controls are UI/settings only (no proxy generation or export
+  execution). Multicam, Scene/Mask/MovieClip strips, retiming keys, and
+  compositor node modifiers are not implemented.
 
 ## Footage editing essentials
 
@@ -299,34 +358,59 @@ them.
   - **Extended sequencer pipeline** (used automatically whenever the manifest
     uses `channel` tracks, custom channel ordering, explicit non-inferred
     `stripType`, `blendMode`, `effect`, `text`, `modifiers`, `crop`,
-    `flipX`/`flipY`, non-`bilinear` `filter`, or `saturation`/`multiply !== 1`):
-    composites channels bottom → top and exports `movie`, `image`, `color`,
-    `text`, `adjustment`, all 12 `effect` types (`crossfade`, `gamma_cross`,
-    `wipe`, `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`,
-    `color_mix`, `glow`, `gaussian_blur`, `speed`), all 14 `blendMode`s,
-    `modifiers` (`brightness_contrast`, `blur`), static `transform`
-    (`x/y/scale/rotation/opacity`), `crop`, `flipX`/`flipY`, `filter`,
-    `saturation`, `multiply`, rendered `motion` PNG overlays, and audio from
-    any `sound`/`movie` strip (including `speed` `atempo`).
+    `flipX`/`flipY`, non-`bilinear` `filter`, `saturation`/`multiply !== 1`,
+    `meta`/`metaClips`, non-empty `connectedGroupId`, `reverseFrames`, non-zero
+    `pan`/`soundOffset`, `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`,
+    `multiplyAlpha`, `strobe > 1`, or `colorManagement`): composites channels
+    bottom → top and exports `movie`, `image`, `color`, `text`, `adjustment`,
+    all 12 `effect` types (`crossfade`, `gamma_cross`, `wipe`, `add`,
+    `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`, `glow`,
+    `gaussian_blur`, `speed`), all 14 `blendMode`s, all 8 `modifiers`
+    (approximate FFmpeg filters), static `transform` (`x/y/scale/rotation/
+    opacity`), `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply`,
+    `multiplyAlpha`, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
+    `colorWidth`/`colorHeight`, flattened `meta` strips, rendered `motion` PNG
+    overlays, final-composite `colorManagement` curves, and audio from any
+    `sound`/`movie` strip (including `speed` `atempo`, `pan`, `soundOffset`,
+    `holdStart`/`holdEnd`, `reverseFrames`/`areverse`, and `sound_eq` peaking
+    equalizers).
   - **Legacy fast path** (manifests using only legacy A-cut/B-cut/Voice/Motion
     without sequencer extensions): A/B footage is trimmed and scaled/padded
     full-frame without A/B transforms, followed by the `motion_gfx` PNG overlay
     pass.
   - Audio uses static `clip.volume`, `fadeIn`, `fadeOut`, `muted`, and track
-    mute state.
-  - **Preview-only today:** animated `transform`/`opacity` keyframes on
-    non-motion strips and `volume` keyframes animate the live preview, while
+    mute state, plus the export-only audio fields above.
+  - **Modifier behavior:** all 8 modifier types (`brightness_contrast`, `blur`,
+    `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`,
+    `sound_eq`) are valid and editable; preview applies the 7 visual types as
+    CSS/Canvas filters (`sound_eq` is audio-only), while export applies all 8
+    (visual types via approximate FFmpeg filters; `sound_eq` via peaking
+    equalizer bands on exported audio). Preview and export are approximations,
+    not pixel-identical Blender implementations.
+  - **Preview vs export gaps today:** animated `transform`/`opacity` keyframes
+    on non-motion strips and `volume` keyframes animate the live preview, while
     FFmpeg export uses static strip values (only `motion` strip keyframes are
-    baked into the overlay PNG pass). For exported transitions, use a native
-    `effect` strip (`crossfade`, `gamma_cross`, `wipe`) on a higher channel or
-    a short `motion_gfx` overlay; for exported audio changes use static
-    `volume` + `fadeIn`/`fadeOut`. See `references/sequencer-and-effects.md`
-    and `references/templates-and-export.md` for known approximations.
+    baked into the overlay PNG pass). Preview audio is basic HTMLAudioElement
+    sync for sound strips and does not apply `pan`, `soundOffset`, audio
+    `holdStart`/`holdEnd`, `reverseFrames`, or `sound_eq`; those are applied to
+    exported audio. `previewRange` restricts preview transport playback to the
+    configured frame range (`frame / fps` seconds, with Start/End seeking to
+    its edges and looping inside it when loop is enabled); export still renders
+    the full timeline. `colorManagement` applies to the final composite in
+    preview and export (approximate `agx`/`filmic`/exposure/gamma curves;
+    `standard` + exposure 0 + gamma 1 is identity). `showWaveform` controls
+    timeline waveform visibility (hidden when false or the global Show
+    Waveforms overlay is off); `connectedGroupId` drives editor connected
+    selection. Proxy/cache controls are UI/settings only — no proxy media is
+    generated or used by preview/export. For exact exported transitions prefer a native
+    `effect` strip (`crossfade`, `gamma_cross`, `wipe`) on a higher channel or a
+    short `motion_gfx` overlay. See `references/sequencer-and-effects.md` and
+    `references/templates-and-export.md` for known approximations.
 - **No imports/assets in motion modules** — modules are pure Canvas2D code.
   They cannot `fetch`, load images, or use external packages.
-- **Out of scope in v1:** Multicam, Meta strips, Scene/Mask/MovieClip strips,
-  retiming keys, proxy/cache settings, compositor node modifiers, and sound
-  modifiers (EQ/pitch/echo).
+- **Not implemented in preview/export yet:** Multicam, Scene/Mask/MovieClip
+  strips, retiming keys, compositor node modifiers, and audio effects beyond
+  the `sound_eq` equalizer modifier.
 - **No export command needed** unless the user explicitly asks for an MP4;
   the studio's Export button handles preview overlay rendering + FFmpeg.
 
@@ -343,11 +427,12 @@ them.
    adding a template, add `motion/<id>.ts` plus template metadata and clip.
 5. **Validate mentally + with tools if available** (see
    `references/troubleshooting.md`):
-   - JSON parses; unique clip/track/marker/modifier ids; every `trackId` exists;
-     valid `kind`/`stripType`/`blendMode`/`effect.type`; no negative starts or
-     non-positive durations; `rootDir` untouched; locked clips/tracks left
-     untouched; keyframes sorted and within `[0, duration]`.
+   - JSON parses; unique clip/track/marker/modifier/keyframe ids (including
+     nested `metaClips`); every `trackId` exists; valid
+     `kind`/`stripType`/`blendMode`/`effect.type`/`modifiers[].type`; no
+     negative starts or non-positive durations; `rootDir` untouched; locked
+     clips/tracks left untouched; keyframes sorted and within `[0, duration]`.
    - Motion module has `export function render`, no imports, restores context,
      reads props safely, uses no randomness/time.
 6. **Reply concisely:** list files changed, time ranges/clip ids touched, and
-   any preview-only/exporter limitations the user should know.
+   any preview-vs-export approximations or limits the user should know.

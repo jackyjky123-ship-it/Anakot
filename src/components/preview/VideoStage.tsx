@@ -12,6 +12,7 @@ import { Film } from "lucide-react";
 import { useEditorStore } from "../../store/useEditorStore";
 import type { Clip, ProjectManifest } from "../../types/project";
 import { resolveClipStateAtTime } from "../../engine/keyframes";
+import { resolvePreviewRange } from "../../engine/previewRange";
 import { renderMotion } from "../../engine/motionRunner";
 import {
   CanvasBufferPool,
@@ -899,6 +900,7 @@ export function VideoStage({
   const storeDuration = useEditorStore((state) => state.duration);
   const storeVolume = useEditorStore((state) => state.volume);
   const storeMuted = useEditorStore((state) => state.muted);
+  const playbackReverse = useEditorStore((state) => state.playbackReverse);
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
   const updateClipTransform = useEditorStore(
     (state) => state.updateClipTransform
@@ -1060,13 +1062,40 @@ export function VideoStage({
       // Avoid jumping far ahead after a tab switch / long stall.
       if (delta > 0.25) delta = 0.25;
 
-      const rawNext = state.currentTime + delta;
-      if (rawNext >= durationValue) {
-        if (state.loop && durationValue > 0) {
-          const wrapped = rawNext % durationValue;
+      const preview = resolvePreviewRange(manifest, durationValue);
+      const lower = preview?.start ?? 0;
+      const upper = preview?.end ?? durationValue;
+      const span = upper - lower;
+      const reverse = state.playbackReverse;
+
+      // If the playhead starts outside an enabled preview range, enter it from
+      // the appropriate edge before accumulating time.
+      if (state.currentTime < lower || state.currentTime > upper) {
+        state.setCurrentTime(reverse ? upper : lower);
+        schedule();
+        return;
+      }
+
+      const rawNext = state.currentTime + (reverse ? -delta : delta);
+      if (reverse) {
+        if (rawNext < lower) {
+          if (state.loop && span > 0) {
+            const wrapped = upper - ((lower - rawNext) % span);
+            state.setCurrentTime(wrapped);
+          } else {
+            state.setCurrentTime(lower);
+            state.pause();
+            return;
+          }
+        } else {
+          state.setCurrentTime(rawNext);
+        }
+      } else if (rawNext >= upper) {
+        if (state.loop && span > 0) {
+          const wrapped = lower + ((rawNext - lower) % span);
           state.setCurrentTime(wrapped);
         } else {
-          state.setCurrentTime(durationValue);
+          state.setCurrentTime(upper);
           state.pause();
           return;
         }
@@ -1095,7 +1124,7 @@ export function VideoStage({
         }
       }
     };
-  }, [isPlaying, timelineDuration]);
+  }, [isPlaying, timelineDuration, manifest]);
 
   // Track map + active clip resolution.
   const tracksById = useMemo(
@@ -1615,7 +1644,7 @@ export function VideoStage({
                 key={clip.id}
                 clip={clip}
                 sourceTime={sourceTime}
-                isPlaying={isPlaying}
+                isPlaying={isPlaying && !playbackReverse}
                 muted={clipMuted}
                 volume={clipVolume}
                 style={{ opacity: 0 }}
@@ -1691,7 +1720,7 @@ export function VideoStage({
               key={clip.id}
               clip={clip}
               sourceTime={sourceTime}
-              isPlaying={isPlaying}
+              isPlaying={isPlaying && !playbackReverse}
               muted={clipMuted}
               volume={clipVolume}
             />

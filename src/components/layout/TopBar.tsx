@@ -39,7 +39,7 @@ const SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = [
 ];
 
 const iconButtonClass =
-  "inline-flex h-7 w-7 items-center justify-center rounded-[4px] border transition-colors disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none";
+  "inline-flex h-[var(--control-md)] w-[var(--control-md)] items-center justify-center rounded-[4px] border transition-colors disabled:cursor-not-allowed disabled:opacity-40";
 
 export function TopBar({
   onOpenTemplates,
@@ -125,15 +125,6 @@ export function TopBar({
             shortcut: "Ctrl+S",
             disabled: !onSaveProject || saving,
             onSelect: () => onSaveProject?.(),
-          },
-          { kind: "separator" },
-          {
-            kind: "action",
-            label: "Export Video",
-            ariaLabel: "Export Video",
-            shortcut: "Ctrl+E",
-            disabled: !onOpenExport,
-            onSelect: () => onOpenExport?.(),
           },
         ],
       },
@@ -259,7 +250,7 @@ export function TopBar({
   return (
     <header
       data-testid="top-bar"
-      className="relative flex h-9 shrink-0 items-center justify-between gap-3 border-b px-2"
+      className="relative flex h-[var(--panel-header-h)] shrink-0 items-center justify-between gap-3 border-b px-2"
       style={{
         backgroundColor: "var(--bg-panel)",
         borderColor: "var(--border-subtle)",
@@ -284,40 +275,10 @@ export function TopBar({
         </nav>
 
         <span
-          aria-hidden="true"
-          className="mx-1 hidden h-4 w-px shrink-0 lg:inline-block"
-          style={{ backgroundColor: "var(--border-subtle)" }}
-        />
-
-        <div
-          role="tablist"
-          aria-label="Workspaces"
-          className="hidden items-center gap-0.5 lg:flex"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected="true"
-            data-testid="workspace-tab-video-editing"
-            className="relative inline-flex h-7 shrink-0 items-center overflow-hidden rounded-[4px] border px-2.5 text-[11px] font-medium focus:outline-none"
-            style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-          >
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 h-[2px]"
-              style={{ backgroundColor: "var(--accent-blue)" }}
-            />
-            Video Editing
-          </button>
-        </div>
-
-        <span
-          className="hidden h-1.5 w-1.5 shrink-0 rounded-full sm:inline-block"
+          role="img"
+          aria-label={desktop ? "Desktop runtime" : "Browser preview"}
           title={desktop ? "Desktop runtime" : "Browser preview"}
+          className="hidden h-1.5 w-1.5 shrink-0 rounded-full sm:inline-block"
           data-testid="runtime-badge"
           style={{
             backgroundColor: desktop ? "var(--track-acut)" : "var(--text-muted)",
@@ -346,12 +307,7 @@ export function TopBar({
           title="Undo (Ctrl+Z)"
           onClick={() => undo()}
           disabled={!canUndo}
-          className={iconButtonClass}
-          style={{
-            backgroundColor: "transparent",
-            borderColor: "transparent",
-            color: "var(--text-secondary)",
-          }}
+          className={`${iconButtonClass} border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`}
         >
           <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -361,12 +317,7 @@ export function TopBar({
           title="Redo (Ctrl+Shift+Z)"
           onClick={() => redo()}
           disabled={!canRedo}
-          className={iconButtonClass}
-          style={{
-            backgroundColor: "transparent",
-            borderColor: "transparent",
-            color: "var(--text-secondary)",
-          }}
+          className={`${iconButtonClass} border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`}
         >
           <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
@@ -375,20 +326,7 @@ export function TopBar({
           type="button"
           onClick={() => onOpenExport?.()}
           disabled={!onOpenExport}
-          className="ml-1 inline-flex h-7 items-center gap-1.5 rounded-[4px] px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none"
-          style={{
-            backgroundColor: "var(--accent-amber)",
-            color: "var(--bg-canvas)",
-          }}
-          onMouseEnter={(event) => {
-            if (onOpenExport) {
-              event.currentTarget.style.backgroundColor =
-                "var(--accent-amber-hover)";
-            }
-          }}
-          onMouseLeave={(event) => {
-            event.currentTarget.style.backgroundColor = "var(--accent-amber)";
-          }}
+          className="ml-1 inline-flex h-[var(--control-md)] items-center gap-1.5 rounded-[4px] bg-[var(--accent-amber)] px-2.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           title="Export MP4 video"
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -413,7 +351,7 @@ export function TopBar({
               type="button"
               onClick={() => setShortcutsOpen(false)}
               aria-label="Close shortcuts"
-              className="flex h-5 w-5 items-center justify-center rounded-[3px] hover:bg-[var(--bg-elevated)]"
+              className="flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[3px] hover:bg-[var(--bg-elevated)]"
               style={{ color: "var(--text-muted)" }}
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -423,7 +361,7 @@ export function TopBar({
             {SHORTCUTS.map((shortcut) => (
               <div key={shortcut.keys} className="contents">
                 <kbd
-                  className="w-fit rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] leading-none"
+                  className="w-fit rounded-[3px] border px-1.5 py-0.5 font-mono text-[11px] leading-none"
                   style={{
                     backgroundColor: "var(--bg-surface)",
                     borderColor: "var(--border-subtle)",

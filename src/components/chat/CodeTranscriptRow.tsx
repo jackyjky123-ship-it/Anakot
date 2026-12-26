@@ -21,7 +21,7 @@ function ToolRow({ tool }: { tool: TranscriptToolItem }) {
     return (
       <div
         data-testid="transcript-tool-row"
-        className="flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] leading-[1.4]"
+        className="flex min-w-0 items-center gap-2 rounded-[4px] border px-2.5 py-1.5 text-[12px] leading-[1.4]"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
@@ -45,7 +45,7 @@ function ToolRow({ tool }: { tool: TranscriptToolItem }) {
   return (
     <div
       data-testid="transcript-tool-row"
-      className="min-w-0 overflow-hidden rounded-lg border"
+      className="min-w-0 overflow-hidden rounded-[4px] border"
       style={{
         backgroundColor: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
@@ -141,11 +141,7 @@ export function FileChangesGroup({
           onClick={() => onOpenFile?.(file.path)}
           aria-label={`Edit ${file.path}`}
           title={file.path}
-          className="flex w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[12px] leading-[1.4] transition-colors hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
-          style={{
-            backgroundColor: "var(--bg-surface)",
-            borderColor: "var(--border-subtle)",
-          }}
+          className="flex w-full min-w-0 items-center gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-[12px] leading-[1.4] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
         >
           <FileCode2
             className="h-3.5 w-3.5 shrink-0"
@@ -153,7 +149,7 @@ export function FileChangesGroup({
             style={{ color: "var(--accent-success)" }}
           />
           <span
-            className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none"
             style={{
               backgroundColor:
                 "color-mix(in srgb, var(--accent-success) 16%, transparent)",
@@ -163,7 +159,7 @@ export function FileChangesGroup({
             Edited
           </span>
           <span
-            className="min-w-0 flex-1 truncate font-mono text-[11.5px]"
+            className="min-w-0 flex-1 truncate font-mono text-[11px]"
             style={{ color: "var(--text-primary)" }}
           >
             {file.path}

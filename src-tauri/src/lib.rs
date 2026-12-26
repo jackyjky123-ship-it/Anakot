@@ -22,6 +22,8 @@ pub fn run() {
             media::extract_reference_video,
             export::export_video,
             agents::detect_ai_providers,
+            agents::list_ai_models,
+            agents::agent_provider_login,
             agents::pty_spawn,
             agents::pty_write,
             agents::pty_resize,

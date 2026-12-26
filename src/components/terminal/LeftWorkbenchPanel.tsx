@@ -253,7 +253,7 @@ export function LeftWorkbenchPanel({
             data-testid="motion-file-count"
             aria-label={`${files.length} motion files`}
             className={[
-              "shrink-0 rounded-[3px] px-0.5 py-0.5 font-mono text-[9px] leading-none tabular-nums",
+              "shrink-0 rounded-[3px] px-0.5 py-0.5 font-mono text-[11px] leading-none tabular-nums",
               activeTab === "motion"
                 ? "bg-[var(--bg-canvas)]/40 text-white"
                 : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]",
@@ -264,7 +264,7 @@ export function LeftWorkbenchPanel({
           {compileStatus ? (
             <span
               data-testid="motion-tab-compile-badge"
-              className="shrink-0 rounded-[3px] px-0.5 py-0.5 text-[9px] font-semibold leading-none"
+              className="shrink-0 rounded-[3px] px-0.5 py-0.5 text-[11px] font-semibold leading-none"
               style={{
                 color: compileOk
                   ? "var(--accent-success)"

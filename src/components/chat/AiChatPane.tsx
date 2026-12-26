@@ -328,27 +328,31 @@ export function AiChatPane({
     writeStoredRecord(MODEL_STORAGE_KEY, modelSelections);
   }, [modelSelections]);
 
-  const fetchModels = useCallback(async (targetProvider: AiProviderId) => {
-    if (typeof listAiModels !== "function") return;
-    const seq = ++modelFetchSeqRef.current;
-    setLoadingModels(true);
-    try {
-      const list = await listAiModels(
-        targetProvider,
-        customPathsRef.current[targetProvider]
-      );
-      if (!mountedRef.current || seq !== modelFetchSeqRef.current) return;
-      if (Array.isArray(list) && list.length > 0) {
-        setLiveModels((prev) => ({ ...prev, [targetProvider]: list }));
+  const fetchModels = useCallback(
+    async (targetProvider: AiProviderId, forceRefresh = false) => {
+      if (typeof listAiModels !== "function") return;
+      const seq = ++modelFetchSeqRef.current;
+      setLoadingModels(true);
+      try {
+        const list = await listAiModels(
+          targetProvider,
+          customPathsRef.current[targetProvider],
+          forceRefresh
+        );
+        if (!mountedRef.current || seq !== modelFetchSeqRef.current) return;
+        if (Array.isArray(list) && list.length > 0) {
+          setLiveModels((prev) => ({ ...prev, [targetProvider]: list }));
+        }
+      } catch {
+        // Fallback options stay active.
+      } finally {
+        if (mountedRef.current && seq === modelFetchSeqRef.current) {
+          setLoadingModels(false);
+        }
       }
-    } catch {
-      // Fallback options stay active.
-    } finally {
-      if (mountedRef.current && seq === modelFetchSeqRef.current) {
-        setLoadingModels(false);
-      }
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     void fetchModels(selectedProviderId);
@@ -492,7 +496,7 @@ export function AiChatPane({
             );
           }
           void runDetection(customPathsRef.current);
-          void fetchModels(targetProviderId);
+          void fetchModels(targetProviderId, true);
         });
         if (typeof unlistenExit === "function") {
           loginUnlistenersRef.current.push(unlistenExit);
@@ -982,7 +986,7 @@ export function AiChatPane({
             [selectedProviderId]: val,
           }))
         }
-        onRefreshModels={() => void fetchModels(selectedProviderId)}
+        onRefreshModels={() => void fetchModels(selectedProviderId, true)}
         onSignIn={() => void handleSignIn()}
         onSaveCustomPaths={(paths) => {
           const normalized = normalizeCustomPaths(paths);
@@ -990,7 +994,7 @@ export function AiChatPane({
           customPathsRef.current = normalized;
           writeStoredRecord(STORAGE_KEY, normalized);
           void runDetection(normalized);
-          void fetchModels(selectedProviderId);
+          void fetchModels(selectedProviderId, true);
         }}
         onOpenSettings={onOpenSettings}
       />

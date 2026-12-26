@@ -22,6 +22,7 @@ pub const DEFAULT_SUPPRESSION_TTL: Duration = Duration::from_secs(2);
 pub const EVENT_DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
 
 /// A change observed on disk that should be forwarded to the frontend.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProjectWatchEvent {
     ProjectUpdated(ProjectManifest),

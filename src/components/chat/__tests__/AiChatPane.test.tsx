@@ -253,7 +253,7 @@ describe("AiChatPane", () => {
     expect(modelSelector).toHaveAttribute("aria-expanded", "false");
 
     const modelSelect = screen.getByRole("combobox", { name: /AI model/i });
-    await user.selectOptions(modelSelect, "gpt-5-codex");
+    await user.selectOptions(modelSelect, "gpt-5.3-codex");
 
     await user.type(screen.getByLabelText("Prompt"), "Trim the intro");
     await user.click(screen.getByRole("button", { name: /send prompt/i }));
@@ -264,7 +264,7 @@ describe("AiChatPane", () => {
 
     const request = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
     expect(request.providerId).toBe("codex");
-    expect(request.model).toBe("gpt-5-codex");
+    expect(request.model).toBe("gpt-5.3-codex");
     expect(request.prompt).toBe("Trim the intro");
     expect(request.projectRoot).toBe("/tmp/proj");
     expect(request.runId).toBeTruthy();

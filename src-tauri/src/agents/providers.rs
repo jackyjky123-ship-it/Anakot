@@ -83,7 +83,7 @@ pub fn build_prompt_args(id: AiProviderId, prompt: &str) -> Vec<String> {
             "--output-format".to_string(),
             "stream-json".to_string(),
             "--mode".to_string(),
-            "accept-edits".to_string(),
+            "auto".to_string(),
             format!("--print={prompt}"),
         ],
         AiProviderId::OpenCode => vec![
@@ -128,7 +128,7 @@ pub fn build_prompt_args_with_model(
             "--output-format".to_string(),
             "stream-json".to_string(),
             "--mode".to_string(),
-            "accept-edits".to_string(),
+            "auto".to_string(),
             "--model".to_string(),
             model,
             format!("--print={prompt}"),
@@ -946,7 +946,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--mode",
-                "accept-edits",
+                "auto",
                 "--print=add lower third",
             ]
         );
@@ -994,7 +994,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--mode",
-                "accept-edits",
+                "auto",
                 "--model",
                 "gemini-4-neon-high",
                 "--print=edit",

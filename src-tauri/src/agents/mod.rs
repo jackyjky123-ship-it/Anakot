@@ -24,6 +24,8 @@ use tauri::{AppHandle, Emitter, State};
 use crate::models::agent::{
     AgentPromptRequest, AiModelInfo, AiProviderId, AiProviderInfo,
 };
+use crate::project::{workspace as project_workspace, ProjectWatcherState};
+use std::path::Path;
 use dispatcher::RunRegistry;
 use pty_manager::{PtyManager, PtySpawnRequest};
 
@@ -214,8 +216,28 @@ pub fn pty_kill(state: State<'_, AgentState>, session_id: String) -> Result<(), 
 pub fn agent_send_prompt(
     app: AppHandle,
     state: State<'_, AgentState>,
+    watcher: State<'_, ProjectWatcherState>,
     request: AgentPromptRequest,
 ) -> Result<String, String> {
+    let resolved_root = dispatcher::resolve_project_workspace(&request.project_root);
+    let is_relative_workspace = !Path::new(request.project_root.trim()).is_absolute();
+    let project_file = project_workspace::project_file(&resolved_root);
+
+    // Ensure the live workspace (including the starter demo project) has an
+    // up-to-date project.json on disk and an active file watcher so AI edits
+    // stream straight back into the timeline & preview.
+    if is_relative_workspace || !project_file.is_file() {
+        let _ = std::fs::create_dir_all(&resolved_root);
+        let _ = std::fs::create_dir_all(resolved_root.join(project_workspace::MOTION_DIR_NAME));
+        if let Ok(content) = project_workspace::serialize_manifest(&request.manifest) {
+            watcher.suppression().suppress(&project_file, &content);
+            let _ = project_workspace::write_project_file(&resolved_root, &content);
+        }
+    }
+    if !watcher.is_watching() {
+        let _ = watcher.watch(app.clone(), &resolved_root);
+    }
+
     let chat_app = app;
     dispatcher::spawn_agent_run(request, &state.runs, move |event| {
         let _ = chat_app.emit(EVENT_AGENT_CHAT_EVENT, event);

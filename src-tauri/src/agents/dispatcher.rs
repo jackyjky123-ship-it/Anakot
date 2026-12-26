@@ -435,14 +435,6 @@ impl NdjsonParser {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        if state == "error" {
-            let source = update
-                .get("error")
-                .and_then(Value::as_object)
-                .unwrap_or(update);
-            return self.error_event(Some(extract_error_text(source)));
-        }
-
         if step_type.contains("tool") {
             let tool_info = update.get("tool_info").cloned().unwrap_or(Value::Null);
             let tool_name = first_string_in(update, &["tool_name", "tool"])
@@ -485,6 +477,24 @@ impl NdjsonParser {
             }
 
             let mut events = Vec::new();
+            if state == "error" {
+                // Recoverable tool error inside a multi-step agent turn: record
+                // it on the tool card rather than fatally terminating the run.
+                let source = update
+                    .get("error")
+                    .and_then(Value::as_object)
+                    .unwrap_or(update);
+                let err_text = extract_error_text(source);
+                if self.seen_tool_items.insert(format!("{base_key}:error")) {
+                    events.push(self.event(
+                        AgentChatEventKind::ToolUse,
+                        Some(format!("Error: {err_text}")),
+                        Some(tool_name),
+                        file_path,
+                    ));
+                }
+                return events;
+            }
             if self.seen_tool_items.insert(format!("{base_key}:use")) {
                 let summary = tool_summary(
                     &params,
@@ -511,6 +521,14 @@ impl NdjsonParser {
                 }
             }
             return events;
+        }
+
+        if state == "error" {
+            let source = update
+                .get("error")
+                .and_then(Value::as_object)
+                .unwrap_or(update);
+            return self.error_event(Some(extract_error_text(source)));
         }
 
         if step_type.contains("agent_response")
@@ -1762,15 +1780,28 @@ mod tests {
     #[test]
     fn agy_step_update_handles_tool_errors_tool_info_names_questions_and_sed() {
         let mut parser = NdjsonParser::new("run-agy-edges", AiProviderId::Agy);
-        let error_events = parser.push_chunk(
+        // Tool-level errors are recoverable inside multi-step turns and must
+        // not emit a fatal Error event that terminates the chat UI early.
+        let tool_error_events = parser.push_chunk(
             "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":3,\"state\":\"ERROR\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"error\":\"permission denied\"}}\n",
         );
-        assert_eq!(kinds(&error_events), vec![AgentChatEventKind::Error]);
-        assert!(error_events[0]
+        assert_eq!(kinds(&tool_error_events), vec![AgentChatEventKind::ToolUse]);
+        assert!(tool_error_events[0]
             .text
             .as_deref()
             .unwrap_or_default()
             .contains("permission denied"));
+
+        // Non-tool step errors remain fatal run errors.
+        let fatal_events = parser.push_chunk(
+            "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":6,\"state\":\"ERROR\",\"step_type\":\"agent_response\",\"error\":\"model overloaded\"}}\n",
+        );
+        assert_eq!(kinds(&fatal_events), vec![AgentChatEventKind::Error]);
+        assert!(fatal_events[0]
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("model overloaded"));
 
         let tool_events = parser.push_chunk(
             "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":4,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_info\":{\"name\":\"sed_file\",\"parameters\":{\"Path\":\"motion/title.ts\"}}}}\n",

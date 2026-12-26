@@ -83,11 +83,7 @@ export function SnapPopover({ className = "" }: SnapPopoverProps) {
           role="dialog"
           aria-label="Snapping options"
           data-testid="snap-popover"
-          className="absolute right-0 top-full z-50 mt-1 w-52 rounded-[6px] border p-2 shadow-xl"
-          style={{
-            backgroundColor: "var(--bg-panel)",
-            borderColor: "var(--border-strong)",
-          }}
+          className="glass-popover absolute left-0 top-full z-50 mt-1 w-52 rounded-[var(--radius-md)] p-2"
         >
           <div
             className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide"

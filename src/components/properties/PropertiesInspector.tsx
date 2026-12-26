@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Diamond,
+  FileCode2,
   SlidersHorizontal,
 } from "lucide-react";
 import {
@@ -44,8 +45,6 @@ import {
 } from "./StripSections";
 import { ModifiersPanel } from "./ModifiersPanel";
 import { SceneOutputSection } from "./SceneOutputSection";
-import { ViewTab, ToolTab } from "./ViewToolTabs";
-import { ProxyCacheTab } from "./ProxyCacheTab";
 
 export type PropertiesCategory =
   | "transform"
@@ -58,10 +57,7 @@ export type PropertiesCategory =
   | "modifiers"
   | "template"
   | "audio"
-  | "scene"
-  | "view"
-  | "tool"
-  | "proxy";
+  | "scene";
 
 export type PropertiesSectionId =
   | "transform"
@@ -74,10 +70,7 @@ export type PropertiesSectionId =
   | "modifiers"
   | "audio"
   | "template"
-  | "scene"
-  | "view"
-  | "tool"
-  | "proxy";
+  | "scene";
 
 export interface TransformFocusRequest {
   field: "x" | "rotation" | "scale";
@@ -89,12 +82,9 @@ export interface PropertiesInspectorProps {
   clipId?: string;
   /** Hide the top "Properties" title bar when hosted inside a titled panel. */
   hidePanelTitle?: boolean;
-  /**
-   * Category selected from the right-hand icon rail. When provided, only that
-   * category's section is shown (global categories render their own panel).
-   */
+  /** Optional single-category filter (defaults to showing all relevant sections). */
   activeCategory?: PropertiesCategory;
-  /** Bumped on every rail click so repeat clicks re-expand the section. */
+  /** Bumped when re-focusing a section. */
   categoryRequestNonce?: number;
   /** Requests expanding Transform and focusing the matching field. */
   focusRequest?: TransformFocusRequest | null;
@@ -113,21 +103,13 @@ const CATEGORY_SECTION: Record<PropertiesCategory, PropertiesSectionId> = {
   template: "template",
   audio: "audio",
   scene: "scene",
-  view: "view",
-  tool: "tool",
-  proxy: "proxy",
 };
 
-const GLOBAL_CATEGORIES: ReadonlySet<PropertiesCategory> = new Set([
-  "scene",
-  "view",
-  "tool",
-  "proxy",
-]);
+const GLOBAL_CATEGORIES: ReadonlySet<PropertiesCategory> = new Set(["scene"]);
 
 function isGlobalCategory(
   category: PropertiesCategory | undefined
-): category is "scene" | "view" | "tool" | "proxy" {
+): category is "scene" {
   return Boolean(category && GLOBAL_CATEGORIES.has(category));
 }
 
@@ -158,9 +140,6 @@ function defaultOpenSectionsForClip(
     audio: true,
     template: true,
     scene: true,
-    view: true,
-    tool: true,
-    proxy: true,
   };
 }
 
@@ -177,9 +156,6 @@ function emptySectionRefs(): Record<PropertiesSectionId, HTMLElement | null> {
     audio: null,
     template: null,
     scene: null,
-    view: null,
-    tool: null,
-    proxy: null,
   };
 }
 
@@ -266,6 +242,9 @@ export function PropertiesInspector({
   const removeKeyframe = useEditorStore((state) => state.removeKeyframe);
   const setCurrentTime = useEditorStore((state) => state.setCurrentTime);
   const selectKeyframe = useEditorStore((state) => state.selectKeyframe);
+  const requestOpenCodeFile = useEditorStore(
+    (state) => state.requestOpenCodeFile
+  );
 
   const multiSelectTargetId =
     selectedClipIds.length > 1
@@ -363,27 +342,16 @@ export function PropertiesInspector({
   };
 
   const renderGlobalCategoryPanel = (
-    category: "scene" | "view" | "tool" | "proxy",
-    activeManifest: ProjectManifest | null,
-    activeClip: Clip | null
-  ): ReactNode => {
-    switch (category) {
-      case "scene":
-        return activeManifest ? (
-          <SceneOutputSection
-            manifest={activeManifest}
-            open={openSections.scene}
-            onToggle={() => toggleSection("scene")}
-          />
-        ) : null;
-      case "view":
-        return <ViewTab />;
-      case "tool":
-        return <ToolTab />;
-      case "proxy":
-        return <ProxyCacheTab clipName={activeClip?.name} />;
-    }
-  };
+    _category: "scene",
+    activeManifest: ProjectManifest | null
+  ): ReactNode =>
+    activeManifest ? (
+      <SceneOutputSection
+        manifest={activeManifest}
+        open={openSections.scene}
+        onToggle={() => toggleSection("scene")}
+      />
+    ) : null;
 
   if (!clip || !manifest) {
     let emptyMessage: string;
@@ -438,11 +406,7 @@ export function PropertiesInspector({
                 sectionRefs.current[CATEGORY_SECTION[globalCategory]] = node;
               }}
             >
-              {renderGlobalCategoryPanel(
-                globalCategory,
-                manifest,
-                null
-              )}
+              {renderGlobalCategoryPanel(globalCategory, manifest)}
             </div>
           ) : null}
         </div>
@@ -478,14 +442,13 @@ export function PropertiesInspector({
     timing: true,
     effect: showEffect,
     text: showText,
-    template: Boolean(template && template.propSchema.length > 0),
+    template: Boolean(
+      (template && template.propSchema.length > 0) || clip.motionModule
+    ),
     source: showSource,
     modifiers: showModifiers,
     audio: showAudio,
     scene: true,
-    view: true,
-    tool: true,
-    proxy: true,
   };
   const activeCategoryHasSection =
     activeSectionId === null || sectionAvailability[activeSectionId];
@@ -901,7 +864,7 @@ export function PropertiesInspector({
                 node;
             }}
           >
-            {renderGlobalCategoryPanel(requestedGlobalCategory, manifest, clip)}
+            {renderGlobalCategoryPanel(requestedGlobalCategory, manifest)}
           </div>
         ) : (
           <>
@@ -962,19 +925,32 @@ export function PropertiesInspector({
           />
         ) : null}
 
-        {template &&
-        template.propSchema.length > 0 &&
+        {((template && template.propSchema.length > 0) || clip.motionModule) &&
         showCategorySection("template") ? (
           <Section
             title="Template properties"
-            hint={template.name}
+            hint={template?.name ?? clip.motionModule}
             open={openSections.template}
             onToggle={() => toggleSection("template")}
             sectionRef={(node) => {
               sectionRefs.current.template = node;
             }}
           >
-            {template.propSchema.map((field) => renderTemplateField(field))}
+            {template
+              ? template.propSchema.map((field) => renderTemplateField(field))
+              : null}
+            {clip.motionModule ? (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => requestOpenCodeFile(clip.motionModule!)}
+                  className="glass-pill inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[11px] font-semibold text-[var(--accent-crimson-soft)] hover:text-white"
+                >
+                  <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  View Code ({clip.motionModule.split("/").pop()})
+                </button>
+              </div>
+            ) : null}
           </Section>
         ) : null}
 
@@ -1086,6 +1062,20 @@ export function PropertiesInspector({
               step={0.05}
               precision={2}
               suffix="s"
+              disabled={locked}
+            />
+            <ScrubNumberInput
+              label="Pan"
+              value={clip.pan ?? 0}
+              onChange={(next) =>
+                updateClip(clip.id, {
+                  pan: clamp(next, -1, 1),
+                })
+              }
+              min={-1}
+              max={1}
+              step={0.05}
+              precision={2}
               disabled={locked}
             />
             <label

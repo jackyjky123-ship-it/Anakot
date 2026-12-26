@@ -8,8 +8,14 @@ import {
   convertFileSrc,
   detectAiProviders,
   extractReferenceVideo,
+  listAiModels,
   onAgentChatEvent,
+  onPtyExit,
+  onPtyOutput,
   openFileDialog,
+  ptyKill,
+  ptyWrite,
+  startProviderLogin,
 } from "../../../lib/tauriBridge";
 import { useEditorStore } from "../../../store/useEditorStore";
 import { useAgentActivityStore } from "../../../store/useAgentActivityStore";
@@ -17,6 +23,8 @@ import type {
   AgentChatEvent,
   AgentPromptRequest,
   AiProviderInfo,
+  PtyExitEvent,
+  PtyOutputEvent,
 } from "../../../types/agent";
 import type {
   ProjectManifest,
@@ -26,6 +34,12 @@ import { AiChatPane } from "../AiChatPane";
 
 vi.mock("../../../lib/tauriBridge", () => ({
   detectAiProviders: vi.fn(),
+  listAiModels: vi.fn(),
+  startProviderLogin: vi.fn(),
+  onPtyOutput: vi.fn(),
+  onPtyExit: vi.fn(),
+  ptyWrite: vi.fn(),
+  ptyKill: vi.fn(),
   openFileDialog: vi.fn(),
   extractReferenceVideo: vi.fn(),
   agentSendPrompt: vi.fn(),
@@ -35,6 +49,12 @@ vi.mock("../../../lib/tauriBridge", () => ({
 }));
 
 const mockedDetectAiProviders = vi.mocked(detectAiProviders);
+const mockedListAiModels = vi.mocked(listAiModels);
+const mockedStartProviderLogin = vi.mocked(startProviderLogin);
+const mockedOnPtyOutput = vi.mocked(onPtyOutput);
+const mockedOnPtyExit = vi.mocked(onPtyExit);
+const mockedPtyWrite = vi.mocked(ptyWrite);
+const mockedPtyKill = vi.mocked(ptyKill);
 const mockedOpenFileDialog = vi.mocked(openFileDialog);
 const mockedExtractReferenceVideo = vi.mocked(extractReferenceVideo);
 const mockedAgentSendPrompt = vi.mocked(agentSendPrompt);
@@ -133,6 +153,8 @@ function createReferenceVideo(frameCount = 8): ReferenceVideoInfo {
 }
 
 let chatEventHandler: ((event: AgentChatEvent) => void) | null = null;
+let ptyOutputHandler: ((event: PtyOutputEvent) => void) | null = null;
+let ptyExitHandler: ((event: PtyExitEvent) => void) | null = null;
 let unlistenSpy: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -144,19 +166,33 @@ beforeEach(() => {
     // jsdom may run without a storage backend in this environment.
   }
   chatEventHandler = null;
+  ptyOutputHandler = null;
+  ptyExitHandler = null;
   unlistenSpy = vi.fn();
   useAgentActivityStore.getState().reset();
 
   const manifest = createManifest();
   useEditorStore.getState().reset();
+  useEditorStore.getState().loadProject(manifest);
   useEditorStore.setState({
-    manifest,
     projectRoot: "/tmp/proj",
     currentTime: 3.25,
     selectedClipIds: ["clip-1"],
   });
 
   mockedDetectAiProviders.mockResolvedValue(createProviders());
+  mockedListAiModels.mockResolvedValue([]);
+  mockedStartProviderLogin.mockResolvedValue(undefined);
+  mockedPtyWrite.mockResolvedValue(undefined);
+  mockedPtyKill.mockResolvedValue(undefined);
+  mockedOnPtyOutput.mockImplementation((handler) => {
+    ptyOutputHandler = handler;
+    return Promise.resolve(vi.fn());
+  });
+  mockedOnPtyExit.mockImplementation((handler) => {
+    ptyExitHandler = handler;
+    return Promise.resolve(vi.fn());
+  });
   mockedOpenFileDialog.mockResolvedValue(null);
   mockedExtractReferenceVideo.mockResolvedValue(createReferenceVideo());
   mockedAgentSendPrompt.mockResolvedValue("run-1");
@@ -469,11 +505,13 @@ describe("AiChatPane", () => {
     // Starter prompt chip populates the composer.
     await user.click(
       screen.getByRole("button", {
-        name: "Add a title text strip at the playhead",
+        name: "Tighten pacing & cut dead air under the playhead",
       })
     );
     const textarea = screen.getByLabelText("Prompt") as HTMLTextAreaElement;
-    expect(textarea.value).toBe("Add a title text strip at the playhead");
+    expect(textarea.value).toBe(
+      "Tighten pacing & cut dead air under the playhead"
+    );
 
     await user.click(screen.getByRole("button", { name: /send prompt/i }));
 
@@ -484,7 +522,9 @@ describe("AiChatPane", () => {
     const request = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
     expect(request.providerId).toBe("codex");
     expect(request.projectRoot).toBe("/tmp/proj");
-    expect(request.prompt).toBe("Add a title text strip at the playhead");
+    expect(request.prompt).toBe(
+      "Tighten pacing & cut dead air under the playhead"
+    );
     expect(request.manifest).toEqual(useEditorStore.getState().manifest);
     expect(request.playheadTime).toBe(3.25);
     expect(request.selectedClipIds).toEqual(["clip-1"]);
@@ -580,7 +620,9 @@ describe("AiChatPane", () => {
     });
 
     expect(await screen.findByText("Applying lower third.")).toBeInTheDocument();
-    expect(screen.getByText("Edit")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-action-card")).toHaveTextContent(
+      /1 edit action/i
+    );
     expect(screen.getByText("motion/lower-third.ts")).toBeInTheDocument();
 
     await user.click(stopButton);
@@ -597,28 +639,157 @@ describe("AiChatPane", () => {
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("renders all five sequencer starter prompts and composer hint in the empty state", async () => {
+  it("renders starter prompts, live model picker, guided sign-in, and interactive question cards", async () => {
+    const user = userEvent.setup();
+    const providers = createProviders();
+    providers[0] = {
+      ...providers[0],
+      authenticated: false,
+      authHint: "Sign in to Claude Code",
+    };
+    mockedDetectAiProviders.mockResolvedValueOnce(providers);
+    mockedListAiModels.mockResolvedValue([
+      { id: "live-model-1", label: "Live Model 1", recommended: true },
+    ]);
+
     render(<AiChatPane />);
 
-    const expectedStarters = [
-      "Add a title text strip at the playhead",
-      "Crossfade the two clips under the playhead",
-      "Set the top strip blend to Screen at 60%",
-      "Add a Bright/Contrast modifier to the selected strip",
-      "Drop a marker at the playhead named 'Beat'",
-    ];
-
-    for (const starter of expectedStarters) {
-      expect(
-        screen.getByRole("button", { name: starter })
-      ).toBeInTheDocument();
-    }
     expect(
-      screen.getByText("Enter to send · Shift+Enter newline")
+      screen.getByRole("button", {
+        name: "Tighten pacing & cut dead air under the playhead",
+      })
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Enter to send · Shift\+Enter newline/i)
+    ).toBeInTheDocument();
+
+    // Live model discovered via listAiModels appears in model selector
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Live Model 1/i })).toBeInTheDocument();
+    });
+
+    // Switch to Claude (unauthenticated) to launch guided interactive Sign-In modal
+    await user.click(screen.getByRole("combobox", { name: /AI provider/i }));
+    await user.click(
+      screen.getByRole("option", { name: /Claude Code \(login required\)/i })
+    );
+
+    // 1. Test Cancel Sign-In invokes ptyKill on an active login session
+    await user.click(
+      screen.getByRole("button", { name: /Sign in to Claude Code/i })
+    );
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(1);
+    });
+    const firstLogin = mockedStartProviderLogin.mock.calls[0][0];
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel Sign-In" }));
+    expect(mockedPtyKill).toHaveBeenCalledWith(firstLogin.sessionId);
+    expect(screen.queryByTestId("chat-signin-modal")).not.toBeInTheDocument();
+
+    // 2. Test full interactive sign-in: OAuth URL link, ptyWrite code submit, and pty-exit refresh
+    await user.click(
+      screen.getByRole("button", { name: /Sign in to Claude Code/i })
+    );
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(2);
+    });
+    const loginReq = mockedStartProviderLogin.mock.calls[1][0];
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+
+    act(() => {
+      ptyOutputHandler?.({
+        sessionId: loginReq.sessionId,
+        data: "Visit https://auth.example.com/oauth to sign in\r\nEnter code: ",
+      });
+    });
+    expect(
+      screen.getByRole("link", { name: /https:\/\/auth\.example\.com\/oauth/i })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Sign-in code or input/i), "ABC-123");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginReq.sessionId, "ABC-123\n");
+
+    // On pty-exit, modal completes and automatically re-runs detection + live models
+    mockedDetectAiProviders.mockClear();
+    mockedListAiModels.mockClear();
+    act(() => {
+      ptyExitHandler?.({ sessionId: loginReq.sessionId, exitCode: 0 });
+    });
+    await waitFor(() => {
+      expect(mockedDetectAiProviders).toHaveBeenCalled();
+      expect(mockedListAiModels).toHaveBeenCalled();
+    });
+    expect(screen.getByText(/Signed in/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByTestId("chat-signin-modal")).not.toBeInTheDocument();
   });
 
-  it("renders Claude Desktop-style user bubbles, proportional prose, streaming status, expandable tool cards, and clickable file chips", async () => {
+  it("parses fenced cutcode-question / anakot-question JSON blocks into interactive ChatQuestionCard and strips raw JSON", async () => {
+    const user = userEvent.setup();
+    render(<AiChatPane />);
+
+    await waitFor(() => {
+      expect(mockedOnAgentChatEvent).toHaveBeenCalledTimes(1);
+    });
+
+    await user.type(screen.getByLabelText("Prompt"), "Style my intro");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    const fencedReply = [
+      "I can build this two ways:",
+      "```anakot-question",
+      JSON.stringify({
+        questions: [
+          {
+            id: "style",
+            header: "Intro Style",
+            question: "Which pacing do you prefer?",
+            options: [
+              { label: "Fast Hook", recommended: true },
+              { label: "Cinematic Slow" },
+            ],
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: fencedReply,
+        timestamp: "2026-12-26T00:00:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-26T00:00:01Z",
+      });
+    });
+
+    expect(screen.getByText("I can build this two ways:")).toBeInTheDocument();
+    expect(screen.queryByText(/anakot-question/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-question-card")).toBeInTheDocument();
+    expect(screen.getByText("Which pacing do you prefer?")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Fast Hook/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      (mockedAgentSendPrompt.mock.calls[1][0] as AgentPromptRequest).prompt
+    ).toBe("Fast Hook");
+  });
+
+  it("renders user bubbles, streaming status, collapsible edit action card, clickable file/timestamp chips, and question cards", async () => {
     const user = userEvent.setup();
     const onOpenFile = vi.fn();
     render(<AiChatPane onOpenFile={onOpenFile} />);
@@ -627,11 +798,7 @@ describe("AiChatPane", () => {
       expect(mockedOnAgentChatEvent).toHaveBeenCalledTimes(1);
     });
 
-    const transcriptLog = screen.getByRole("log", { name: /chat transcript/i });
     const promptTextarea = screen.getByLabelText("Prompt");
-    expect(transcriptLog.style.fontFamily).not.toContain("font-mono");
-    expect(promptTextarea.style.fontFamily).not.toContain("font-mono");
-
     await user.type(
       promptTextarea,
       "Crossfade the two clips under the playhead"
@@ -644,7 +811,6 @@ describe("AiChatPane", () => {
 
     const userRow = screen.getByTestId("transcript-user-row");
     expect(userRow).toHaveClass("justify-end");
-    expect(userRow).not.toHaveTextContent(">");
     expect(userRow).toHaveTextContent(
       "Crossfade the two clips under the playhead"
     );
@@ -683,7 +849,23 @@ describe("AiChatPane", () => {
         runId: "run-1",
         providerId: "claude",
         kind: "delta",
-        text: "Added a 1.0s crossfade strip.",
+        text: "Added a 1.0s crossfade strip at 00:04.",
+        timestamp,
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "question",
+        questions: [
+          {
+            id: "q1",
+            question: "Which caption style?",
+            options: [
+              { label: "Bold Pop", recommended: true },
+              { label: "Minimal Subtitles" },
+            ],
+          },
+        ],
         timestamp,
       });
       chatEventHandler?.({
@@ -694,42 +876,40 @@ describe("AiChatPane", () => {
       });
     });
 
-    const assistantRow = screen.getByTestId("transcript-assistant-row");
     expect(
-      await screen.findByText("Added a 1.0s crossfade strip.")
+      await screen.findByText("Added a 1.0s crossfade strip at 00:04.")
     ).toBeInTheDocument();
-    expect(assistantRow).not.toHaveTextContent("⏺");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-    // Expand and collapse tool summary detail.
-    const toolButton = screen.getByRole("button", {
-      name: /Write.*adding crossfade effect strip on channel 3/i,
-    });
-    expect(toolButton).toHaveAttribute("aria-expanded", "false");
-    expect(
-      screen.queryByTestId("transcript-tool-detail")
-    ).not.toBeInTheDocument();
-
-    await user.click(toolButton);
-    expect(toolButton).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByTestId("transcript-tool-detail")).toHaveTextContent(
+    // Expand collapsible edit action card to inspect tool activity
+    const toggleBtn = screen.getByRole("button", { name: /1 edit action/i });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("transcript-tool-row")).toHaveTextContent(
       "project.json — adding crossfade effect strip on channel 3"
     );
 
-    await user.click(toolButton);
-    expect(toolButton).toHaveAttribute("aria-expanded", "false");
-    expect(
-      screen.queryByTestId("transcript-tool-detail")
-    ).not.toBeInTheDocument();
-
-    // Clicking a file change chip dispatches onOpenFile with the path.
+    // Clicking file chip invokes onOpenFile
     const fileButton = screen.getByRole("button", {
       name: /Edit motion\/title-card\.ts/i,
     });
-    expect(fileButton).toHaveTextContent("Edited");
-    expect(fileButton).toHaveTextContent("motion/title-card.ts");
     await user.click(fileButton);
     expect(onOpenFile).toHaveBeenCalledWith("motion/title-card.ts");
+
+    // Clicking timestamp chip seeks playhead to 4s
+    const timeChip = screen.getByRole("button", {
+      name: "Jump playhead to 00:04",
+    });
+    await user.click(timeChip);
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(4);
+
+    // Interactive question card renders and submits answer on click
+    expect(screen.getByTestId("chat-question-card")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Bold Pop/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("keeps multiple consecutive runs isolated and renders assistant error status cleanly", async () => {

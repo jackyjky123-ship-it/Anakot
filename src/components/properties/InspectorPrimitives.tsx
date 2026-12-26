@@ -56,14 +56,14 @@ export function Section({
   return (
     <section
       ref={sectionRef}
-      className="overflow-hidden rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[rgba(24,24,37,0.68)]"
       data-section={title}
     >
       <button
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-elevated)]"
+        className="flex w-full items-center justify-between gap-2 bg-[rgba(49,50,68,0.45)] px-2.5 py-1.5 text-left transition-colors hover:bg-[rgba(69,71,90,0.58)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <ChevronDown
@@ -71,7 +71,7 @@ export function Section({
               open ? "" : "-rotate-90"
             }`}
             aria-hidden="true"
-            style={{ color: "var(--text-muted)" }}
+            style={{ color: "var(--accent-crimson-soft)" }}
           />
           <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
             {title}
@@ -80,14 +80,14 @@ export function Section({
         {hint ? (
           <span
             aria-hidden="true"
-            className="truncate text-[11px] text-[var(--text-muted)]"
+            className="truncate text-[10.5px] text-[var(--text-muted)]"
           >
             {hint}
           </span>
         ) : null}
       </button>
       {open ? (
-        <div className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2">
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[rgba(30,30,46,0.52)] px-2.5 py-2">
           {children}
         </div>
       ) : null}

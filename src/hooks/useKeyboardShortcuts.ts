@@ -3,6 +3,9 @@ import { useEditorStore } from "../store/useEditorStore";
 
 export interface UseKeyboardShortcutsOptions {
   enabled?: boolean;
+  onNewProject?: () => void;
+  onOpenProject?: () => void;
+  onSaveProject?: () => void;
 }
 
 /** True when keyboard input should go to a focused form field instead of the NLE. */
@@ -23,11 +26,15 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  * Global NLE keyboard shortcuts (single source of truth for the studio).
  *
  * - Space: play/pause
- * - V / C: select / split tools
+ * - J / K / L: shuttle reverse / pause / forward
+ * - V / C: select / razor tools
+ * - S: split at playhead
+ * - Ctrl/Cmd+D: duplicate selected clips
  * - Ctrl/Cmd+X, V, C: cut / paste / copy
  * - Delete/Backspace: remove selected keyframe or clips
+ * - Shift+Delete / Shift+Backspace: ripple delete selected clips
  * - N: toggle magnet snapping
- * - K: toggle keyframe lane
+ * - Shift+K: toggle keyframe lane
  * - M: add marker at playhead
  * - - / + / Shift+Z: zoom out / in / fit
  * - Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z / Ctrl+Y: undo / redo
@@ -36,7 +43,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 export function useKeyboardShortcuts(
   options: UseKeyboardShortcutsOptions = {},
 ): void {
-  const { enabled = true } = options;
+  const { enabled = true, onNewProject, onOpenProject, onSaveProject } = options;
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
@@ -47,7 +54,6 @@ export function useKeyboardShortcuts(
       if (event.altKey) return;
 
       const store = useEditorStore.getState();
-      if (!store.manifest) return;
 
       const key = event.key;
       const lower = key.toLowerCase();
@@ -59,6 +65,22 @@ export function useKeyboardShortcuts(
       };
 
       if (mod) {
+        if (lower === "n" && !event.shiftKey && onNewProject) {
+          consume();
+          onNewProject();
+          return;
+        }
+        if (lower === "o" && !event.shiftKey && onOpenProject) {
+          consume();
+          onOpenProject();
+          return;
+        }
+        if (lower === "s" && !event.shiftKey && onSaveProject) {
+          consume();
+          onSaveProject();
+          return;
+        }
+        if (!store.manifest) return;
         if (lower === "z") {
           consume();
           if (event.shiftKey) store.redo();
@@ -68,6 +90,11 @@ export function useKeyboardShortcuts(
         if (lower === "y") {
           consume();
           store.redo();
+          return;
+        }
+        if (lower === "d") {
+          consume();
+          store.duplicateSelected();
           return;
         }
         if (lower === "x") {
@@ -88,6 +115,8 @@ export function useKeyboardShortcuts(
         return;
       }
 
+      if (!store.manifest) return;
+
       if (key === " ") {
         consume();
         store.togglePlayback();
@@ -96,11 +125,41 @@ export function useKeyboardShortcuts(
 
       if (key === "Delete" || key === "Backspace") {
         consume();
-        if (store.selectedKeyframe) store.removeSelectedKeyframe();
-        else store.deleteSelected();
+        if (event.shiftKey) {
+          store.rippleDeleteSelected();
+        } else if (store.selectedKeyframe) {
+          store.removeSelectedKeyframe();
+        } else {
+          store.deleteSelected();
+        }
         return;
       }
 
+      if (lower === "j" && !event.shiftKey) {
+        consume();
+        store.shuttleReverse();
+        return;
+      }
+      if (lower === "k" && !event.shiftKey) {
+        consume();
+        store.shuttlePause();
+        return;
+      }
+      if (lower === "k" && event.shiftKey) {
+        consume();
+        store.toggleKeyframes();
+        return;
+      }
+      if (lower === "l" && !event.shiftKey) {
+        consume();
+        store.shuttleForward();
+        return;
+      }
+      if (lower === "s" && !event.shiftKey) {
+        consume();
+        store.splitAtPlayhead();
+        return;
+      }
       if (lower === "v") {
         consume();
         store.setToolMode("select");
@@ -114,11 +173,6 @@ export function useKeyboardShortcuts(
       if (lower === "n") {
         consume();
         store.toggleMagnet();
-        return;
-      }
-      if (lower === "k") {
-        consume();
-        store.toggleKeyframes();
         return;
       }
       if (lower === "m" && !event.shiftKey) {
@@ -161,5 +215,5 @@ export function useKeyboardShortcuts(
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [enabled]);
+  }, [enabled, onNewProject, onOpenProject, onSaveProject]);
 }

@@ -1,21 +1,12 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { AiChatPane } from "../chat/AiChatPane";
-import { LeftWorkbenchPanel } from "../terminal/LeftWorkbenchPanel";
-import { PreviewPanel } from "../preview/PreviewPanel";
-import { ExportModal } from "../preview/ExportModal";
-import { TransportBar } from "../preview/TransportBar";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RightStudioPanel } from "../chat/RightStudioPanel";
+import { LeftAssetsRail } from "../media/LeftAssetsRail";
+import { ExportModal } from "../preview/ExportModal";
+import { PreviewPanel } from "../preview/PreviewPanel";
+import type { TransformFocusRequest } from "../properties/PropertiesInspector";
+import { TemplateLibraryDrawer } from "../templates/TemplateLibraryDrawer";
 import { TimelinePanel } from "../timeline/TimelinePanel";
 import { SpeechModal } from "../tts/SpeechModal";
-import { TemplateLibraryDrawer } from "../templates/TemplateLibraryDrawer";
-import type { TerminalProviderOption } from "../terminal/LiveTerminal";
-import type { TransformFocusRequest } from "../properties/PropertiesInspector";
 import { PanelResizer } from "./PanelResizer";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
@@ -25,9 +16,9 @@ import {
   openProject,
   saveProject,
 } from "../../lib/tauriBridge";
+import { useAgentActivitySync } from "../../hooks/useAgentActivitySync";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { useProjectSync } from "../../hooks/useProjectSync";
-import { useAgentActivitySync } from "../../hooks/useAgentActivitySync";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
   createDemoManifest,
@@ -37,26 +28,19 @@ import {
 import type { AiProviderId } from "../../types/agent";
 import type { MotionFileEntry } from "../../types/project";
 
-const WORKBENCH_PROVIDERS: readonly TerminalProviderOption[] = [
-  { id: "claude", displayName: "Claude Code" },
-  { id: "codex", displayName: "Codex" },
-  { id: "agy", displayName: "Antigravity" },
-  { id: "opencode", displayName: "OpenCode" },
-];
+const LAYOUT_STORAGE_KEY = "cutcode.layout.v2";
 
-const LAYOUT_STORAGE_KEY = "cutcode.layout.v1";
+const DEFAULT_LEFT = 280;
+const MIN_LEFT = 220;
+const MAX_LEFT = 440;
 
-const DEFAULT_LEFT = 340;
-const MIN_LEFT = 280;
-const MAX_LEFT = 560;
+const DEFAULT_RIGHT = 360;
+const MIN_RIGHT = 290;
+const MAX_RIGHT = 560;
 
-const DEFAULT_RIGHT = 300;
-const MIN_RIGHT = 260;
-const MAX_RIGHT = 480;
-
-const DEFAULT_BOTTOM = 320;
-const MIN_BOTTOM = 200;
-const MAX_BOTTOM = 600;
+const DEFAULT_BOTTOM = 290;
+const MIN_BOTTOM = 190;
+const MAX_BOTTOM = 540;
 
 interface SavedLayout {
   leftWidth: number;
@@ -98,13 +82,18 @@ function readInitialLayout(): SavedLayout {
           ? clamp(parsed.rightWidth, MIN_RIGHT, MAX_RIGHT)
           : fallback.rightWidth,
       bottomHeight:
-        typeof parsed.bottomHeight === "number" && Number.isFinite(parsed.bottomHeight)
+        typeof parsed.bottomHeight === "number" &&
+        Number.isFinite(parsed.bottomHeight)
           ? clamp(parsed.bottomHeight, MIN_BOTTOM, MAX_BOTTOM)
           : fallback.bottomHeight,
       leftOpen:
-        typeof parsed.leftOpen === "boolean" ? parsed.leftOpen : fallback.leftOpen,
+        typeof parsed.leftOpen === "boolean"
+          ? parsed.leftOpen
+          : fallback.leftOpen,
       rightOpen:
-        typeof parsed.rightOpen === "boolean" ? parsed.rightOpen : fallback.rightOpen,
+        typeof parsed.rightOpen === "boolean"
+          ? parsed.rightOpen
+          : fallback.rightOpen,
     };
   } catch {
     return fallback;
@@ -112,12 +101,14 @@ function readInitialLayout(): SavedLayout {
 }
 
 /**
- * Full anakot 4-zone shell:
- * TopBar / left AI workbench / center preview / right chat+inspector / bottom timeline.
+ * Modern 4-zone Anakot Studio Shell:
+ *   TopBar (40px)
+ *   Left Assets Rail (Media / Text / Templates / Voice)
+ *   Center Preview Stage + centered TransportBar
+ *   Right Studio Panel (AI Chat / Inspector / Advanced)
+ *   Bottom Multi-Track Timeline
  */
 export function AppShell() {
-  // Instant interactive demo project on first launch (guard prevents clobbering
-  // an already-loaded project during hot reload / StrictMode double render).
   useState(() => {
     if (!useEditorStore.getState().manifest) {
       useEditorStore.getState().loadProject(createDemoManifest());
@@ -128,8 +119,10 @@ export function AppShell() {
   const manifest = useEditorStore((state) => state.manifest);
   const projectRoot = useEditorStore((state) => state.projectRoot);
   const loadProject = useEditorStore((state) => state.loadProject);
+  const rightPanelOpenNonce = useEditorStore(
+    (state) => state.rightPanelOpenNonce
+  );
 
-  useKeyboardShortcuts({ enabled: true });
   useAgentActivitySync();
   const sync = useProjectSync();
   const { motionFiles: syncedMotionFiles, refreshMotionFiles } = sync;
@@ -187,16 +180,24 @@ export function AppShell() {
     () => () => {
       if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     },
-    [],
+    []
   );
 
-  // Resizable & collapsible panel dimensions persisted to localStorage.
   const [initialLayout] = useState<SavedLayout>(() => readInitialLayout());
   const [leftWidth, setLeftWidth] = useState(initialLayout.leftWidth);
   const [rightWidth, setRightWidth] = useState(initialLayout.rightWidth);
   const [bottomHeight, setBottomHeight] = useState(initialLayout.bottomHeight);
   const [leftOpen, setLeftOpen] = useState(initialLayout.leftOpen);
   const [rightOpen, setRightOpen] = useState(initialLayout.rightOpen);
+  const lastRightOpenNonceRef = useRef(rightPanelOpenNonce);
+
+  // Auto-open the Right Studio Panel whenever cross-panel triggers fire
+  // (e.g. Ask AI on a template, View Code, or adding a Text preset).
+  useEffect(() => {
+    if (rightPanelOpenNonce === lastRightOpenNonceRef.current) return;
+    lastRightOpenNonceRef.current = rightPanelOpenNonce;
+    setRightOpen(true);
+  }, [rightPanelOpenNonce]);
 
   useEffect(() => {
     try {
@@ -210,11 +211,11 @@ export function AppShell() {
       };
       window.localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Best-effort persistence.
+      // best-effort persistence
     }
   }, [leftWidth, rightWidth, bottomHeight, leftOpen, rightOpen]);
 
-  const handleNewProject = async () => {
+  const handleNewProject = useCallback(async () => {
     try {
       const selected = await openFileDialog({
         title: "Choose an empty folder for the new project",
@@ -225,7 +226,8 @@ export function AppShell() {
         notify("Project creation needs a folder selected in the desktop app.");
         return;
       }
-      const baseName = selected.split(/[\\/]/).filter(Boolean).pop() ?? "Untitled Project";
+      const baseName =
+        selected.split(/[\\/]/).filter(Boolean).pop() ?? "Untitled Project";
       let name = baseName;
       if (typeof window !== "undefined" && typeof window.prompt === "function") {
         const prompted = window.prompt("Project name", baseName);
@@ -238,9 +240,9 @@ export function AppShell() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
     }
-  };
+  }, [loadProject, notify]);
 
-  const handleOpenProject = async () => {
+  const handleOpenProject = useCallback(async () => {
     try {
       const selected = await openFileDialog({
         title: "Open an anakot project folder",
@@ -257,9 +259,9 @@ export function AppShell() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
     }
-  };
+  }, [loadProject, notify]);
 
-  const handleSaveProject = async () => {
+  const handleSaveProject = useCallback(async () => {
     const active = useEditorStore.getState().manifest;
     if (!active) return;
     setSaving(true);
@@ -278,24 +280,20 @@ export function AppShell() {
     } finally {
       setSaving(false);
     }
-  };
+  }, [notify]);
 
-  const activeProviderName = useMemo(() => {
-    if (!providerId) return "Shell";
-    return (
-      WORKBENCH_PROVIDERS.find((provider) => provider.id === providerId)
-        ?.displayName ?? providerId
-    );
-  }, [providerId]);
+  useKeyboardShortcuts({
+    enabled: true,
+    onNewProject: () => void handleNewProject(),
+    onOpenProject: () => void handleOpenProject(),
+    onSaveProject: () => void handleSaveProject(),
+  });
 
   return (
     <div
       data-testid="studio-shell"
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{
-        backgroundColor: "var(--bg-canvas)",
-        color: "var(--text-primary)",
-      }}
+      className="studio-backdrop flex h-screen w-screen flex-col overflow-hidden"
+      style={{ color: "var(--text-primary)" }}
     >
       <TopBar
         onOpenTemplates={() => setTemplatesOpen(true)}
@@ -313,87 +311,56 @@ export function AppShell() {
         onToggleRight={() => setRightOpen((prev) => !prev)}
       />
 
-      {/* Floating editor areas in a guttered canvas */}
-      <div className="flex min-h-0 flex-1 flex-col p-1">
-      {/* Upper row: left assistant/workbench | center preview | right inspector */}
-      <div className="flex min-h-0 flex-1">
-        {leftOpen ? (
-          <>
-            <aside
-              aria-label="AI Workbench"
-              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
-              style={{
-                width: leftWidth,
-                backgroundColor: "var(--bg-panel)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <LeftWorkbenchPanel
-                projectRoot={projectRoot}
-                motionFiles={motionFiles}
-                onMotionFilesChange={(files) => setLocalMotionFiles(files)}
-                onSaveMotionFile={(entry) => {
-                  void refreshMotionFiles();
-                  notify(`Saved ${entry.relativePath}`);
-                }}
-                providers={WORKBENCH_PROVIDERS}
-                providerId={providerId}
-                onProviderChange={setProviderId}
-                activeProviderName={activeProviderName}
-                assistant={
-                  <AiChatPane
-                    projectRoot={projectRoot ?? undefined}
-                    providerId={providerId ?? undefined}
-                    onProviderChange={(nextProviderId) =>
-                      setProviderId(nextProviderId)
-                    }
-                  />
-                }
-                defaultTab="assistant"
-                className="h-full"
+      {/* Floating frosted 4-zone workspace */}
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 p-1.5">
+        <div className="flex min-h-0 flex-1">
+          {leftOpen ? (
+            <>
+              <aside
+                aria-label="Assets Rail"
+                className="glass-panel flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+                style={{ width: leftWidth }}
+              >
+                <LeftAssetsRail
+                  onOpenSpeech={() => setSpeechOpen(true)}
+                  onNotify={notify}
+                />
+              </aside>
+
+              <PanelResizer
+                orientation="vertical"
+                label="Resize assets rail"
+                value={leftWidth}
+                min={MIN_LEFT}
+                max={MAX_LEFT}
+                defaultValue={DEFAULT_LEFT}
+                onChange={setLeftWidth}
               />
-            </aside>
+            </>
+          ) : null}
 
-            <PanelResizer
-              orientation="vertical"
-              label="Resize assistant panel"
-              value={leftWidth}
-              min={MIN_LEFT}
-              max={MAX_LEFT}
-              defaultValue={DEFAULT_LEFT}
-              onChange={setLeftWidth}
+          <main
+            aria-label="Center preview"
+            className="glass-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+          >
+            <PreviewPanel
+              projectRoot={projectRoot}
+              motionSources={motionSources}
+              onOpenExport={() => setExportOpen(true)}
+              onFocusTransformField={(field) =>
+                setFocusRequest((previous) => ({
+                  field,
+                  nonce: (previous?.nonce ?? 0) + 1,
+                }))
+              }
+              className="h-full"
             />
-          </>
-        ) : null}
+          </main>
 
-        <main
-          aria-label="Center preview"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
-          style={{
-            backgroundColor: "var(--bg-panel)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <PreviewPanel
-            projectRoot={projectRoot}
-            motionSources={motionSources}
-            hideTransport
-            onOpenExport={() => setExportOpen(true)}
-            onFocusTransformField={(field) =>
-              setFocusRequest((previous) => ({
-                field,
-                nonce: (previous?.nonce ?? 0) + 1,
-              }))
-            }
-            className="h-full"
-          />
-        </main>
-
-        {rightOpen ? (
-          <>
+          {rightOpen ? (
             <PanelResizer
               orientation="vertical"
-              label="Resize inspector"
+              label="Resize studio panel"
               value={rightWidth}
               min={MIN_RIGHT}
               max={MAX_RIGHT}
@@ -401,49 +368,55 @@ export function AppShell() {
               invert
               onChange={setRightWidth}
             />
+          ) : null}
 
-            <aside
-              aria-label="Inspector"
-              className="flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
-              style={{
-                width: rightWidth,
-                backgroundColor: "var(--bg-panel)",
-                borderColor: "var(--border-subtle)",
+          {/* Keep RightStudioPanel mounted when collapsed so active AI chat
+              transcripts, streaming runs, and live PTY sessions survive toggling. */}
+          <aside
+            aria-label="AI Studio Panel"
+            aria-hidden={!rightOpen}
+            hidden={!rightOpen}
+            className={`glass-panel min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] ${
+              rightOpen ? "flex" : "hidden"
+            }`}
+            style={{ width: rightWidth }}
+          >
+            <RightStudioPanel
+              projectRoot={projectRoot}
+              motionFiles={motionFiles}
+              onMotionFilesChange={(files) => setLocalMotionFiles(files)}
+              onSaveMotionFile={(entry) => {
+                void refreshMotionFiles();
+                notify(`Saved ${entry.relativePath}`);
               }}
-            >
-              <RightStudioPanel focusRequest={focusRequest} />
-            </aside>
-          </>
-        ) : null}
-      </div>
+              providerId={providerId}
+              onProviderChange={setProviderId}
+              focusRequest={focusRequest}
+            />
+          </aside>
+        </div>
 
-      {/* Bottom zone: full-width multi-track timeline */}
-      <PanelResizer
-        orientation="horizontal"
-        label="Resize timeline"
-        value={bottomHeight}
-        min={MIN_BOTTOM}
-        max={MAX_BOTTOM}
-        defaultValue={DEFAULT_BOTTOM}
-        invert
-        onChange={setBottomHeight}
-      />
-
-      <section
-        aria-label="Timeline"
-        className="flex min-h-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] border"
-        style={{
-          height: bottomHeight,
-          backgroundColor: "var(--bg-panel)",
-          borderColor: "var(--border-subtle)",
-        }}
-      >
-        <TimelinePanel
-          onOpenSpeech={() => setSpeechOpen(true)}
-          onOpenTemplates={() => setTemplatesOpen(true)}
-          footer={<TransportBar variant="sequencer" />}
+        <PanelResizer
+          orientation="horizontal"
+          label="Resize timeline"
+          value={bottomHeight}
+          min={MIN_BOTTOM}
+          max={MAX_BOTTOM}
+          defaultValue={DEFAULT_BOTTOM}
+          invert
+          onChange={setBottomHeight}
         />
-      </section>
+
+        <section
+          aria-label="Timeline"
+          className="glass-panel flex min-h-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+          style={{ height: bottomHeight }}
+        >
+          <TimelinePanel
+            onOpenSpeech={() => setSpeechOpen(true)}
+            onOpenTemplates={() => setTemplatesOpen(true)}
+          />
+        </section>
       </div>
 
       <StatusBar />
@@ -469,7 +442,7 @@ export function AppShell() {
         onClose={() => setSpeechOpen(false)}
         onGenerated={(response) => {
           notify(
-            `Added ${response.durationSec.toFixed(1)}s of speech to the Voice track`,
+            `Added ${response.durationSec.toFixed(1)}s of speech to the Voice track`
           );
           void refreshMotionFiles();
         }}

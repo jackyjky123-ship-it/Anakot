@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Plus } from "lucide-react";
+import { Film, Music, Plus } from "lucide-react";
 import { channelOfTrack } from "../../engine/normalizeManifest";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
@@ -75,6 +75,8 @@ export function TimelinePanel({
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
   const addChannel = useEditorStore((s) => s.addChannel);
+  const addVideoTrack = useEditorStore((s) => s.addVideoTrack);
+  const addAudioTrack = useEditorStore((s) => s.addAudioTrack);
   const updateMarker = useEditorStore((s) => s.updateMarker);
   const deleteMarker = useEditorStore((s) => s.deleteMarker);
 
@@ -219,7 +221,7 @@ export function TimelinePanel({
         ref={scrollRef}
         data-testid="timeline-scroll"
         className="relative flex-1 overflow-auto"
-        style={{ backgroundColor: "var(--bg-canvas)" }}
+        style={{ backgroundColor: "rgba(17, 17, 27, 0.72)" }}
       >
         <div
           className="relative"
@@ -234,7 +236,7 @@ export function TimelinePanel({
               style={{
                 width: TRACK_HEADER_WIDTH,
                 height: TIME_RULER_HEIGHT,
-                backgroundColor: "var(--bg-panel)",
+                backgroundColor: "rgba(24, 24, 37, 0.92)",
                 borderColor: "var(--border-subtle)",
               }}
             >
@@ -318,10 +320,9 @@ export function TimelinePanel({
             className="pointer-events-none absolute top-0 bottom-0 z-[20]"
             style={{
               left: TRACK_HEADER_WIDTH + currentTime * safeZoom,
-              width: 1,
-              backgroundColor: "var(--accent-blue)",
-              boxShadow:
-                "0 0 6px color-mix(in srgb, var(--accent-blue) 60%, transparent)",
+              width: 2,
+              backgroundColor: "var(--accent-crimson)",
+              boxShadow: "0 0 8px rgba(225, 29, 72, 0.7)",
             }}
           />
 
@@ -334,12 +335,37 @@ export function TimelinePanel({
               className="pointer-events-none absolute top-0 bottom-0 z-[19]"
               style={{
                 left: TRACK_HEADER_WIDTH + guide * safeZoom,
-                borderLeft: "1px dashed var(--accent-amber)",
-                opacity: 0.9,
+                borderLeft: "1px dashed var(--accent-crimson-soft)",
+                opacity: 0.95,
               }}
             />
           ))}
         </div>
+      </div>
+
+      {/* Add Video / Audio Track bar */}
+      <div
+        className="glass-header flex shrink-0 items-center gap-2 border-t px-2.5 py-1"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <button
+          type="button"
+          disabled={!manifest}
+          onClick={() => addVideoTrack()}
+          className="glass-pill inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <Film className="h-3 w-3" aria-hidden="true" />
+          <span>+ Add Video Track</span>
+        </button>
+        <button
+          type="button"
+          disabled={!manifest}
+          onClick={() => addAudioTrack()}
+          className="glass-pill inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+        >
+          <Music className="h-3 w-3" aria-hidden="true" />
+          <span>+ Add Audio Track</span>
+        </button>
       </div>
 
       {footer}

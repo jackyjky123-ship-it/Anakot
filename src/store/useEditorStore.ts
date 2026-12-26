@@ -214,6 +214,23 @@ export interface NewKeyframeInput {
   easing?: EasingType;
 }
 
+export interface MediaBinAsset {
+  id: string;
+  name: string;
+  sourcePath: string;
+  relativePath?: string;
+  mediaKind: "video" | "image" | "sound";
+  duration: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  waveformPeaks?: number[];
+  addedAt: string;
+}
+
+export type RightPanelTab = "chat" | "inspector" | "advanced";
+export type TextPresetKind = "heading" | "caption" | "lower_third" | "callout";
+
 export interface EditorState {
   // Project data
   manifest: ProjectManifest | null;
@@ -287,6 +304,15 @@ export interface EditorState {
   loop: boolean;
   volume: number;
   muted: boolean;
+  playbackRate: number;
+
+  // Media bin & studio panel coordination
+  mediaBin: MediaBinAsset[];
+  lastImportError: string | null;
+  rightPanelTab: RightPanelTab;
+  rightPanelOpenNonce: number;
+  pendingAiPrompt: { text: string; nonce: number } | null;
+  pendingOpenCodeFile: { path: string; nonce: number } | null;
 
   // Project lifecycle
   loadProject: (manifest: ProjectManifest) => void;
@@ -306,6 +332,37 @@ export interface EditorState {
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setMuted: (muted: boolean) => void;
+  setPlaybackRate: (rate: number) => void;
+  shuttleReverse: () => void;
+  shuttlePause: () => void;
+  shuttleForward: () => void;
+
+  // Media bin, text presets & panel coordination
+  importMediaToBin: (
+    sourcePath: string,
+    mediaKind: "video" | "image" | "sound"
+  ) => Promise<MediaBinAsset | null>;
+  addBinAssetToTimeline: (
+    asset: MediaBinAsset,
+    opts?: { atTime?: number; channel?: number }
+  ) => Clip | null;
+  removeBinAsset: (assetId: string) => void;
+  addTextPreset: (
+    preset: TextPresetKind,
+    opts?: { atTime?: number }
+  ) => Clip | null;
+  addVideoTrack: (name?: string) => Track | null;
+  addAudioTrack: (name?: string) => Track | null;
+  moveClipAndChannel: (
+    clipId: string,
+    newStart: number,
+    channel: number
+  ) => void;
+  setRightPanelTab: (tab: RightPanelTab, opts?: { openPanel?: boolean }) => void;
+  requestAiPrompt: (text: string) => void;
+  clearPendingAiPrompt: () => void;
+  requestOpenCodeFile: (path: string) => void;
+  clearPendingOpenCodeFile: () => void;
 
   // UI tool state
   setToolMode: (mode: ToolMode) => void;
@@ -557,6 +614,13 @@ function createInitialData() {
     loop: false,
     volume: 1,
     muted: false,
+    playbackRate: 1,
+    mediaBin: [] as MediaBinAsset[],
+    lastImportError: null as string | null,
+    rightPanelTab: "chat" as RightPanelTab,
+    rightPanelOpenNonce: 0,
+    pendingAiPrompt: null as { text: string; nonce: number } | null,
+    pendingOpenCodeFile: null as { path: string; nonce: number } | null,
   };
 }
 
@@ -895,8 +959,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     play: () => set({ isPlaying: true }),
     pause: () => set({ isPlaying: false }),
     togglePlayback: () =>
-      set((state) => ({ isPlaying: !state.isPlaying })),
-    stop: () => set({ isPlaying: false, currentTime: 0 }),
+      set((state) => ({
+        isPlaying: !state.isPlaying,
+        playbackRate: state.isPlaying ? state.playbackRate : 1,
+      })),
+    stop: () => set({ isPlaying: false, currentTime: 0, playbackRate: 1, playbackReverse: false }),
 
     setLoop: (loop) => set({ loop }),
     toggleLoop: () => set((state) => ({ loop: !state.loop })),
@@ -908,6 +975,390 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     },
     toggleMute: () => set((state) => ({ muted: !state.muted })),
     setMuted: (muted) => set({ muted }),
+
+    setPlaybackRate: (rate) => {
+      const safe = Number.isFinite(rate) && rate !== 0 ? Math.min(4, Math.max(-4, rate)) : 1;
+      set({
+        playbackRate: Math.abs(safe),
+        playbackReverse: safe < 0,
+      });
+    },
+
+    shuttleReverse: () =>
+      set((state) => {
+        if (!state.isPlaying || !state.playbackReverse) {
+          return { isPlaying: true, playbackReverse: true, playbackRate: 1 };
+        }
+        const nextRate = state.playbackRate < 2 ? 2 : state.playbackRate < 4 ? 4 : 4;
+        return { isPlaying: true, playbackReverse: true, playbackRate: nextRate };
+      }),
+
+    shuttlePause: () =>
+      set({ isPlaying: false, playbackReverse: false, playbackRate: 1 }),
+
+    shuttleForward: () =>
+      set((state) => {
+        if (!state.isPlaying || state.playbackReverse) {
+          return { isPlaying: true, playbackReverse: false, playbackRate: 1 };
+        }
+        const nextRate = state.playbackRate < 2 ? 2 : state.playbackRate < 4 ? 4 : 4;
+        return { isPlaying: true, playbackReverse: false, playbackRate: nextRate };
+      }),
+
+    setRightPanelTab: (tab, opts) =>
+      set((state) => ({
+        rightPanelTab: tab,
+        rightPanelOpenNonce: opts?.openPanel
+          ? state.rightPanelOpenNonce + 1
+          : state.rightPanelOpenNonce,
+      })),
+
+    requestAiPrompt: (text) =>
+      set((state) => ({
+        rightPanelTab: "chat",
+        rightPanelOpenNonce: state.rightPanelOpenNonce + 1,
+        pendingAiPrompt: {
+          text,
+          nonce: (state.pendingAiPrompt?.nonce ?? 0) + 1,
+        },
+      })),
+
+    clearPendingAiPrompt: () => set({ pendingAiPrompt: null }),
+
+    requestOpenCodeFile: (path) =>
+      set((state) => ({
+        rightPanelTab: "advanced",
+        rightPanelOpenNonce: state.rightPanelOpenNonce + 1,
+        pendingOpenCodeFile: {
+          path,
+          nonce: (state.pendingOpenCodeFile?.nonce ?? 0) + 1,
+        },
+      })),
+
+    clearPendingOpenCodeFile: () => set({ pendingOpenCodeFile: null }),
+
+    moveClipAndChannel: (clipId, newStart, channel) => {
+      const state = get();
+      if (!state.manifest) return;
+      const entry = editableClip(state.manifest, clipId);
+      if (!entry) return;
+      const clampedStart =
+        Number.isFinite(newStart) && newStart >= 0 ? newStart : 0;
+      const movedHorizontal = moveClipPure(entry.clip, clampedStart);
+      const clipsAfterMove = [...state.manifest.clips];
+      clipsAfterMove[entry.index] = movedHorizontal;
+      const withHorizontal: ProjectManifest = {
+        ...state.manifest,
+        clips: clipsAfterMove,
+      };
+      const withChannel = moveClipToChannelPure(withHorizontal, clipId, channel);
+      commitNormalizedManifest(withChannel);
+    },
+
+    importMediaToBin: async (sourcePath, mediaKind) => {
+      const initial = get();
+      if (!initial.manifest) {
+        set({ lastImportError: "Open or create a project before importing media." });
+        return null;
+      }
+      set({ lastImportError: null });
+      const targetKind: TrackKind = mediaKind === "sound" ? "voice" : "b_cut";
+      let metadata: MediaMetadata;
+      try {
+        metadata = await importMedia(
+          initial.projectRoot || initial.manifest.rootDir,
+          sourcePath,
+          targetKind
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : `Could not import ${sourcePath.split(/[\\/]/).pop() || sourcePath}`;
+        set({ lastImportError: msg });
+        return null;
+      }
+      const assetPath = metadata.assetPath || sourcePath;
+      const inferredKind: "video" | "image" | "sound" =
+        mediaKind === "sound"
+          ? "sound"
+          : mediaKind === "image"
+            ? "image"
+            : metadata.hasVideo === false && metadata.hasAudio
+              ? "sound"
+              : "video";
+      const asset: MediaBinAsset = {
+        id: generateId("asset"),
+        name: metadata.fileName || sourcePath.split(/[\\/]/).pop() || "Media",
+        sourcePath: assetPath,
+        relativePath: metadata.relativePath,
+        mediaKind: inferredKind,
+        duration:
+          Number.isFinite(metadata.duration) && metadata.duration > 0
+            ? metadata.duration
+            : inferredKind === "image"
+              ? 4
+              : 5,
+        width: metadata.width,
+        height: metadata.height,
+        fps: metadata.fps,
+        waveformPeaks: metadata.waveformPeaks,
+        addedAt: new Date().toISOString(),
+      };
+      set((state) => {
+        const exists = state.mediaBin.some(
+          (item) => item.sourcePath === asset.sourcePath
+        );
+        return exists
+          ? state
+          : { mediaBin: [asset, ...state.mediaBin] };
+      });
+      return asset;
+    },
+
+    addBinAssetToTimeline: (asset, opts) => {
+      const state = get();
+      if (!state.manifest) return null;
+      const stripType: "movie" | "image" | "sound" =
+        asset.mediaKind === "sound"
+          ? "sound"
+          : asset.mediaKind === "image"
+            ? "image"
+            : "movie";
+      const metadata: MediaMetadata = {
+        assetPath: asset.sourcePath,
+        relativePath: asset.relativePath ?? asset.sourcePath,
+        fileName: asset.name,
+        kind: asset.mediaKind === "sound" ? "voice" : "b_cut",
+        duration: asset.duration,
+        width: asset.width,
+        height: asset.height,
+        fps: asset.fps,
+        hasAudio: asset.mediaKind !== "image",
+        hasVideo: asset.mediaKind !== "sound",
+        waveformPeaks: asset.waveformPeaks,
+      };
+      // Prefer an unlocked voice track when placing audio assets without an explicit target channel.
+      let startChannel = opts?.channel;
+      let preferredTrackKind: TrackKind = "channel";
+      if (stripType === "sound" && startChannel === undefined) {
+        const unlockedVoice = state.manifest.tracks.find(
+          (t) => t.kind === "voice" && !t.locked
+        );
+        if (unlockedVoice) {
+          startChannel = channelOfTrack(unlockedVoice, state.manifest.tracks);
+          preferredTrackKind = "voice";
+        }
+      }
+      const result = createMediaStrip(state.manifest, stripType, {
+        atTime: opts?.atTime ?? state.currentTime,
+        startChannel,
+        trackKind: preferredTrackKind,
+        metadata,
+        sourcePath: asset.sourcePath,
+      });
+      if (!result) return null;
+      const committed = commitNormalizedManifest(result.manifest, {
+        selectedClipIds: [result.clip.id],
+        activeClipId: result.clip.id,
+        selectedKeyframe: null,
+      });
+      if (!committed) return null;
+      return (
+        get().manifest?.clips.find((clip) => clip.id === result.clip.id) ??
+        result.clip
+      );
+    },
+
+    removeBinAsset: (assetId) =>
+      set((state) => ({
+        mediaBin: state.mediaBin.filter((item) => item.id !== assetId),
+      })),
+
+    addTextPreset: (preset, opts) => {
+      const state = get();
+      if (!state.manifest) return null;
+      // Note: layoutText (compositor.ts) & FFmpeg drawtext (filter_graph.rs) anchor
+      // valign="bottom" at frameHeight - totalHeight and valign="top" at 0, then add
+      // transform.y. Use negative y for bottom safe margins and positive y for top.
+      const configs: Record<
+        TextPresetKind,
+        {
+          name: string;
+          text: string;
+          duration: number;
+          size: number;
+          color: string;
+          align: "left" | "center" | "right";
+          valign: "top" | "middle" | "bottom";
+          bold: boolean;
+          boxEnabled: boolean;
+          boxColor: string;
+          x: number;
+          y: number;
+        }
+      > = {
+        heading: {
+          name: "Heading",
+          text: "Your Headline Here",
+          duration: 4,
+          size: 76,
+          color: "#FFFFFF",
+          align: "center",
+          valign: "middle",
+          bold: true,
+          boxEnabled: false,
+          boxColor: "#11111B",
+          x: 0,
+          y: 0,
+        },
+        caption: {
+          name: "Caption",
+          text: "Clean caption subtitle line",
+          duration: 3.5,
+          size: 44,
+          color: "#FFFFFF",
+          align: "center",
+          valign: "bottom",
+          bold: true,
+          boxEnabled: true,
+          boxColor: "#11111B",
+          x: 0,
+          y: -90,
+        },
+        lower_third: {
+          name: "Lower Third",
+          text: "Speaker Name — Creative Director",
+          duration: 4.5,
+          size: 38,
+          color: "#CDD6F4",
+          align: "left",
+          valign: "bottom",
+          bold: true,
+          boxEnabled: true,
+          boxColor: "#181825",
+          x: 96,
+          y: -110,
+        },
+        callout: {
+          name: "Callout",
+          text: "KEY TAKEAWAY",
+          duration: 3,
+          size: 48,
+          color: "#F38BA8",
+          align: "center",
+          valign: "top",
+          bold: true,
+          boxEnabled: true,
+          boxColor: "#1E1E2E",
+          x: 0,
+          y: 90,
+        },
+      };
+      const cfg = configs[preset];
+      const result = createTextStrip(state.manifest, {
+        atTime: opts?.atTime ?? state.currentTime,
+        duration: cfg.duration,
+        text: cfg.text,
+      });
+      if (!result) return null;
+      const styledClip: Clip = {
+        ...result.clip,
+        name: cfg.name,
+        transform: {
+          ...result.clip.transform,
+          x: cfg.x,
+          y: cfg.y,
+        },
+        text: {
+          ...(result.clip.text ?? {
+            text: cfg.text,
+            size: cfg.size,
+            color: cfg.color,
+            align: cfg.align,
+          }),
+          text: cfg.text,
+          size: cfg.size,
+          color: cfg.color,
+          align: cfg.align,
+          valign: cfg.valign,
+          bold: cfg.bold,
+          boxEnabled: cfg.boxEnabled,
+          boxColor: cfg.boxColor,
+          boxMargin: 18,
+          shadow: { dx: 0, dy: 4, blur: 12, color: "rgba(0,0,0,0.65)" },
+        },
+      };
+      const nextManifest: ProjectManifest = {
+        ...result.manifest,
+        clips: result.manifest.clips.map((c) =>
+          c.id === styledClip.id ? styledClip : c
+        ),
+      };
+      const committed = commitNormalizedManifest(nextManifest, {
+        selectedClipIds: [styledClip.id],
+        activeClipId: styledClip.id,
+        selectedKeyframe: null,
+      });
+      if (!committed) return null;
+      return (
+        get().manifest?.clips.find((clip) => clip.id === styledClip.id) ??
+        styledClip
+      );
+    },
+
+    addVideoTrack: (name) => {
+      const state = get();
+      if (!state.manifest) return null;
+      const videoCount = state.manifest.tracks.filter(
+        (t) => t.kind !== "voice"
+      ).length;
+      const result = addChannelToManifest(state.manifest);
+      const trackName = name?.trim() || `Video ${videoCount + 1}`;
+      const nextManifest: ProjectManifest = {
+        ...result.manifest,
+        tracks: result.manifest.tracks.map((t) =>
+          t.id === result.track.id ? { ...t, name: trackName } : t
+        ),
+      };
+      if (!commitNormalizedManifest(nextManifest)) return null;
+      return (
+        get().manifest?.tracks.find((t) => t.id === result.track.id) ??
+        { ...result.track, name: trackName }
+      );
+    },
+
+    addAudioTrack: (name) => {
+      const state = get();
+      if (!state.manifest) return null;
+      const audioCount = state.manifest.tracks.filter(
+        (t) => t.kind === "voice"
+      ).length;
+      const maxOrder = state.manifest.tracks.reduce(
+        (max, t) => Math.max(max, t.order),
+        -1
+      );
+      const trackName = name?.trim() || `Audio ${audioCount + 1}`;
+      const newTrack: Track = {
+        id: generateId("track"),
+        kind: "voice",
+        name: trackName,
+        muted: false,
+        hidden: false,
+        locked: false,
+        order: maxOrder + 1,
+      };
+      const nextManifest: ProjectManifest = {
+        ...state.manifest,
+        tracks: [...state.manifest.tracks, newTrack],
+      };
+      if (!commitNormalizedManifest(nextManifest)) return null;
+      return (
+        get().manifest?.tracks.find((t) => t.id === newTrack.id) ?? newTrack
+      );
+    },
 
     setToolMode: (mode) => set({ toolMode: mode }),
     toggleMagnet: (enabled) =>
@@ -1835,6 +2286,40 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedKeyframe: null,
       });
       if (!committed) return null;
+      // Also surface imported media in the Media Bin for reuse.
+      const binAssetPath = metadata.assetPath || sourcePath;
+      const binKind: "video" | "image" | "sound" =
+        stripType === "sound"
+          ? "sound"
+          : stripType === "image"
+            ? "image"
+            : "video";
+      set((state) => {
+        if (state.mediaBin.some((item) => item.sourcePath === binAssetPath)) {
+          return state;
+        }
+        return {
+          mediaBin: [
+            {
+              id: generateId("asset"),
+              name:
+                metadata.fileName ||
+                binAssetPath.split(/[\\/]/).pop() ||
+                "Media",
+              sourcePath: binAssetPath,
+              relativePath: metadata.relativePath,
+              mediaKind: binKind,
+              duration: metadata.duration || 5,
+              width: metadata.width,
+              height: metadata.height,
+              fps: metadata.fps,
+              waveformPeaks: metadata.waveformPeaks,
+              addedAt: new Date().toISOString(),
+            },
+            ...state.mediaBin,
+          ],
+        };
+      });
       return (
         get().manifest?.clips.find((clip) => clip.id === result.clip.id) ??
         result.clip

@@ -381,10 +381,13 @@ describe("VideoStage & PreviewPanel", () => {
     });
   });
 
-  it("renders header zoom controls, canvas HUD and viewport tool rail", () => {
-    loadProject([makeClip({ duration: 5 })], { width: 1920, height: 1080, fps: 30 });
-    const onFocusTransformField = vi.fn();
-    render(<PreviewPanel onFocusTransformField={onFocusTransformField} />);
+  it("renders header zoom controls, canvas HUD, and direct click-to-select with scale handles", () => {
+    loadProject([makeClip({ id: "clip-1", duration: 5 })], {
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    });
+    render(<PreviewPanel />);
 
     const zoomGroup = screen.getByRole("group", { name: "Preview zoom" });
     expect(within(zoomGroup).getByRole("button", { name: "Fit" })).toBeInTheDocument();
@@ -396,41 +399,16 @@ describe("VideoStage & PreviewPanel", () => {
     expect(hud).toHaveTextContent("30 fps");
     expect(hud).toHaveTextContent(/active/);
 
-    const rail = screen.getByRole("toolbar", { name: "Viewport tools" });
-    const selectBtn = within(rail).getByRole("button", { name: "Select" });
-    const moveBtn = within(rail).getByRole("button", { name: "Move" });
-    const rotateBtn = within(rail).getByRole("button", { name: "Rotate" });
-    const scaleBtn = within(rail).getByRole("button", { name: "Scale" });
-    const splitBtn = within(rail).getByRole("button", { name: "Split" });
-
-    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(splitBtn);
-    expect(useEditorStore.getState().toolMode).toBe("split");
-    expect(splitBtn).toHaveAttribute("aria-pressed", "true");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(selectBtn);
-    expect(useEditorStore.getState().toolMode).toBe("select");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(moveBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("x");
-    expect(moveBtn).toHaveAttribute("aria-pressed", "true");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
-    expect(useEditorStore.getState().toolMode).toBe("select");
-
-    fireEvent.click(rotateBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("rotation");
-    expect(rotateBtn).toHaveAttribute("aria-pressed", "true");
-    expect(moveBtn).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(scaleBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("scale");
-    expect(scaleBtn).toHaveAttribute("aria-pressed", "true");
-    expect(rotateBtn).toHaveAttribute("aria-pressed", "false");
+    // Clicking on the preview canvas directly selects the active visual clip and shows scale handles.
+    const canvas = screen.getByTestId("preview-canvas");
+    fireEvent.mouseDown(canvas, { clientX: 100, clientY: 100 });
+    fireEvent.mouseUp(window);
+    expect(useEditorStore.getState().selectedClipIds).toContain("clip-1");
+    expect(screen.getByTestId("preview-transform-handles")).toBeInTheDocument();
+    expect(screen.getByTestId("scale-handle-se")).toBeInTheDocument();
   });
 
-  it("supports the Blender-style View dropdown menu and Overlays toggle button", () => {
+  it("toggles overlays, zoom, and safe zones directly from the clean Preview header", () => {
     loadProject([makeClip({ duration: 5 })], { width: 1920, height: 1080, fps: 30 });
     render(<PreviewPanel />);
 
@@ -443,24 +421,16 @@ describe("VideoStage & PreviewPanel", () => {
     expect(overlaysBtn).toHaveAttribute("aria-pressed", "false");
     expect(frame).toHaveAttribute("data-overlays", "false");
 
-    // Open View menu and toggle Zoom 50%, Safe Areas, Show Overlays, Metadata HUD
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Zoom 50%" }));
+    const zoomGroup = screen.getByRole("group", { name: "Preview zoom" });
+    fireEvent.click(within(zoomGroup).getByRole("button", { name: "50%" }));
     expect(frame).toHaveAttribute("data-zoom", "50");
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Safe Areas" }));
+    fireEvent.click(screen.getByRole("button", { name: /Safe zones/i }));
     expect(frame).toHaveAttribute("data-safe-zones", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Show Overlays" }));
+    fireEvent.click(overlaysBtn);
     expect(frame).toHaveAttribute("data-overlays", "true");
     expect(overlaysBtn).toHaveAttribute("aria-pressed", "true");
-
-    expect(screen.getByTestId("preview-diagnostics")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Metadata HUD" }));
-    expect(screen.queryByTestId("preview-diagnostics")).not.toBeInTheDocument();
   });
 
   it("omits the transport bar when hideTransport is set while keeping header zoom", () => {
@@ -1075,5 +1045,106 @@ describe("ExportModal", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/CRF/i);
     });
     expect(mockExportVideo).not.toHaveBeenCalled();
+  });
+});
+
+describe("VideoStage direct manipulation (Round 1 regressions)", () => {
+  it("commits exactly ONE undo entry for multi-move drag & scale, guards locked clips, and positions handles on transformed bounds", () => {
+    loadProject(
+      [
+        makeClip({
+          id: "c-bottom",
+          trackId: "track-acut",
+          kind: "a_cut",
+          timelineStart: 0,
+          duration: 5,
+          transform: { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 1 },
+        }),
+        makeClip({
+          id: "c-top",
+          trackId: "track-bcut",
+          kind: "b_cut",
+          timelineStart: 0,
+          duration: 5,
+          transform: { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 1 },
+        }),
+      ],
+      { width: 1920, height: 1080 }
+    );
+    useEditorStore.getState().selectClip("c-bottom");
+    render(<VideoStage showOverlays />);
+
+    // Scale handles are positioned around the 50%-scaled clip bounds (25%..75%), not outer corners!
+    const nw = screen.getByTestId("scale-handle-nw");
+    const se = screen.getByTestId("scale-handle-se");
+    expect(nw.style.left).toBe("25%");
+    expect(nw.style.top).toBe("25%");
+    expect(se.style.left).toBe("75%");
+    expect(se.style.top).toBe("75%");
+
+    // Multi-step drag on canvas hits topmost channel (c-top) and commits ONE undo entry
+    const canvas = screen.getByTestId("preview-canvas");
+    canvas.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 960,
+        bottom: 540,
+        width: 960,
+        height: 540,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const historyBefore = useEditorStore.getState().history.past.length;
+    fireEvent.mouseDown(canvas, { clientX: 480, clientY: 270 });
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["c-top"]);
+    fireEvent.mouseMove(window, { clientX: 490, clientY: 275 });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 280 });
+    fireEvent.mouseMove(window, { clientX: 520, clientY: 290 });
+    // Nothing committed to Undo history yet during drag
+    expect(useEditorStore.getState().history.past.length).toBe(historyBefore);
+    fireEvent.mouseUp(window);
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBefore + 1
+    );
+    const movedTop = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top");
+    expect(movedTop?.transform.x).toBe(80);
+    expect(movedTop?.transform.y).toBe(40);
+
+    // Multi-step scale handle commits ONE undo entry on pointerup
+    const historyBeforeScale = useEditorStore.getState().history.past.length;
+    const seHandle = screen.getByTestId("scale-handle-se");
+    fireEvent.pointerDown(seHandle, { clientX: 500, clientY: 300 });
+    fireEvent.pointerMove(window, { clientX: 520, clientY: 320 });
+    fireEvent.pointerMove(window, { clientX: 565, clientY: 365 });
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBeforeScale
+    );
+    fireEvent.pointerUp(window);
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBeforeScale + 1
+    );
+
+    // Locking the clip hides scale handles and prevents dragging
+    act(() => {
+      useEditorStore.getState().setClipLocked("c-top", true);
+    });
+    expect(
+      screen.queryByTestId("preview-transform-handles")
+    ).not.toBeInTheDocument();
+    const xBeforeLockedDrag = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top")?.transform.x;
+    fireEvent.mouseDown(canvas, { clientX: 480, clientY: 270 });
+    fireEvent.mouseMove(window, { clientX: 600, clientY: 350 });
+    fireEvent.mouseUp(window);
+    const xAfterLockedDrag = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top")?.transform.x;
+    expect(xAfterLockedDrag).toBe(xBeforeLockedDrag);
   });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   CSSProperties,
+  DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
 } from "react";
@@ -11,7 +12,11 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEditorStore } from "../../store/useEditorStore";
+import {
+  useEditorStore,
+  type MediaBinAsset,
+} from "../../store/useEditorStore";
+import { MEDIA_DRAG_MIME } from "../media/MediaBinTab";
 import type { Clip, ToolMode, Track } from "../../types/project";
 import {
   CLIP_HEIGHT,
@@ -117,9 +122,11 @@ export function TrackRow({
   const withHistory = useEditorStore((s) => s.withHistory);
   const clearSelection = useEditorStore((s) => s.clearSelection);
   const renameTrack = useEditorStore((s) => s.renameTrack);
+  const addBinAssetToTimeline = useEditorStore((s) => s.addBinAssetToTimeline);
 
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(track.name);
+  const [mediaDragOver, setMediaDragOver] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -174,7 +181,42 @@ export function TrackRow({
   }, 0);
   const laneHeight = TRACK_LANE_PADDING * 2 + CLIP_HEIGHT + maxLaneExtra;
   const gridSize = Math.max(8, computeTickInterval(safeZoom) * safeZoom);
-  const activeDropHighlight = isDropTarget && !track.locked;
+  const activeDropHighlight = (isDropTarget || mediaDragOver) && !track.locked;
+
+  const handleLaneDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (track.locked) return;
+    if (event.dataTransfer.types.includes(MEDIA_DRAG_MIME)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      if (!mediaDragOver) setMediaDragOver(true);
+    }
+  };
+
+  const handleLaneDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setMediaDragOver(false);
+    }
+  };
+
+  const handleLaneDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    setMediaDragOver(false);
+    if (track.locked) return;
+    const raw = event.dataTransfer.getData(MEDIA_DRAG_MIME);
+    if (!raw) return;
+    event.preventDefault();
+    try {
+      const asset = JSON.parse(raw) as MediaBinAsset;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const offsetX = Math.max(0, event.clientX - rect.left);
+      const dropTime = Number((offsetX / safeZoom).toFixed(3));
+      addBinAssetToTimeline(asset, {
+        atTime: dropTime,
+        channel: channelNumber,
+      });
+    } catch {
+      // ignore malformed drop payloads
+    }
+  };
 
   return (
     <div
@@ -190,7 +232,9 @@ export function TrackRow({
         className="sticky left-0 z-30 flex shrink-0 items-center gap-1 border-r pr-1.5 pl-1"
         style={{
           width: TRACK_HEADER_WIDTH,
-          backgroundColor: track.hidden ? "var(--bg-canvas)" : "var(--bg-panel)",
+          backgroundColor: track.hidden
+            ? "rgba(17, 17, 27, 0.85)"
+            : "rgba(24, 24, 37, 0.90)",
           borderColor: "var(--border-subtle)",
           borderBottom: "1px solid var(--border-subtle)",
         }}
@@ -304,18 +348,21 @@ export function TrackRow({
           width: timelineWidth,
           height: laneHeight,
           backgroundColor: activeDropHighlight
-            ? "color-mix(in srgb, var(--accent-blue) 14%, var(--bg-panel))"
+            ? "rgba(225, 29, 72, 0.16)"
             : track.hidden
-              ? "var(--bg-canvas)"
-              : "var(--bg-panel)",
+              ? "rgba(17, 17, 27, 0.80)"
+              : "rgba(24, 24, 37, 0.56)",
           borderBottom: "1px solid var(--border-subtle)",
           boxShadow: activeDropHighlight
-            ? "inset 0 0 0 1.5px var(--accent-blue)"
+            ? "inset 0 0 0 1.5px var(--accent-crimson)"
             : undefined,
           backgroundImage:
-            "linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 50%, transparent) 1px, transparent 1px)",
+            "linear-gradient(to right, rgba(205, 214, 244, 0.05) 1px, transparent 1px)",
           backgroundSize: `${gridSize}px 100%`,
         }}
+        onDragOver={handleLaneDragOver}
+        onDragLeave={handleLaneDragLeave}
+        onDrop={handleLaneDrop}
         onMouseDown={(e) => {
           if (e.target === e.currentTarget && toolMode === "select") {
             clearSelection();

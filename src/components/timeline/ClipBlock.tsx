@@ -5,14 +5,19 @@ import type {
 } from "react";
 import {
   AudioLines,
+  Copy,
   Diamond,
   Film,
   Image,
   Lock,
   Palette,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Type,
+  Unlock,
+  Volume2,
   VolumeX,
   Wand2,
 } from "lucide-react";
@@ -336,6 +341,11 @@ export function ClipBlock({
   const moveClipToChannel = useEditorStore((s) => s.moveClipToChannel);
   const trimClip = useEditorStore((s) => s.trimClip);
   const splitClip = useEditorStore((s) => s.splitClip);
+  const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
+  const duplicateSelected = useEditorStore((s) => s.duplicateSelected);
+  const deleteSelected = useEditorStore((s) => s.deleteSelected);
+  const rippleDeleteSelected = useEditorStore((s) => s.rippleDeleteSelected);
+  const setClipLocked = useEditorStore((s) => s.setClipLocked);
   const updateClip = useEditorStore((s) => s.updateClip);
   const snapSettings = useEditorStore((s) => s.snapSettings);
   const markers = useEditorStore((s) => s.manifest?.markers);
@@ -349,8 +359,26 @@ export function ClipBlock({
   } | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(clip.name);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const didDragRef = useRef(false);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!isRenaming) return;
@@ -623,21 +651,27 @@ export function ClipBlock({
       }}
       onMouseDown={handleMouseDown}
       onClick={handleClick}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!selected) selectClip(clip.id);
+        setContextMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
       <div
-        className="relative flex flex-col justify-center overflow-hidden rounded-[4px] border pl-3 pr-1.5"
+        className="relative flex flex-col justify-center overflow-hidden rounded-[6px] border pl-3 pr-1.5 backdrop-blur-sm"
         style={{
           height: CLIP_HEIGHT,
           backgroundColor: appearance.backgroundColor,
           backgroundImage: appearance.backgroundImage,
           borderColor: selected
-            ? "var(--accent-amber)"
-            : `color-mix(in srgb, ${appearance.borderBase} 55%, transparent)`,
+            ? "var(--accent-crimson-hover)"
+            : `color-mix(in srgb, ${appearance.borderBase} 55%, rgba(205, 214, 244, 0.14))`,
           borderWidth: selected ? 1.5 : 1,
           borderStyle: "solid",
           boxShadow: selected
-            ? "0 0 0 1px color-mix(in srgb, var(--accent-amber) 45%, transparent), 0 0 14px color-mix(in srgb, var(--accent-amber) 32%, transparent)"
-            : "inset 0 1px 0 color-mix(in srgb, white 8%, transparent)",
+            ? "0 0 0 1px rgba(225, 29, 72, 0.55), 0 0 16px rgba(225, 29, 72, 0.35)"
+            : "inset 0 1px 0 rgba(255, 255, 255, 0.10)",
         }}
       >
         <span
@@ -881,6 +915,115 @@ export function ClipBlock({
           ))}
         </div>
       )}
+
+      {contextMenu ? (
+        <div
+          role="menu"
+          aria-label={`Clip actions for ${clip.name}`}
+          data-testid={`clip-context-menu-${clip.id}`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="glass-popover fixed z-50 min-w-[188px] rounded-[var(--radius-md)] p-1"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLocked}
+            onClick={() => {
+              setContextMenu(null);
+              splitAtPlayhead();
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] disabled:opacity-40"
+          >
+            <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">Split at Playhead</span>
+            <span className="text-[10px] text-[var(--text-muted)]">S</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLocked}
+            onClick={() => {
+              setContextMenu(null);
+              duplicateSelected();
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] disabled:opacity-40"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">Duplicate</span>
+            <span className="text-[10px] text-[var(--text-muted)]">Ctrl+D</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLocked}
+            onClick={() => {
+              setContextMenu(null);
+              updateClip(clip.id, { muted: !clip.muted });
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)] disabled:opacity-40"
+          >
+            {clip.muted ? (
+              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span className="flex-1">{clip.muted ? "Unmute" : "Mute"}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setContextMenu(null);
+              setClipLocked(clip.id, !clip.locked);
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
+          >
+            {clip.locked ? (
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span className="flex-1">{clip.locked ? "Unlock" : "Lock"}</span>
+          </button>
+          <div
+            role="separator"
+            className="my-1 h-px"
+            style={{ backgroundColor: "var(--border-subtle)" }}
+          />
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLocked}
+            onClick={() => {
+              setContextMenu(null);
+              rippleDeleteSelected();
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--accent-crimson-soft)] hover:bg-[var(--bg-surface)] disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">Ripple Delete</span>
+            <span className="text-[10px] text-[var(--text-muted)]">
+              Shift+Del
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={isLocked}
+            onClick={() => {
+              setContextMenu(null);
+              deleteSelected();
+            }}
+            className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-[var(--accent-crimson-soft)] hover:bg-[var(--bg-surface)] disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">Delete</span>
+            <span className="text-[10px] text-[var(--text-muted)]">Del</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,18 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  Crop,
-  Download,
-  Layers,
-  Maximize2,
-  Monitor,
-  MousePointer2,
-  Move,
-  RotateCw,
-  Scissors,
-} from "lucide-react";
+import { Crop, Download, Layers, Monitor } from "lucide-react";
 import { useEditorStore } from "../../store/useEditorStore";
-import type { ProjectManifest, ToolMode } from "../../types/project";
-import { MenuDropdown, type MenuDropdownItem } from "../layout/MenuDropdown";
+import type { ProjectManifest } from "../../types/project";
 import {
   VideoStage,
   findActiveClipsAtTime,
@@ -31,14 +20,17 @@ export interface PreviewPanelProps {
   aspectRatio?: AspectRatioOption;
   projectRoot?: string;
   overlayDir?: string;
-  writeOverlayFrame?: (filePath: string, pngBase64: string) => void | Promise<void>;
+  writeOverlayFrame?: (
+    filePath: string,
+    pngBase64: string
+  ) => void | Promise<void>;
   overlayFrameLimit?: number;
   onExported?: (outputPath: string) => void;
-  /** Hides the embedded transport bar when transport lives in the Sequencer. */
+  /** Hides the embedded transport bar when rendered elsewhere. */
   hideTransport?: boolean;
   /** When provided, the TopBar owns the Export trigger (hides inline Export). */
   onOpenExport?: () => void;
-  /** Focus a transform field in the Properties inspector. */
+  /** Focus a transform field in the Properties inspector (kept for API parity). */
   onFocusTransformField?: (field: "x" | "rotation" | "scale") => void;
   className?: string;
 }
@@ -60,16 +52,6 @@ const zoomOptions: ReadonlyArray<{ value: ZoomMode; label: string }> = [
   { value: "100", label: "100%" },
 ];
 
-type ViewportTool = "select" | "move" | "rotate" | "scale" | "split";
-
-interface ToolButton {
-  id: ViewportTool;
-  label: string;
-  icon: typeof MousePointer2;
-  active: boolean;
-  onSelect: () => void;
-}
-
 export function PreviewPanel({
   manifest: manifestProp,
   motionSources,
@@ -81,22 +63,15 @@ export function PreviewPanel({
   onExported,
   hideTransport = false,
   onOpenExport,
-  onFocusTransformField,
   className,
 }: PreviewPanelProps) {
   const storeManifest = useEditorStore((state) => state.manifest);
   const manifest = manifestProp === undefined ? storeManifest : manifestProp;
   const currentTime = useEditorStore((state) => state.currentTime);
-  const toolMode = useEditorStore((state) => state.toolMode);
-  const setToolMode = useEditorStore((state) => state.setToolMode);
 
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [showOverlays, setShowOverlays] = useState(true);
-  const [showMetadataHud, setShowMetadataHud] = useState(true);
-  const [activeTool, setActiveTool] = useState<ViewportTool>(
-    toolMode === "split" ? "split" : "select"
-  );
   const [exportOpen, setExportOpen] = useState(false);
   const [aspect, setAspect] = useState<AspectRatioOption>(
     aspectRatio ?? "project"
@@ -106,14 +81,6 @@ export function PreviewPanel({
   useEffect(() => {
     if (aspectRatio) setAspect(aspectRatio);
   }, [aspectRatio]);
-
-  useEffect(() => {
-    if (toolMode === "split") {
-      setActiveTool("split");
-    } else {
-      setActiveTool((prev) => (prev === "split" ? "select" : prev));
-    }
-  }, [toolMode]);
 
   const hudWidth =
     manifest && Number.isFinite(manifest.width) && manifest.width > 0
@@ -135,115 +102,11 @@ export function PreviewPanel({
     ).length;
   }, [manifest, currentTime]);
 
-  const selectTool = (mode: ToolMode) => setToolMode(mode);
-
-  const viewMenuItems = useMemo<MenuDropdownItem[]>(
-    () => [
-      {
-        kind: "action",
-        label: "Zoom Fit",
-        checked: zoom === "fit",
-        onSelect: () => setZoom("fit"),
-      },
-      {
-        kind: "action",
-        label: "Zoom 50%",
-        checked: zoom === "50",
-        onSelect: () => setZoom("50"),
-      },
-      {
-        kind: "action",
-        label: "Zoom 100%",
-        checked: zoom === "100",
-        onSelect: () => setZoom("100"),
-      },
-      { kind: "separator" },
-      {
-        kind: "action",
-        label: "Safe Areas",
-        checked: showSafeZones,
-        onSelect: () => setShowSafeZones((prev) => !prev),
-      },
-      {
-        kind: "action",
-        label: "Show Overlays",
-        checked: showOverlays,
-        onSelect: () => setShowOverlays((prev) => !prev),
-      },
-      {
-        kind: "action",
-        label: "Metadata HUD",
-        checked: showMetadataHud,
-        onSelect: () => setShowMetadataHud((prev) => !prev),
-      },
-    ],
-    [zoom, showSafeZones, showOverlays, showMetadataHud]
-  );
-
-  const tools: ToolButton[] = [
-    {
-      id: "select",
-      label: "Select",
-      icon: MousePointer2,
-      active: activeTool === "select",
-      onSelect: () => {
-        setActiveTool("select");
-        selectTool("select");
-      },
-    },
-    {
-      id: "move",
-      label: "Move",
-      icon: Move,
-      active: activeTool === "move",
-      onSelect: () => {
-        setActiveTool("move");
-        selectTool("select");
-        onFocusTransformField?.("x");
-      },
-    },
-    {
-      id: "rotate",
-      label: "Rotate",
-      icon: RotateCw,
-      active: activeTool === "rotate",
-      onSelect: () => {
-        setActiveTool("rotate");
-        selectTool("select");
-        onFocusTransformField?.("rotation");
-      },
-    },
-    {
-      id: "scale",
-      label: "Scale",
-      icon: Maximize2,
-      active: activeTool === "scale",
-      onSelect: () => {
-        setActiveTool("scale");
-        selectTool("select");
-        onFocusTransformField?.("scale");
-      },
-    },
-    {
-      id: "split",
-      label: "Split",
-      icon: Scissors,
-      active: activeTool === "split",
-      onSelect: () => {
-        setActiveTool("split");
-        selectTool("split");
-      },
-    },
-  ];
-
   const showInlineExport = !onOpenExport && !hideTransport;
 
   return (
     <section
       className={`@container flex h-full min-h-0 w-full flex-col overflow-hidden ${className ?? ""}`}
-      style={{
-        backgroundColor: "var(--bg-panel)",
-      }}
       aria-label="Video Preview"
       data-testid="preview-panel"
     >
@@ -251,34 +114,30 @@ export function PreviewPanel({
         {manifest?.name ?? "Untitled Project"}
       </span>
 
-      {/* Header / toolbar */}
+      {/* Clean frosted Preview header */}
       <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-2"
-        style={{
-          height: "var(--panel-header-h)",
-          backgroundColor: "var(--bg-surface)",
-          borderColor: "var(--border-subtle)",
-        }}
+        className="glass-header flex shrink-0 items-center justify-between gap-2 px-2.5"
+        style={{ height: "var(--panel-header-h)" }}
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <span
-            className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[4px] px-1.5 text-xs font-semibold"
+            className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold"
             style={{ color: "var(--text-primary)" }}
           >
             <Monitor
               className="h-3.5 w-3.5"
               aria-hidden="true"
-              style={{ color: "var(--accent-blue)" }}
+              style={{ color: "var(--accent-crimson-soft)" }}
             />
             Preview
           </span>
 
-          <MenuDropdown label="View" items={viewMenuItems} />
-
-          {/* Aspect ratio locks */}
           <div
-            className="flex items-center gap-0.5 rounded-[4px] p-0.5"
-            style={{ backgroundColor: "var(--bg-panel)" }}
+            className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5"
+            style={{
+              backgroundColor: "rgba(17, 17, 27, 0.55)",
+              borderColor: "var(--border-subtle)",
+            }}
             role="group"
             aria-label="Aspect ratio"
           >
@@ -289,9 +148,9 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-[var(--control-xs)] rounded-[3px] px-1.5 text-[11px] font-medium transition-colors",
+                    "h-5 rounded-[4px] px-1.5 text-[10.5px] font-semibold transition-all",
                     active
-                      ? "bg-[var(--accent-blue)] text-white"
+                      ? "glass-pill-active"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setAspect(option.value)}
@@ -311,14 +170,16 @@ export function PreviewPanel({
             aria-label="Toggle overlays"
             aria-pressed={showOverlays}
             title={
-              showOverlays ? "Hide preview overlays" : "Show preview overlays"
+              showOverlays
+                ? "Hide selection handles & overlays"
+                : "Show selection handles & overlays"
             }
             onClick={() => setShowOverlays((prev) => !prev)}
             className={[
-              "inline-flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[4px] transition-colors",
+              "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] transition-all",
               showOverlays
-                ? "bg-[var(--accent-blue)] text-white"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+                ? "glass-pill-active"
+                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
             <Layers className="h-3.5 w-3.5" aria-hidden="true" />
@@ -327,10 +188,10 @@ export function PreviewPanel({
           <button
             type="button"
             className={[
-              "inline-flex h-[var(--control-sm)] items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors",
+              "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all",
               showSafeZones
-                ? "bg-[var(--accent-blue)] text-white"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+                ? "glass-pill-active"
+                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={() => setShowSafeZones((prev) => !prev)}
             aria-pressed={showSafeZones}
@@ -341,8 +202,11 @@ export function PreviewPanel({
           </button>
 
           <div
-            className="flex items-center gap-0.5 rounded-[4px] p-0.5"
-            style={{ backgroundColor: "var(--bg-panel)" }}
+            className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5"
+            style={{
+              backgroundColor: "rgba(17, 17, 27, 0.55)",
+              borderColor: "var(--border-subtle)",
+            }}
             role="group"
             aria-label="Preview zoom"
           >
@@ -353,9 +217,9 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-[var(--control-xs)] rounded-[3px] px-1.5 text-[11px] font-medium transition-colors",
+                    "h-5 rounded-[4px] px-1.5 text-[10.5px] font-semibold transition-all",
                     active
-                      ? "bg-[var(--accent-blue)] text-white"
+                      ? "glass-pill-active"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setZoom(option.value)}
@@ -371,107 +235,68 @@ export function PreviewPanel({
           {showInlineExport ? (
             <button
               type="button"
-              className="inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-[4px] bg-[var(--accent-amber)] px-2.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:bg-[var(--accent-amber-hover)]"
-              style={{ color: "var(--bg-canvas)" }}
+              className="glass-cta inline-flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[11px] font-semibold"
               onClick={() => setExportOpen(true)}
               title="Export MP4 video"
             >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <Download className="h-3 w-3" aria-hidden="true" />
               Export
             </button>
           ) : null}
         </div>
       </header>
 
-      {/* Body: left tool rail + monitor stage */}
+      {/* Interactive preview stage */}
       <div
-        className="flex min-h-0 flex-1"
-        style={{ backgroundColor: "var(--bg-sunken)" }}
+        className="relative flex min-h-0 min-w-0 flex-1"
+        style={{ backgroundColor: "rgba(17, 17, 27, 0.72)" }}
       >
         <div
-          role="toolbar"
-          aria-label="Viewport tools"
-          aria-orientation="vertical"
-          className="flex w-8 shrink-0 flex-col items-center gap-1 border-r py-1.5"
+          className="pointer-events-none absolute left-2.5 top-2.5 z-10 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] tabular-nums"
           style={{
-            backgroundColor: "var(--bg-panel)",
+            backgroundColor: "rgba(24, 24, 37, 0.78)",
             borderColor: "var(--border-subtle)",
+            color: "var(--text-secondary)",
           }}
+          data-testid="preview-diagnostics"
         >
-          {tools.map((tool) => {
-            const Icon = tool.icon;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                aria-label={tool.label}
-                aria-pressed={tool.active}
-                title={tool.label}
-                onClick={tool.onSelect}
-                className={[
-                  "flex h-[var(--control-md)] w-[var(--control-md)] items-center justify-center rounded-[4px] transition-colors",
-                  tool.active
-                    ? "bg-[var(--accent-blue)] text-white"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
-                ].join(" ")}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            );
-          })}
+          <span
+            style={{
+              color: canvasAvailable
+                ? "var(--accent-crimson-soft)"
+                : "var(--text-muted)",
+            }}
+          >
+            {canvasAvailable ? "Canvas 2D" : "Canvas N/A"}
+          </span>
+          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+            ·
+          </span>
+          <span>
+            {hudWidth}×{hudHeight}
+          </span>
+          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+            ·
+          </span>
+          <span>{hudFps} fps</span>
+          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
+            ·
+          </span>
+          <span>{activeCount} active</span>
         </div>
 
-        <div className="relative flex min-h-0 min-w-0 flex-1">
-          {showMetadataHud ? (
-            <div
-              className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 font-mono text-[11px] tabular-nums"
-              style={{
-                backgroundColor:
-                  "color-mix(in srgb, var(--bg-panel) 88%, transparent)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
-              }}
-              data-testid="preview-diagnostics"
-            >
-              <span
-                style={{
-                  color: canvasAvailable
-                    ? "var(--track-motion)"
-                    : "var(--text-muted)",
-                }}
-              >
-                {canvasAvailable ? "Canvas 2D" : "Canvas N/A"}
-              </span>
-              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-                ·
-              </span>
-              <span>
-                {hudWidth}×{hudHeight}
-              </span>
-              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-                ·
-              </span>
-              <span>{hudFps} fps</span>
-              <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-                ·
-              </span>
-              <span>{activeCount} active</span>
-            </div>
-          ) : null}
-
-          <VideoStage
-            manifest={manifestProp}
-            motionSources={motionSources}
-            aspectRatio={aspect}
-            zoom={zoom}
-            showSafeZones={showSafeZones}
-            showOverlays={showOverlays}
-            onCanvasAvailabilityChange={setCanvasAvailable}
-          />
-        </div>
+        <VideoStage
+          manifest={manifestProp}
+          motionSources={motionSources}
+          aspectRatio={aspect}
+          zoom={zoom}
+          showSafeZones={showSafeZones}
+          showOverlays={showOverlays}
+          onCanvasAvailabilityChange={setCanvasAvailable}
+        />
       </div>
 
-      {/* Transport */}
+      {/* Centered TransportBar directly underneath the Preview stage */}
       {!hideTransport ? (
         <TransportBar zoom={zoom} onZoomChange={setZoom} />
       ) : null}
@@ -499,7 +324,10 @@ export {
   resolveMotionSource,
 } from "./VideoStage";
 export { formatTimecode } from "./TransportBar";
-export { buildDefaultOutputPath, generateMotionOverlayFrames } from "./ExportModal";
+export {
+  buildDefaultOutputPath,
+  generateMotionOverlayFrames,
+} from "./ExportModal";
 export type { AspectRatioOption, AspectRatioPreset } from "./VideoStage";
 export type { ZoomMode } from "./TransportBar";
 

@@ -462,7 +462,7 @@ describe("VideoStage compositor integration", () => {
     ).toBe(false);
   });
 
-  it("draws a Blender-style amber selection frame when showOverlays is true and hides it when false", () => {
+  it("draws a crimson selection frame when showOverlays is true and hides it when false", () => {
     loadManifest(
       makeManifest(
         [makeTrack("bg", 1)],
@@ -488,19 +488,19 @@ describe("VideoStage compositor integration", () => {
     const ctx = contextByCanvas.get(canvas)!;
     expect(
       ctx.ops.some(
-        (op) => op.type === "strokeRect" && op.strokeStyle === "#F59E0B"
+        (op) => op.type === "strokeRect" && op.strokeStyle === "#E11D48"
       )
     ).toBe(true);
     expect(
-      ctx.ops.some((op) => op.type === "stroke" && op.strokeStyle === "#F59E0B")
+      ctx.ops.some((op) => op.type === "stroke" && op.strokeStyle === "#E11D48")
     ).toBe(true);
 
-    // Turning overlays off suppresses the amber selection outline.
+    // Turning overlays off suppresses the crimson selection outline.
     ctx.ops.length = 0;
     rerender(<VideoStage showOverlays={false} />);
     expect(
       ctx.ops.some(
-        (op) => op.type === "strokeRect" && op.strokeStyle === "#F59E0B"
+        (op) => op.type === "strokeRect" && op.strokeStyle === "#E11D48"
       )
     ).toBe(false);
   });

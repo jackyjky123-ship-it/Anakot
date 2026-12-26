@@ -72,10 +72,10 @@ export interface DrawMotionFrameOptions {
   drawPlaceholders?: boolean;
 }
 
-const MOTION_ACCENT = "#38BDF8";
-const AMBER_ACCENT = "#F59E0B";
-const CHECKER_DARK = "#1A1A1A";
-const CHECKER_LIGHT = "#222222";
+const MOTION_ACCENT = "#89B4FA";
+const AMBER_ACCENT = "#E11D48";
+const CHECKER_DARK = "#11111B";
+const CHECKER_LIGHT = "#181825";
 
 let cachedCheckerTile: HTMLCanvasElement | null = null;
 
@@ -902,6 +902,7 @@ export function VideoStage({
   const storeMuted = useEditorStore((state) => state.muted);
   const playbackReverse = useEditorStore((state) => state.playbackReverse);
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
+  const selectClip = useEditorStore((state) => state.selectClip);
   const updateClipTransform = useEditorStore(
     (state) => state.updateClipTransform
   );
@@ -940,6 +941,7 @@ export function VideoStage({
     onCanvasAvailabilityChange?.(canvasAvailable);
   }, [canvasAvailable, onCanvasAvailabilityChange]);
   const [dragging, setDragging] = useState(false);
+  const [scaling, setScaling] = useState(false);
   const [mediaErrors, setMediaErrors] = useState<Record<string, boolean>>({});
   const [mediaRevision, setMediaRevision] = useState(0);
 
@@ -1076,7 +1078,11 @@ export function VideoStage({
         return;
       }
 
-      const rawNext = state.currentTime + (reverse ? -delta : delta);
+      const rate =
+        Number.isFinite(state.playbackRate) && state.playbackRate > 0
+          ? state.playbackRate
+          : 1;
+      const rawNext = state.currentTime + (reverse ? -delta * rate : delta * rate);
       if (reverse) {
         if (rawNext < lower) {
           if (state.loop && span > 0) {
@@ -1367,6 +1373,13 @@ export function VideoStage({
     mediaRevision,
   ]);
 
+  const activeVisualClips = useMemo(() => {
+    if (!manifest) return [];
+    return activeClips.filter(
+      (clip) => !isClipOnHiddenTrack(clip, manifest) && isVisualStrip(clip)
+    );
+  }, [manifest, activeClips]);
+
   const selectedActiveClip = useMemo(() => {
     if (!manifest || selectedClipIds.length === 0) return null;
     for (const id of selectedClipIds) {
@@ -1432,7 +1445,12 @@ export function VideoStage({
     element: HTMLCanvasElement,
     pointerId?: number
   ) => {
-    if (!selectedActiveClip) return;
+    let targetClip = selectedActiveClip;
+    if (!targetClip && activeVisualClips.length > 0) {
+      targetClip = activeVisualClips[activeVisualClips.length - 1];
+      selectClip(targetClip.id);
+    }
+    if (!targetClip) return;
     if (dragListenersRef.current) detachDragListeners();
 
     let rect = { width: 0, height: 0 };
@@ -1444,12 +1462,12 @@ export function VideoStage({
     }
     const scaleX = rect.width > 0 ? effectiveWidth / rect.width : 1;
     const scaleY = rect.height > 0 ? effectiveHeight / rect.height : 1;
-    const baseX = selectedActiveClip.transform.x;
-    const baseY = selectedActiveClip.transform.y;
+    const baseX = targetClip.transform.x;
+    const baseY = targetClip.transform.y;
     const clientX = Number.isFinite(rawClientX) ? rawClientX : 0;
     const clientY = Number.isFinite(rawClientY) ? rawClientY : 0;
     dragRef.current = {
-      clipId: selectedActiveClip.id,
+      clipId: targetClip.id,
       startClientX: clientX,
       startClientY: clientY,
       startX: Number.isFinite(baseX) ? baseX : 0,
@@ -1513,6 +1531,47 @@ export function VideoStage({
   const handleMouseMove = (event: ReactMouseEvent<HTMLCanvasElement>) => {
     if (!dragRef.current) return;
     applyDragMove(event.clientX, event.clientY);
+  };
+
+  const startScaleHandle = (
+    corner: "nw" | "ne" | "se" | "sw",
+    event: ReactPointerEvent<HTMLButtonElement>
+  ) => {
+    if (!selectedActiveClip) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const initialScale =
+      Number.isFinite(selectedActiveClip.transform.scale) &&
+      selectedActiveClip.transform.scale > 0
+        ? selectedActiveClip.transform.scale
+        : 1;
+    const clipId = selectedActiveClip.id;
+    const signX = corner === "ne" || corner === "se" ? 1 : -1;
+    const signY = corner === "se" || corner === "sw" ? 1 : -1;
+    setScaling(true);
+
+    const handleMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) * signX;
+      const dy = (ev.clientY - startY) * signY;
+      const delta = (dx + dy) / 260;
+      const nextScale = Math.round(clamp(initialScale + delta, 0.05, 5) * 100) / 100;
+      updateClipTransform(clipId, { scale: nextScale });
+    };
+
+    const handleUp = () => {
+      setScaling(false);
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("mousemove", handleMove);
+      window.removeEventListener("mouseup", handleUp);
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("mousemove", handleMove);
+    window.addEventListener("mouseup", handleUp);
   };
 
   const handlePointerUp = () => {
@@ -1735,11 +1794,12 @@ export function VideoStage({
           className="absolute inset-0 h-full w-full"
           style={{
             touchAction: "none",
-            cursor: selectedActiveClip
-              ? dragging
-                ? "grabbing"
-                : "grab"
-              : "default",
+            cursor:
+              selectedActiveClip || activeVisualClips.length > 0
+                ? dragging
+                  ? "grabbing"
+                  : "grab"
+                : "default",
           }}
           aria-label="Preview compositor canvas"
           data-testid="preview-canvas"
@@ -1751,6 +1811,49 @@ export function VideoStage({
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
         />
+
+        {/* Interactive corner scale handles for the selected visual clip */}
+        {showOverlays &&
+        selectedActiveClip &&
+        isVisualStrip(selectedActiveClip) ? (
+          <div
+            data-testid="preview-transform-handles"
+            className="pointer-events-none absolute inset-0 z-20"
+          >
+            {(
+              [
+                ["nw", "top-1.5 left-1.5 cursor-nwse-resize"],
+                ["ne", "top-1.5 right-1.5 cursor-nesw-resize"],
+                ["sw", "bottom-1.5 left-1.5 cursor-nesw-resize"],
+                ["se", "bottom-1.5 right-1.5 cursor-nwse-resize"],
+              ] as const
+            ).map(([corner, posClass]) => (
+              <button
+                key={corner}
+                type="button"
+                aria-label={`Scale clip (${corner})`}
+                data-testid={`scale-handle-${corner}`}
+                onPointerDown={(e) => startScaleHandle(corner, e)}
+                className={`pointer-events-auto absolute h-3 w-3 rounded-[2px] border border-white shadow ${posClass}`}
+                style={{
+                  backgroundColor: "var(--accent-crimson)",
+                  boxShadow: "0 0 8px rgba(225, 29, 72, 0.7)",
+                }}
+              />
+            ))}
+
+            {dragging || scaling ? (
+              <div
+                data-testid="preview-transform-readout"
+                className="glass-popover pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-white"
+              >
+                X {Math.round(selectedActiveClip.transform.x)} · Y{" "}
+                {Math.round(selectedActiveClip.transform.y)} ·{" "}
+                {Math.round((selectedActiveClip.transform.scale || 1) * 100)}%
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
       </div>
     </div>

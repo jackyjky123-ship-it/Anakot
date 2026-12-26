@@ -5,10 +5,11 @@ export interface StatusBarProps {
 }
 
 const SHORTCUT_HINTS: ReadonlyArray<{ action: string; key: string }> = [
-  { action: "Select", key: "Click" },
-  { action: "Move", key: "V" },
-  { action: "Split", key: "C" },
+  { action: "Select", key: "V" },
+  { action: "Razor", key: "C" },
+  { action: "Split", key: "S" },
   { action: "Snap", key: "N" },
+  { action: "Shuttle", key: "J/K/L" },
   { action: "Play", key: "Space" },
 ];
 
@@ -30,9 +31,9 @@ export function StatusBar({ className = "" }: StatusBarProps) {
   return (
     <footer
       data-testid="status-bar"
-      className={`flex h-[22px] shrink-0 items-center justify-between gap-3 border-t px-2.5 ${className}`}
+      className={`flex h-6 shrink-0 items-center justify-between gap-3 border-t px-3 ${className}`}
       style={{
-        backgroundColor: "var(--bg-canvas)",
+        backgroundColor: "rgba(17, 17, 27, 0.85)",
         borderColor: "var(--border-subtle)",
         color: "var(--text-muted)",
       }}
@@ -41,15 +42,15 @@ export function StatusBar({ className = "" }: StatusBarProps) {
         {SHORTCUT_HINTS.map(({ action, key }) => (
           <span
             key={action}
-            className="flex shrink-0 items-center gap-1 text-[11px] leading-none"
+            className="flex shrink-0 items-center gap-1 text-[10.5px] leading-none"
           >
             <span style={{ color: "var(--text-muted)" }}>{action}</span>
             <kbd
-              className="rounded-[3px] px-1 py-0.5 font-mono text-[11px] leading-none"
+              className="rounded-[4px] border px-1 py-0.5 text-[10px] leading-none"
               style={{
-                backgroundColor: "var(--bg-surface)",
+                backgroundColor: "rgba(49, 50, 68, 0.55)",
                 color: "var(--text-secondary)",
-                border: "1px solid var(--border-subtle)",
+                borderColor: "var(--border-subtle)",
               }}
             >
               {key}
@@ -58,8 +59,8 @@ export function StatusBar({ className = "" }: StatusBarProps) {
         ))}
       </div>
       <span
-        className="shrink-0 font-mono text-[11px] leading-none tabular-nums"
-        style={{ color: "var(--text-muted)" }}
+        className="shrink-0 text-[10.5px] leading-none tabular-nums"
+        style={{ color: "var(--text-secondary)" }}
       >
         {width}×{height} · {fps} fps
       </span>

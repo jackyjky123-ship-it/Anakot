@@ -1,8 +1,5 @@
 import { useState } from "react";
-import type {
-  CSSProperties,
-  KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,7 +23,7 @@ export interface TransportBarProps {
   /** Controlled monitor zoom mode. Omit to manage locally. */
   zoom?: ZoomMode;
   onZoomChange?: (zoom: ZoomMode) => void;
-  /** "compact" keeps zoom/volume for standalone PreviewPanel; "sequencer" is the Playback bar. */
+  /** "compact" is the clean centered bar under the Preview stage; "sequencer" keeps frame readouts. */
   variant?: "compact" | "sequencer";
   className?: string;
 }
@@ -38,11 +35,6 @@ function pad2(value: number): string {
 
 /**
  * Format a time in seconds as a tabular `HH:MM:SS:FF` timecode.
- *
- * - Negative / non-finite times clamp to zero.
- * - Frames are floored at the actual fps (with a tiny epsilon to absorb
- *   floating-point noise) and displayed modulo the nominal rounded fps, so
- *   fractional rates like 23.976 / 29.97 / 59.94 stay stable.
  */
 export function formatTimecode(timeSec: number, fps: number): string {
   const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
@@ -61,30 +53,7 @@ export function formatTimecode(timeSec: number, fps: number): string {
 }
 
 const iconButtonClass =
-  "inline-flex h-[var(--control-md)] w-[var(--control-md)] items-center justify-center rounded-[4px] border bg-[var(--btn-bg)] border-[var(--btn-border)] text-[var(--btn-color)] transition-colors hover:bg-[var(--btn-hover-bg)] hover:border-[var(--btn-hover-border)] hover:text-[var(--btn-hover-color)] disabled:cursor-not-allowed disabled:opacity-40";
-
-const iconButtonStyle = {
-  "--btn-bg": "var(--bg-surface)",
-  "--btn-border": "var(--border-subtle)",
-  "--btn-color": "var(--text-primary)",
-  "--btn-hover-bg": "var(--bg-elevated)",
-  "--btn-hover-border": "var(--border-strong)",
-  "--btn-hover-color": "var(--text-primary)",
-} as CSSProperties;
-
-const activeIconButtonStyle = {
-  "--btn-bg":
-    "color-mix(in srgb, var(--accent-blue) 20%, var(--bg-surface))",
-  "--btn-border": "var(--accent-blue)",
-  "--btn-color": "var(--accent-blue-hover)",
-  "--btn-hover-bg":
-    "color-mix(in srgb, var(--accent-blue) 30%, var(--bg-surface))",
-  "--btn-hover-border": "var(--accent-blue-hover)",
-  "--btn-hover-color": "var(--text-primary)",
-} as CSSProperties;
-
-const pillButtonClass =
-  "inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-[4px] border px-2 text-[11px] font-medium transition-colors";
+  "glass-pill inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40";
 
 export function TransportBar({
   fps,
@@ -96,6 +65,8 @@ export function TransportBar({
   const currentTime = useEditorStore((state) => state.currentTime);
   const duration = useEditorStore((state) => state.duration);
   const isPlaying = useEditorStore((state) => state.isPlaying);
+  const playbackRate = useEditorStore((state) => state.playbackRate);
+  const playbackReverse = useEditorStore((state) => state.playbackReverse);
   const loop = useEditorStore((state) => state.loop);
   const volume = useEditorStore((state) => state.volume);
   const muted = useEditorStore((state) => state.muted);
@@ -133,8 +104,7 @@ export function TransportBar({
 
   const stepFrame = (direction: 1 | -1) => {
     const state = useEditorStore.getState();
-    const next = state.currentTime + direction / effectiveFps;
-    state.setCurrentTime(next);
+    state.setCurrentTime(state.currentTime + direction / effectiveFps);
   };
 
   const resolvedPreviewRange = resolvePreviewRange(
@@ -158,9 +128,7 @@ export function TransportBar({
     setCurrentTime(clamped / effectiveFps);
   };
 
-  const handleFrameKeyDown = (
-    event: ReactKeyboardEvent<HTMLInputElement>
-  ) => {
+  const handleFrameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       event.preventDefault();
       commitFrame();
@@ -175,66 +143,68 @@ export function TransportBar({
     if (zoom === undefined) setLocalZoom(next);
   };
 
+  const showRateBadge = isPlaying && (playbackReverse || playbackRate !== 1);
+
   const transportControls = (
     <div className="flex shrink-0 items-center gap-1">
       <button
         type="button"
         className={iconButtonClass}
-        style={iconButtonStyle}
         onClick={handleStart}
         aria-label="Start"
-        title="Go to start"
+        title="Go to start (Home)"
       >
         <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
         className={iconButtonClass}
-        style={iconButtonStyle}
         onClick={() => stepFrame(-1)}
         aria-label="Step back 1 frame"
-        title="Step back 1 frame"
+        title="Step back 1 frame (←)"
       >
         <ChevronLeft className="h-4 w-4" aria-hidden="true" />
       </button>
       <button
         type="button"
-        className="inline-flex h-[var(--control-md)] w-8 items-center justify-center rounded-[4px] bg-[var(--accent-blue)] text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+        className="glass-cta inline-flex h-7 w-9 items-center justify-center rounded-[var(--radius-sm)]"
         onClick={togglePlayback}
         aria-label={isPlaying ? "Pause" : "Play"}
-        title={isPlaying ? "Pause" : "Play"}
+        title={isPlaying ? "Pause (Space)" : "Play (Space)"}
         aria-pressed={isPlaying}
       >
         {isPlaying ? (
-          <Pause className="h-4 w-4" aria-hidden="true" />
+          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
         ) : (
-          <Play className="h-4 w-4" aria-hidden="true" />
+          <Play className="h-3.5 w-3.5" aria-hidden="true" />
         )}
       </button>
       <button
         type="button"
         className={iconButtonClass}
-        style={iconButtonStyle}
         onClick={() => stepFrame(1)}
         aria-label="Step forward 1 frame"
-        title="Step forward 1 frame"
+        title="Step forward 1 frame (→)"
       >
         <ChevronRight className="h-4 w-4" aria-hidden="true" />
       </button>
       <button
         type="button"
         className={iconButtonClass}
-        style={iconButtonStyle}
         onClick={handleEnd}
         aria-label="End"
-        title="Go to end"
+        title="Go to end (End)"
       >
         <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
-        className={iconButtonClass}
-        style={loop ? activeIconButtonStyle : iconButtonStyle}
+        className={[
+          "inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all",
+          loop
+            ? "glass-pill-active"
+            : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+        ].join(" ")}
         onClick={toggleLoop}
         aria-label="Loop playback"
         title="Toggle loop playback"
@@ -247,45 +217,45 @@ export function TransportBar({
 
   const timecode = (
     <div
-      className={`flex shrink-0 items-center gap-1.5 rounded-[4px] border font-mono font-semibold leading-tight tabular-nums ${
-        variant === "sequencer"
-          ? "px-2 py-0.5 text-[12px]"
-          : "px-2.5 py-0.5 text-[15px]"
-      }`}
+      className="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 py-1 text-xs font-semibold tabular-nums"
       style={{
-        backgroundColor: "var(--bg-sunken)",
+        backgroundColor: "rgba(17, 17, 27, 0.70)",
         borderColor: "var(--border-subtle)",
       }}
     >
       <span
         data-testid="transport-current-time"
-        style={{ color: "var(--accent-blue-hover)" }}
+        style={{ color: "var(--accent-crimson-soft)" }}
       >
         {formatTimecode(currentTime, effectiveFps)}
       </span>
       <span style={{ color: "var(--text-muted)" }}>/</span>
       <span
         data-testid="transport-total-time"
-        style={{ color: "var(--text-muted)" }}
+        style={{ color: "var(--text-secondary)" }}
       >
         {formatTimecode(effectiveDuration, effectiveFps)}
       </span>
+      {showRateBadge ? (
+        <span
+          className="ml-1 rounded px-1 py-0.5 text-[10px] font-bold leading-none text-white"
+          style={{ backgroundColor: "var(--accent-crimson)" }}
+        >
+          {playbackReverse ? "-" : ""}
+          {playbackRate}×
+        </span>
+      ) : null}
     </div>
   );
 
   if (variant === "sequencer") {
     return (
       <div
-        className={`flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-visible border-t px-2 py-1 ${
+        className={`glass-header flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-visible border-t px-2.5 py-1.5 ${
           className ?? ""
         }`}
-        style={{
-          backgroundColor: "var(--bg-panel)",
-          borderColor: "var(--border-subtle)",
-        }}
         data-testid="transport-bar"
       >
-        {/* Left: Playback pill + Keying toggle */}
         <div className="flex shrink-0 items-center gap-1.5">
           <div className="relative">
             <button
@@ -294,31 +264,21 @@ export function TransportBar({
               aria-expanded={playbackOpen}
               title="Playback volume"
               onClick={() => setPlaybackOpen((open) => !open)}
-              className={[
-                pillButtonClass,
-                "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                playbackOpen
-                  ? "border-[var(--border-strong)] bg-[var(--bg-elevated)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]",
-              ].join(" ")}
+              className="glass-pill inline-flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               {muted ? (
                 <VolumeX className="h-3 w-3" aria-hidden="true" />
               ) : (
                 <Volume2 className="h-3 w-3" aria-hidden="true" />
               )}
-              Playback
+              Audio
             </button>
 
             {playbackOpen ? (
               <div
                 role="group"
                 aria-label="Playback volume"
-                className="absolute bottom-full left-0 z-40 mb-1 flex items-center gap-2 rounded-[6px] border p-2 shadow-xl"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  borderColor: "var(--border-strong)",
-                }}
+                className="glass-popover absolute bottom-full left-0 z-40 mb-1.5 flex items-center gap-2 rounded-[var(--radius-md)] p-2"
               >
                 <button
                   type="button"
@@ -326,10 +286,10 @@ export function TransportBar({
                   aria-label={muted ? "Unmute" : "Mute"}
                   title={muted ? "Unmute" : "Mute"}
                   aria-pressed={muted}
-                  className="flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--bg-panel)]"
+                  className="flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] hover:bg-[var(--bg-surface)]"
                   style={{
                     color: muted
-                      ? "var(--accent-danger)"
+                      ? "var(--accent-crimson-soft)"
                       : "var(--text-secondary)",
                   }}
                 >
@@ -349,10 +309,10 @@ export function TransportBar({
                   aria-label="Volume"
                   title="Volume"
                   className="h-1 w-24 cursor-pointer"
-                  style={{ accentColor: "var(--accent-blue)" }}
+                  style={{ accentColor: "var(--accent-crimson)" }}
                 />
                 <span
-                  className="w-8 text-right font-mono text-[11px] tabular-nums"
+                  className="w-8 text-right text-[11px] tabular-nums"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   {Math.round((muted ? 0 : volume) * 100)}%
@@ -365,32 +325,29 @@ export function TransportBar({
             type="button"
             aria-label="Keyframes"
             aria-pressed={showKeyframes}
-            title="Keying (K)"
+            title="Toggle keyframes (Shift+K)"
             onClick={() => toggleKeyframes()}
             className={[
-              pillButtonClass,
+              "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all",
               showKeyframes
-                ? "border-[color-mix(in_srgb,var(--accent-amber)_55%,var(--border-subtle))] bg-[color-mix(in_srgb,var(--accent-amber)_14%,var(--bg-surface))] text-[var(--accent-amber)] hover:bg-[color-mix(in_srgb,var(--accent-amber)_24%,var(--bg-surface))]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+                ? "glass-pill-active"
+                : "glass-pill text-[var(--text-secondary)]",
             ].join(" ")}
           >
             <Diamond
               className="h-3 w-3"
               aria-hidden="true"
-              fill={showKeyframes ? "var(--accent-amber)" : "none"}
-              style={{ color: "var(--accent-amber)" }}
+              fill={showKeyframes ? "currentColor" : "none"}
             />
             Keying
           </button>
         </div>
 
-        {/* Center: transport + recessed timecode */}
         <div className="flex min-w-0 flex-1 items-center justify-center gap-2 overflow-hidden">
           {transportControls}
           {timecode}
         </div>
 
-        {/* Right: compact frame readouts */}
         <div className="flex shrink-0 items-center gap-2">
           <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
             Frame
@@ -406,11 +363,10 @@ export function TransportBar({
               onChange={(event) => setFrameDraft(event.target.value)}
               onBlur={commitFrame}
               onKeyDown={handleFrameKeyDown}
-              className="h-5 w-11 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-blue)]"
+              className="h-6 w-12 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-crimson)]"
             />
           </label>
-
-          <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+          <label className="hidden items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] sm:flex">
             Start
             <input
               type="text"
@@ -418,11 +374,10 @@ export function TransportBar({
               aria-label="Start frame"
               value={0}
               tabIndex={-1}
-              className="h-5 w-8 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)] outline-none"
+              className="h-6 w-8 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-secondary)] outline-none"
             />
           </label>
-
-          <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+          <label className="hidden items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] sm:flex">
             End
             <input
               type="text"
@@ -430,7 +385,7 @@ export function TransportBar({
               aria-label="End frame"
               value={endFrame}
               tabIndex={-1}
-              className="h-5 w-10 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)] outline-none"
+              className="h-6 w-10 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-secondary)] outline-none"
             />
           </label>
         </div>
@@ -440,23 +395,27 @@ export function TransportBar({
 
   return (
     <div
-      className={`flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-3 py-1.5 ${
+      className={`glass-header flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-3 py-1.5 ${
         className ?? ""
       }`}
-      style={{
-        backgroundColor: "var(--bg-panel)",
-        borderColor: "var(--border-subtle)",
-      }}
       data-testid="transport-bar"
     >
-      {transportControls}
-      {timecode}
+      {/* Left: Timecode */}
+      <div className="flex shrink-0 items-center">{timecode}</div>
 
-      {/* Zoom + volume */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Center: Transport controls */}
+      <div className="flex shrink-0 items-center justify-center">
+        {transportControls}
+      </div>
+
+      {/* Right: Volume + Zoom */}
+      <div className="flex shrink-0 items-center gap-2">
         <div
-          className="flex items-center overflow-hidden rounded-[4px] border"
-          style={{ borderColor: "var(--border-subtle)" }}
+          className="hidden items-center overflow-hidden rounded-[var(--radius-sm)] border xl:flex"
+          style={{
+            borderColor: "var(--border-subtle)",
+            backgroundColor: "rgba(17, 17, 27, 0.55)",
+          }}
           role="group"
           aria-label="Transport zoom"
         >
@@ -468,15 +427,14 @@ export function TransportBar({
             ] as const
           ).map(([mode, label]) => {
             const active = activeZoom === mode;
-            const hideOnNarrow = mode !== "fit" ? "@max-2xl:hidden" : "";
             return (
               <button
                 key={mode}
                 type="button"
-                className={`px-2 py-1 text-[11px] font-semibold transition-colors ${hideOnNarrow} ${
+                className={`px-2 py-1 text-[10.5px] font-semibold transition-colors ${
                   active
-                    ? "bg-[var(--accent-blue)] text-white"
-                    : "bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                    ? "glass-pill-active"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
                 onClick={() => handleZoom(mode)}
                 aria-pressed={active}
@@ -495,8 +453,12 @@ export function TransportBar({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            className={iconButtonClass}
-            style={muted ? activeIconButtonStyle : iconButtonStyle}
+            className={[
+              "inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all",
+              muted
+                ? "glass-pill-active"
+                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+            ].join(" ")}
             onClick={toggleMute}
             aria-label={muted ? "Unmute" : "Mute"}
             title={muted ? "Unmute" : "Mute"}
@@ -517,11 +479,11 @@ export function TransportBar({
             onChange={(event) => setVolume(Number(event.target.value))}
             aria-label="Volume"
             title="Volume"
-            className="h-1 w-16 @max-2xl:hidden"
-            style={{ accentColor: "var(--accent-blue)" }}
+            className="hidden h-1 w-16 sm:block"
+            style={{ accentColor: "var(--accent-crimson)" }}
           />
           <span
-            className="w-8 text-right font-mono text-[11px] tabular-nums @max-2xl:hidden"
+            className="hidden w-8 text-right text-[11px] tabular-nums md:inline"
             style={{ color: "var(--text-secondary)" }}
           >
             {Math.round((muted ? 0 : volume) * 100)}%

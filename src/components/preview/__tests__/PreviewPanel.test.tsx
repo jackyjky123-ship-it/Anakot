@@ -381,10 +381,13 @@ describe("VideoStage & PreviewPanel", () => {
     });
   });
 
-  it("renders header zoom controls, canvas HUD and viewport tool rail", () => {
-    loadProject([makeClip({ duration: 5 })], { width: 1920, height: 1080, fps: 30 });
-    const onFocusTransformField = vi.fn();
-    render(<PreviewPanel onFocusTransformField={onFocusTransformField} />);
+  it("renders header zoom controls, canvas HUD, and direct click-to-select with scale handles", () => {
+    loadProject([makeClip({ id: "clip-1", duration: 5 })], {
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    });
+    render(<PreviewPanel />);
 
     const zoomGroup = screen.getByRole("group", { name: "Preview zoom" });
     expect(within(zoomGroup).getByRole("button", { name: "Fit" })).toBeInTheDocument();
@@ -396,41 +399,16 @@ describe("VideoStage & PreviewPanel", () => {
     expect(hud).toHaveTextContent("30 fps");
     expect(hud).toHaveTextContent(/active/);
 
-    const rail = screen.getByRole("toolbar", { name: "Viewport tools" });
-    const selectBtn = within(rail).getByRole("button", { name: "Select" });
-    const moveBtn = within(rail).getByRole("button", { name: "Move" });
-    const rotateBtn = within(rail).getByRole("button", { name: "Rotate" });
-    const scaleBtn = within(rail).getByRole("button", { name: "Scale" });
-    const splitBtn = within(rail).getByRole("button", { name: "Split" });
-
-    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(splitBtn);
-    expect(useEditorStore.getState().toolMode).toBe("split");
-    expect(splitBtn).toHaveAttribute("aria-pressed", "true");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(selectBtn);
-    expect(useEditorStore.getState().toolMode).toBe("select");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(moveBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("x");
-    expect(moveBtn).toHaveAttribute("aria-pressed", "true");
-    expect(selectBtn).toHaveAttribute("aria-pressed", "false");
-    expect(useEditorStore.getState().toolMode).toBe("select");
-
-    fireEvent.click(rotateBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("rotation");
-    expect(rotateBtn).toHaveAttribute("aria-pressed", "true");
-    expect(moveBtn).toHaveAttribute("aria-pressed", "false");
-
-    fireEvent.click(scaleBtn);
-    expect(onFocusTransformField).toHaveBeenCalledWith("scale");
-    expect(scaleBtn).toHaveAttribute("aria-pressed", "true");
-    expect(rotateBtn).toHaveAttribute("aria-pressed", "false");
+    // Clicking on the preview canvas directly selects the active visual clip and shows scale handles.
+    const canvas = screen.getByTestId("preview-canvas");
+    fireEvent.mouseDown(canvas, { clientX: 100, clientY: 100 });
+    fireEvent.mouseUp(window);
+    expect(useEditorStore.getState().selectedClipIds).toContain("clip-1");
+    expect(screen.getByTestId("preview-transform-handles")).toBeInTheDocument();
+    expect(screen.getByTestId("scale-handle-se")).toBeInTheDocument();
   });
 
-  it("supports the Blender-style View dropdown menu and Overlays toggle button", () => {
+  it("toggles overlays, zoom, and safe zones directly from the clean Preview header", () => {
     loadProject([makeClip({ duration: 5 })], { width: 1920, height: 1080, fps: 30 });
     render(<PreviewPanel />);
 
@@ -443,24 +421,16 @@ describe("VideoStage & PreviewPanel", () => {
     expect(overlaysBtn).toHaveAttribute("aria-pressed", "false");
     expect(frame).toHaveAttribute("data-overlays", "false");
 
-    // Open View menu and toggle Zoom 50%, Safe Areas, Show Overlays, Metadata HUD
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Zoom 50%" }));
+    const zoomGroup = screen.getByRole("group", { name: "Preview zoom" });
+    fireEvent.click(within(zoomGroup).getByRole("button", { name: "50%" }));
     expect(frame).toHaveAttribute("data-zoom", "50");
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Safe Areas" }));
+    fireEvent.click(screen.getByRole("button", { name: /Safe zones/i }));
     expect(frame).toHaveAttribute("data-safe-zones", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Show Overlays" }));
+    fireEvent.click(overlaysBtn);
     expect(frame).toHaveAttribute("data-overlays", "true");
     expect(overlaysBtn).toHaveAttribute("aria-pressed", "true");
-
-    expect(screen.getByTestId("preview-diagnostics")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Metadata HUD" }));
-    expect(screen.queryByTestId("preview-diagnostics")).not.toBeInTheDocument();
   });
 
   it("omits the transport bar when hideTransport is set while keeping header zoom", () => {

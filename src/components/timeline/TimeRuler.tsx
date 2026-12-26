@@ -176,7 +176,7 @@ export function TimeRuler({
       }`}
       style={{
         height: TIME_RULER_HEIGHT,
-        backgroundColor: "var(--bg-panel)",
+        backgroundColor: "rgba(24, 24, 37, 0.90)",
         borderBottom: "1px solid var(--border-subtle)",
         cursor: "ew-resize",
       }}
@@ -255,10 +255,9 @@ export function TimeRuler({
         data-testid="ruler-playhead"
         style={{
           left: safeCurrentTime * safeZoom,
-          width: 1,
-          backgroundColor: "var(--accent-blue)",
-          boxShadow:
-            "0 0 6px color-mix(in srgb, var(--accent-blue) 60%, transparent)",
+          width: 2,
+          backgroundColor: "var(--accent-crimson)",
+          boxShadow: "0 0 8px rgba(225, 29, 72, 0.7)",
         }}
       />
 
@@ -271,7 +270,7 @@ export function TimeRuler({
         aria-valuenow={Number(safeCurrentTime.toFixed(3))}
         title="Drag playhead"
         data-testid="playhead-handle"
-        className="absolute top-0.5 z-20 flex cursor-ew-resize items-start justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-blue)]"
+        className="absolute top-0.5 z-20 flex cursor-ew-resize items-start justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-crimson-hover)]"
         style={{
           left: safeCurrentTime * safeZoom,
           transform: "translateX(-50%)",
@@ -281,11 +280,10 @@ export function TimeRuler({
       >
         <span
           aria-hidden="true"
-          className="whitespace-nowrap rounded-[3px] px-1.5 font-mono text-[11px] leading-4 tabular-nums text-white shadow"
+          className="whitespace-nowrap rounded-[4px] px-1.5 font-mono text-[10.5px] font-semibold leading-4 tabular-nums text-white shadow"
           style={{
-            backgroundColor: "var(--accent-blue)",
-            boxShadow:
-              "0 0 8px color-mix(in srgb, var(--accent-blue) 55%, transparent)",
+            background: "linear-gradient(135deg, #E11D48 0%, #9F1239 100%)",
+            boxShadow: "0 0 10px rgba(225, 29, 72, 0.65)",
           }}
         >
           {formatPlayheadPill(safeCurrentTime, safeFps)}

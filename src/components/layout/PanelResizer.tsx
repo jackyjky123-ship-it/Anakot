@@ -108,7 +108,12 @@ export function PanelResizer({
           isVertical ? "h-10 w-[2px]" : "h-[2px] w-10"
         }`}
         style={{
-          backgroundColor: active ? "var(--accent-blue)" : "transparent",
+          backgroundColor: active
+            ? "var(--accent-crimson)"
+            : "rgba(205, 214, 244, 0.08)",
+          boxShadow: active
+            ? "0 0 10px rgba(225, 29, 72, 0.65)"
+            : undefined,
         }}
       />
     </div>

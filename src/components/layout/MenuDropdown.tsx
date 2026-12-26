@@ -230,9 +230,9 @@ export function MenuDropdown({
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className={[
-          "inline-flex h-[var(--control-md)] items-center gap-0.5 rounded-[4px] px-2 text-xs font-medium transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]",
+          "inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-xs font-medium transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
           open
-            ? "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
             : "text-[var(--text-secondary)]",
         ].join(" ")}
       >
@@ -245,11 +245,7 @@ export function MenuDropdown({
           ref={menuRef}
           role="menu"
           aria-label={label}
-          className="absolute left-0 top-full z-50 mt-1 min-w-[210px] rounded-[6px] border p-1 shadow-xl"
-          style={{
-            backgroundColor: "var(--bg-panel)",
-            borderColor: "var(--border-strong)",
-          }}
+          className="glass-popover absolute left-0 top-full z-50 mt-1 min-w-[210px] rounded-[var(--radius-md)] p-1"
         >
           {items.map((item, index) => {
             if (item.kind === "separator") {
@@ -310,11 +306,7 @@ export function MenuDropdown({
                       ref={submenuRef}
                       role="menu"
                       aria-label={item.ariaLabel ?? item.label}
-                      className="absolute left-full top-0 z-50 ml-0.5 min-w-[190px] rounded-[6px] border p-1 shadow-xl"
-                      style={{
-                        backgroundColor: "var(--bg-panel)",
-                        borderColor: "var(--border-strong)",
-                      }}
+                      className="glass-popover absolute left-full top-0 z-50 ml-0.5 min-w-[190px] rounded-[var(--radius-md)] p-1"
                     >
                       {item.items.map((subItem, subIndex) => {
                         if (subItem.kind === "separator") {

@@ -23,11 +23,15 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  * Global NLE keyboard shortcuts (single source of truth for the studio).
  *
  * - Space: play/pause
- * - V / C: select / split tools
+ * - J / K / L: shuttle reverse / pause / forward
+ * - V / C: select / razor tools
+ * - S: split at playhead
+ * - Ctrl/Cmd+D: duplicate selected clips
  * - Ctrl/Cmd+X, V, C: cut / paste / copy
  * - Delete/Backspace: remove selected keyframe or clips
+ * - Shift+Delete / Shift+Backspace: ripple delete selected clips
  * - N: toggle magnet snapping
- * - K: toggle keyframe lane
+ * - Shift+K: toggle keyframe lane
  * - M: add marker at playhead
  * - - / + / Shift+Z: zoom out / in / fit
  * - Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z / Ctrl+Y: undo / redo
@@ -70,6 +74,11 @@ export function useKeyboardShortcuts(
           store.redo();
           return;
         }
+        if (lower === "d") {
+          consume();
+          store.duplicateSelected();
+          return;
+        }
         if (lower === "x") {
           consume();
           store.cutSelected();
@@ -96,11 +105,41 @@ export function useKeyboardShortcuts(
 
       if (key === "Delete" || key === "Backspace") {
         consume();
-        if (store.selectedKeyframe) store.removeSelectedKeyframe();
-        else store.deleteSelected();
+        if (event.shiftKey) {
+          store.rippleDeleteSelected();
+        } else if (store.selectedKeyframe) {
+          store.removeSelectedKeyframe();
+        } else {
+          store.deleteSelected();
+        }
         return;
       }
 
+      if (lower === "j" && !event.shiftKey) {
+        consume();
+        store.shuttleReverse();
+        return;
+      }
+      if (lower === "k" && !event.shiftKey) {
+        consume();
+        store.shuttlePause();
+        return;
+      }
+      if (lower === "k" && event.shiftKey) {
+        consume();
+        store.toggleKeyframes();
+        return;
+      }
+      if (lower === "l" && !event.shiftKey) {
+        consume();
+        store.shuttleForward();
+        return;
+      }
+      if (lower === "s" && !event.shiftKey) {
+        consume();
+        store.splitAtPlayhead();
+        return;
+      }
       if (lower === "v") {
         consume();
         store.setToolMode("select");
@@ -114,11 +153,6 @@ export function useKeyboardShortcuts(
       if (lower === "n") {
         consume();
         store.toggleMagnet();
-        return;
-      }
-      if (lower === "k") {
-        consume();
-        store.toggleKeyframes();
         return;
       }
       if (lower === "m" && !event.shiftKey) {

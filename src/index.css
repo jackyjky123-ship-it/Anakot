@@ -1,50 +1,73 @@
 @import "tailwindcss";
 
 :root {
-  /* Blender Dark graphite surfaces */
-  --bg-canvas: #181818;
-  --bg-gutter: #181818;
-  --bg-sunken: #1D1D1D;
-  --bg-panel: #282828;
-  --bg-surface: #303030;
-  --bg-elevated: #3D3D3D;
-  --border-subtle: #3A3A3A;
-  --border-strong: #4E4E4E;
+  /* Catppuccin Mocha core surfaces */
+  --bg-crust: #11111B;
+  --bg-mantle: #181825;
+  --bg-base: #1E1E2E;
+  --bg-surface0: #313244;
+  --bg-surface1: #45475A;
+  --bg-surface2: #585B70;
 
-  /* Text hierarchy (all tiers ≥ 4.5:1 on panel/surface) */
-  --text-primary: #E6E6E6;
-  --text-secondary: #ABABAB;
-  --text-muted: #989898;
+  /* Semantic surface tokens */
+  --bg-canvas: #11111B;
+  --bg-gutter: #11111B;
+  --bg-sunken: #181825;
+  --bg-panel: rgba(30, 30, 46, 0.74);
+  --bg-panel-solid: #1E1E2E;
+  --bg-surface: rgba(49, 50, 68, 0.62);
+  --bg-surface-solid: #313244;
+  --bg-elevated: rgba(69, 71, 90, 0.72);
+  --bg-elevated-solid: #45475A;
 
-  /* Studio accents */
-  --accent-blue: #4772B3;
-  --accent-blue-hover: #5584C9;
-  --accent-amber: #F59E0B;
-  --accent-amber-hover: #FBBF24;
-  --accent-danger: #EF4444;
-  --accent-success: #10B981;
+  /* Specular glass borders */
+  --border-subtle: rgba(205, 214, 244, 0.10);
+  --border-strong: rgba(205, 214, 244, 0.22);
+  --border-crimson: rgba(225, 29, 72, 0.55);
 
-  /* NLE Track semantic colors */
-  --track-motion: #38BDF8;
-  --track-bcut: #FB923C;
-  --track-acut: #34D399;
-  --track-voice: #A78BFA;
-  --track-motion-fill: #2A6E8C;
-  --track-bcut-fill: #8A562B;
-  --track-acut-fill: #2C7A5B;
-  --track-voice-fill: #5D4B8C;
+  /* Catppuccin Mocha text hierarchy (all >= 4.5:1 on crust/mantle/base) */
+  --text-primary: #CDD6F4;
+  --text-secondary: #BAC2DE;
+  --text-muted: #A6ADC8;
+
+  /* Approved Red & Dark Red accent system */
+  --accent-crimson: #E11D48;
+  --accent-crimson-hover: #F43F5E;
+  --accent-crimson-dark: #9F1239;
+  --accent-crimson-deep: #881337;
+  --accent-crimson-soft: #F38BA8;
+
+  /* Unified studio accent aliases mapped to crimson theme */
+  --accent-blue: #E11D48;
+  --accent-blue-hover: #F43F5E;
+  --accent-amber: #F38BA8;
+  --accent-amber-hover: #F43F5E;
+  --accent-danger: #F38BA8;
+  --accent-success: #A6E3A1;
+  --accent-warning: #F9E2AF;
+
+  /* Catppuccin Mocha NLE track semantic colors */
+  --track-motion: #89B4FA;
+  --track-bcut: #FAB387;
+  --track-acut: #A6E3A1;
+  --track-voice: #CBA6F7;
+  --track-motion-fill: rgba(137, 180, 250, 0.24);
+  --track-bcut-fill: rgba(250, 179, 135, 0.24);
+  --track-acut-fill: rgba(166, 227, 161, 0.24);
+  --track-voice-fill: rgba(203, 166, 247, 0.24);
 
   /* Layout & radii hierarchy */
-  --panel-header-h: 32px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+  --topbar-h: 40px;
+  --panel-header-h: 36px;
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
 
   /* Control heights */
-  --control-xs: 20px;
-  --control-sm: 24px;
-  --control-md: 28px;
-  --control-lg: 32px;
+  --control-xs: 22px;
+  --control-sm: 26px;
+  --control-md: 30px;
+  --control-lg: 34px;
 
   /* Icon scale */
   --icon-xs: 12px;
@@ -58,9 +81,9 @@
   --text-body: 13px;
   --text-title: 15px;
 
-  /* Typography */
-  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  /* Typography — JetBrainsMono Nerd Font globally */
+  --font-mono: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
 }
 
 @layer base {
@@ -71,24 +94,29 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-crust);
     color: var(--text-primary);
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: 12.5px;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
+    caret-color: var(--accent-crimson-hover);
   }
 
   * {
     border-color: var(--border-subtle);
   }
 
+  ::selection {
+    background-color: rgba(225, 29, 72, 0.36);
+    color: #FFFFFF;
+  }
+
   :focus-visible {
-    outline: 2px solid var(--accent-amber);
+    outline: 2px solid var(--accent-crimson-hover);
     outline-offset: 1px;
   }
 
-  /* Browsers default buttons to the arrow cursor; make clickable affordance explicit. */
   button:not(:disabled) {
     cursor: pointer;
   }
@@ -112,21 +140,104 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle Blender Dark scrollbars */
+/* Catppuccin Mocha + Dark Red ambient studio backdrop so glass translucency shines */
+.studio-backdrop {
+  background-color: #11111B;
+  background-image:
+    radial-gradient(ellipse 58% 46% at 14% 6%, rgba(159, 18, 57, 0.28) 0%, rgba(136, 19, 55, 0.08) 42%, transparent 72%),
+    radial-gradient(ellipse 50% 44% at 88% 12%, rgba(225, 29, 72, 0.14) 0%, rgba(136, 19, 55, 0.05) 45%, transparent 74%),
+    radial-gradient(ellipse 65% 42% at 52% 96%, rgba(136, 19, 55, 0.24) 0%, rgba(30, 30, 46, 0.14) 48%, transparent 78%);
+}
+
+/* Premium frosted glass panel surface */
+.glass-panel {
+  background-color: rgba(30, 30, 46, 0.72);
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  border: 1px solid rgba(205, 214, 244, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(205, 214, 244, 0.08),
+    0 10px 30px rgba(17, 17, 27, 0.45);
+}
+
+.glass-header {
+  background-color: rgba(24, 24, 37, 0.80);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  border-bottom: 1px solid rgba(205, 214, 244, 0.10);
+}
+
+.glass-popover {
+  background-color: rgba(24, 24, 37, 0.94);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(205, 214, 244, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(205, 214, 244, 0.10),
+    0 16px 40px rgba(11, 11, 20, 0.65);
+}
+
+.glass-pill {
+  background-color: rgba(49, 50, 68, 0.52);
+  border: 1px solid rgba(205, 214, 244, 0.12);
+  box-shadow: inset 0 1px 0 rgba(205, 214, 244, 0.07);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+}
+
+.glass-pill:hover:not(:disabled) {
+  background-color: rgba(69, 71, 90, 0.68);
+  border-color: rgba(244, 63, 94, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(205, 214, 244, 0.10),
+    0 0 12px rgba(225, 29, 72, 0.16);
+}
+
+.glass-pill-active {
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.32) 0%, rgba(159, 18, 57, 0.42) 100%);
+  border: 1px solid rgba(244, 63, 94, 0.72);
+  color: #FFFFFF;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 0 14px rgba(225, 29, 72, 0.28);
+}
+
+.glass-cta {
+  background: linear-gradient(135deg, #E11D48 0%, #9F1239 100%);
+  border: 1px solid rgba(244, 63, 94, 0.65);
+  color: #FFFFFF;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 4px 16px rgba(159, 18, 57, 0.45);
+  transition: filter 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+}
+
+.glass-cta:hover:not(:disabled) {
+  background: linear-gradient(135deg, #E11D48 0%, #BE123C 100%);
+  border-color: #F43F5E;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    0 6px 22px rgba(225, 29, 72, 0.50);
+}
+
+.glass-cta:active:not(:disabled) {
+  background: linear-gradient(135deg, #9F1239 0%, #881337 100%);
+}
+
+/* Catppuccin Mocha scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-canvas);
+  background: rgba(17, 17, 27, 0.55);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-subtle);
-  border-radius: 4px;
+  background: rgba(69, 71, 90, 0.75);
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--border-strong);
+  background: rgba(225, 29, 72, 0.65);
 }

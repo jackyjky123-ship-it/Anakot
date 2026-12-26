@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type {
   AgentQuestion,
+  AgentQuestionOption,
   AiProviderId,
   AiProviderInfo,
 } from "../../types/agent";
@@ -61,6 +62,109 @@ function labelForProvider(
     providers.find((p) => p.id === providerId)?.displayName ??
     PROVIDER_FALLBACK_LABELS[providerId]
   );
+}
+
+const FENCED_QUESTION_REGEX =
+  /```(?:cutcode-question|anakot-question)[ \t]*\r?\n([\s\S]*?)```/gi;
+
+function normalizeQuestionOption(raw: unknown): AgentQuestionOption | null {
+  if (typeof raw === "string") {
+    const label = raw.trim();
+    return label ? { label } : null;
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const label = typeof record.label === "string" ? record.label.trim() : "";
+  if (!label) return null;
+  const description =
+    typeof record.description === "string" && record.description.trim()
+      ? record.description.trim()
+      : undefined;
+  const recommended =
+    typeof record.recommended === "boolean" ? record.recommended : undefined;
+  return {
+    label,
+    ...(description ? { description } : {}),
+    ...(recommended !== undefined ? { recommended } : {}),
+  };
+}
+
+function normalizeQuestionItem(
+  raw: unknown,
+  fallbackIndex: number
+): AgentQuestion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const question =
+    typeof record.question === "string" ? record.question.trim() : "";
+  if (!question) return null;
+  const rawOptions = Array.isArray(record.options) ? record.options : [];
+  const options = rawOptions
+    .map(normalizeQuestionOption)
+    .filter((item): item is AgentQuestionOption => item !== null);
+  if (options.length === 0) return null;
+
+  const id =
+    typeof record.id === "string" && record.id.trim()
+      ? record.id.trim()
+      : `q_${fallbackIndex + 1}`;
+  const header =
+    typeof record.header === "string" && record.header.trim()
+      ? record.header.trim()
+      : undefined;
+  const multiSelect = Boolean(
+    record.multiSelect ?? record.multi_select ?? record.is_multi_select
+  );
+  return {
+    id,
+    question,
+    options,
+    ...(header ? { header } : {}),
+    ...(multiSelect ? { multiSelect: true } : {}),
+  };
+}
+
+/**
+ * Parse fenced `cutcode-question` / `anakot-question` JSON blocks from
+ * assistant prose, returning stripped display text and structured questions.
+ */
+export function parseFencedQuestions(content: string): {
+  cleanContent: string;
+  questions: AgentQuestion[];
+} {
+  if (!content) return { cleanContent: "", questions: [] };
+  const questions: AgentQuestion[] = [];
+  let stripped = content.replace(FENCED_QUESTION_REGEX, (full, body: string) => {
+    try {
+      const parsed: unknown = JSON.parse(body.trim());
+      let items: unknown[] = [];
+      if (Array.isArray(parsed)) {
+        items = parsed;
+      } else if (parsed && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        if (Array.isArray(record.questions)) {
+          items = record.questions;
+        } else {
+          items = [record];
+        }
+      }
+      const normalized = items
+        .map((item, idx) =>
+          normalizeQuestionItem(item, questions.length + idx)
+        )
+        .filter((item): item is AgentQuestion => item !== null);
+      if (normalized.length === 0) return full;
+      questions.push(...normalized);
+      return "";
+    } catch {
+      // Leave incomplete / streaming or invalid JSON untouched until valid.
+      return full;
+    }
+  });
+  if (questions.length > 0) {
+    stripped = stripped.replace(/\n{3,}/g, "\n\n").trim();
+  }
+  return { cleanContent: stripped, questions };
 }
 
 export interface ChatMessageListProps {
@@ -225,14 +329,25 @@ export function ChatMessageList({
 
             const status: ChatEntryStatus = entry.status ?? "streaming";
             const isStreaming = status === "streaming";
+            const parsedFenced = parseFencedQuestions(entry.content);
+            const displayContent = parsedFenced.cleanContent;
+            const mergedQuestions: AgentQuestion[] = [
+              ...(entry.questions ?? []),
+              ...parsedFenced.questions,
+            ];
             const fallbackText =
               status === "streaming"
                 ? "Thinking…"
                 : status === "stopped"
                   ? "Run stopped."
                   : "";
-            const bodyText = entry.content || fallbackText;
-            const showingFallback = !entry.content && Boolean(fallbackText);
+            const bodyText =
+              displayContent ||
+              (mergedQuestions.length === 0 ? fallbackText : "");
+            const showingFallback =
+              !displayContent &&
+              mergedQuestions.length === 0 &&
+              Boolean(fallbackText);
             const tools = entry.tools ?? [];
             const files = entry.filePaths ?? [];
 
@@ -318,14 +433,14 @@ export function ChatMessageList({
                 <ChatActionCard
                   tools={tools}
                   files={files}
-                  sourceText={entry.content}
+                  sourceText={displayContent}
                   onOpenFile={onOpenFile}
                   onJumpToTime={onJumpToTime}
                 />
 
-                {entry.questions && entry.questions.length > 0 && onAnswerQuestion ? (
+                {mergedQuestions.length > 0 && onAnswerQuestion ? (
                   <ChatQuestionCard
-                    questions={entry.questions}
+                    questions={mergedQuestions}
                     onSubmitAnswer={onAnswerQuestion}
                   />
                 ) : null}

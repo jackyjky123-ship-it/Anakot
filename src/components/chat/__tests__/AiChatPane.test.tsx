@@ -10,7 +10,11 @@ import {
   extractReferenceVideo,
   listAiModels,
   onAgentChatEvent,
+  onPtyExit,
+  onPtyOutput,
   openFileDialog,
+  ptyKill,
+  ptyWrite,
   startProviderLogin,
 } from "../../../lib/tauriBridge";
 import { useEditorStore } from "../../../store/useEditorStore";
@@ -19,6 +23,8 @@ import type {
   AgentChatEvent,
   AgentPromptRequest,
   AiProviderInfo,
+  PtyExitEvent,
+  PtyOutputEvent,
 } from "../../../types/agent";
 import type {
   ProjectManifest,
@@ -30,6 +36,10 @@ vi.mock("../../../lib/tauriBridge", () => ({
   detectAiProviders: vi.fn(),
   listAiModels: vi.fn(),
   startProviderLogin: vi.fn(),
+  onPtyOutput: vi.fn(),
+  onPtyExit: vi.fn(),
+  ptyWrite: vi.fn(),
+  ptyKill: vi.fn(),
   openFileDialog: vi.fn(),
   extractReferenceVideo: vi.fn(),
   agentSendPrompt: vi.fn(),
@@ -41,6 +51,10 @@ vi.mock("../../../lib/tauriBridge", () => ({
 const mockedDetectAiProviders = vi.mocked(detectAiProviders);
 const mockedListAiModels = vi.mocked(listAiModels);
 const mockedStartProviderLogin = vi.mocked(startProviderLogin);
+const mockedOnPtyOutput = vi.mocked(onPtyOutput);
+const mockedOnPtyExit = vi.mocked(onPtyExit);
+const mockedPtyWrite = vi.mocked(ptyWrite);
+const mockedPtyKill = vi.mocked(ptyKill);
 const mockedOpenFileDialog = vi.mocked(openFileDialog);
 const mockedExtractReferenceVideo = vi.mocked(extractReferenceVideo);
 const mockedAgentSendPrompt = vi.mocked(agentSendPrompt);
@@ -139,6 +153,8 @@ function createReferenceVideo(frameCount = 8): ReferenceVideoInfo {
 }
 
 let chatEventHandler: ((event: AgentChatEvent) => void) | null = null;
+let ptyOutputHandler: ((event: PtyOutputEvent) => void) | null = null;
+let ptyExitHandler: ((event: PtyExitEvent) => void) | null = null;
 let unlistenSpy: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -150,6 +166,8 @@ beforeEach(() => {
     // jsdom may run without a storage backend in this environment.
   }
   chatEventHandler = null;
+  ptyOutputHandler = null;
+  ptyExitHandler = null;
   unlistenSpy = vi.fn();
   useAgentActivityStore.getState().reset();
 
@@ -165,6 +183,16 @@ beforeEach(() => {
   mockedDetectAiProviders.mockResolvedValue(createProviders());
   mockedListAiModels.mockResolvedValue([]);
   mockedStartProviderLogin.mockResolvedValue(undefined);
+  mockedPtyWrite.mockResolvedValue(undefined);
+  mockedPtyKill.mockResolvedValue(undefined);
+  mockedOnPtyOutput.mockImplementation((handler) => {
+    ptyOutputHandler = handler;
+    return Promise.resolve(vi.fn());
+  });
+  mockedOnPtyExit.mockImplementation((handler) => {
+    ptyExitHandler = handler;
+    return Promise.resolve(vi.fn());
+  });
   mockedOpenFileDialog.mockResolvedValue(null);
   mockedExtractReferenceVideo.mockResolvedValue(createReferenceVideo());
   mockedAgentSendPrompt.mockResolvedValue("run-1");
@@ -640,18 +668,125 @@ describe("AiChatPane", () => {
       expect(screen.getByRole("option", { name: /Live Model 1/i })).toBeInTheDocument();
     });
 
-    // Switch to Claude (unauthenticated) to see Sign In button
+    // Switch to Claude (unauthenticated) to launch guided interactive Sign-In modal
     await user.click(screen.getByRole("combobox", { name: /AI provider/i }));
     await user.click(
       screen.getByRole("option", { name: /Claude Code \(login required\)/i })
     );
-    const signInBtn = screen.getByRole("button", {
-      name: /Sign in to Claude Code/i,
-    });
-    await user.click(signInBtn);
+
+    // 1. Test Cancel Sign-In invokes ptyKill on an active login session
+    await user.click(
+      screen.getByRole("button", { name: /Sign in to Claude Code/i })
+    );
     await waitFor(() => {
       expect(mockedStartProviderLogin).toHaveBeenCalledTimes(1);
     });
+    const firstLogin = mockedStartProviderLogin.mock.calls[0][0];
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel Sign-In" }));
+    expect(mockedPtyKill).toHaveBeenCalledWith(firstLogin.sessionId);
+    expect(screen.queryByTestId("chat-signin-modal")).not.toBeInTheDocument();
+
+    // 2. Test full interactive sign-in: OAuth URL link, ptyWrite code submit, and pty-exit refresh
+    await user.click(
+      screen.getByRole("button", { name: /Sign in to Claude Code/i })
+    );
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(2);
+    });
+    const loginReq = mockedStartProviderLogin.mock.calls[1][0];
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+
+    act(() => {
+      ptyOutputHandler?.({
+        sessionId: loginReq.sessionId,
+        data: "Visit https://auth.example.com/oauth to sign in\r\nEnter code: ",
+      });
+    });
+    expect(
+      screen.getByRole("link", { name: /https:\/\/auth\.example\.com\/oauth/i })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Sign-in code or input/i), "ABC-123");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginReq.sessionId, "ABC-123\n");
+
+    // On pty-exit, modal completes and automatically re-runs detection + live models
+    mockedDetectAiProviders.mockClear();
+    mockedListAiModels.mockClear();
+    act(() => {
+      ptyExitHandler?.({ sessionId: loginReq.sessionId, exitCode: 0 });
+    });
+    await waitFor(() => {
+      expect(mockedDetectAiProviders).toHaveBeenCalled();
+      expect(mockedListAiModels).toHaveBeenCalled();
+    });
+    expect(screen.getByText(/Signed in/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByTestId("chat-signin-modal")).not.toBeInTheDocument();
+  });
+
+  it("parses fenced cutcode-question / anakot-question JSON blocks into interactive ChatQuestionCard and strips raw JSON", async () => {
+    const user = userEvent.setup();
+    render(<AiChatPane />);
+
+    await waitFor(() => {
+      expect(mockedOnAgentChatEvent).toHaveBeenCalledTimes(1);
+    });
+
+    await user.type(screen.getByLabelText("Prompt"), "Style my intro");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    const fencedReply = [
+      "I can build this two ways:",
+      "```anakot-question",
+      JSON.stringify({
+        questions: [
+          {
+            id: "style",
+            header: "Intro Style",
+            question: "Which pacing do you prefer?",
+            options: [
+              { label: "Fast Hook", recommended: true },
+              { label: "Cinematic Slow" },
+            ],
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: fencedReply,
+        timestamp: "2026-12-26T00:00:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-26T00:00:01Z",
+      });
+    });
+
+    expect(screen.getByText("I can build this two ways:")).toBeInTheDocument();
+    expect(screen.queryByText(/anakot-question/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-question-card")).toBeInTheDocument();
+    expect(screen.getByText("Which pacing do you prefer?")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Fast Hook/i }));
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      (mockedAgentSendPrompt.mock.calls[1][0] as AgentPromptRequest).prompt
+    ).toBe("Fast Hook");
   });
 
   it("renders user bubbles, streaming status, collapsible edit action card, clickable file/timestamp chips, and question cards", async () => {

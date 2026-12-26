@@ -359,4 +359,43 @@ describe("anakot AppIntegration (Modern AI Video Editor)", () => {
     fireEvent.click(jumpChip);
     expect(useEditorStore.getState().currentTime).toBeCloseTo(5);
   });
+
+  it("keeps RightStudioPanel mounted when collapsed, auto-reopens on cross-panel triggers, and wires Ctrl+S save", async () => {
+    renderStudio();
+
+    const studio = screen.getByTestId("right-studio-panel");
+    const promptInput = within(studio).getByLabelText("Prompt");
+    fireEvent.change(promptInput, { target: { value: "Unsent draft prompt" } });
+
+    // Collapse Right Studio Panel
+    const toggleRightBtn = screen.getByRole("button", {
+      name: "Toggle studio panel",
+    });
+    fireEvent.click(toggleRightBtn);
+    expect(toggleRightBtn).toHaveAttribute("aria-pressed", "false");
+    // RightStudioPanel stays mounted in DOM so chat draft & state are preserved!
+    expect(screen.getByTestId("right-studio-panel")).toBeInTheDocument();
+    expect(
+      (within(screen.getByTestId("right-studio-panel")).getByLabelText(
+        "Prompt"
+      ) as HTMLTextAreaElement).value
+    ).toBe("Unsent draft prompt");
+
+    // Clicking "Ask AI" on a template in Left Assets Rail automatically re-opens Right Studio Panel
+    const rail = screen.getByTestId("left-assets-rail");
+    fireEvent.click(within(rail).getByRole("tab", { name: "Templates" }));
+    fireEvent.click(
+      within(rail).getByRole("button", {
+        name: "Ask AI to customize Kinetic Lower Third",
+      })
+    );
+    expect(toggleRightBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Ctrl+S invokes saveProject
+    bridgeMock.saveProject.mockClear();
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await waitFor(() => {
+      expect(bridgeMock.saveProject).toHaveBeenCalledTimes(1);
+    });
+  });
 });

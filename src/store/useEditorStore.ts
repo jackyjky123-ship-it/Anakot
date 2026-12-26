@@ -308,7 +308,9 @@ export interface EditorState {
 
   // Media bin & studio panel coordination
   mediaBin: MediaBinAsset[];
+  lastImportError: string | null;
   rightPanelTab: RightPanelTab;
+  rightPanelOpenNonce: number;
   pendingAiPrompt: { text: string; nonce: number } | null;
   pendingOpenCodeFile: { path: string; nonce: number } | null;
 
@@ -351,7 +353,12 @@ export interface EditorState {
   ) => Clip | null;
   addVideoTrack: (name?: string) => Track | null;
   addAudioTrack: (name?: string) => Track | null;
-  setRightPanelTab: (tab: RightPanelTab) => void;
+  moveClipAndChannel: (
+    clipId: string,
+    newStart: number,
+    channel: number
+  ) => void;
+  setRightPanelTab: (tab: RightPanelTab, opts?: { openPanel?: boolean }) => void;
   requestAiPrompt: (text: string) => void;
   clearPendingAiPrompt: () => void;
   requestOpenCodeFile: (path: string) => void;
@@ -609,7 +616,9 @@ function createInitialData() {
     muted: false,
     playbackRate: 1,
     mediaBin: [] as MediaBinAsset[],
+    lastImportError: null as string | null,
     rightPanelTab: "chat" as RightPanelTab,
+    rightPanelOpenNonce: 0,
     pendingAiPrompt: null as { text: string; nonce: number } | null,
     pendingOpenCodeFile: null as { path: string; nonce: number } | null,
   };
@@ -996,11 +1005,18 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         return { isPlaying: true, playbackReverse: false, playbackRate: nextRate };
       }),
 
-    setRightPanelTab: (tab) => set({ rightPanelTab: tab }),
+    setRightPanelTab: (tab, opts) =>
+      set((state) => ({
+        rightPanelTab: tab,
+        rightPanelOpenNonce: opts?.openPanel
+          ? state.rightPanelOpenNonce + 1
+          : state.rightPanelOpenNonce,
+      })),
 
     requestAiPrompt: (text) =>
       set((state) => ({
         rightPanelTab: "chat",
+        rightPanelOpenNonce: state.rightPanelOpenNonce + 1,
         pendingAiPrompt: {
           text,
           nonce: (state.pendingAiPrompt?.nonce ?? 0) + 1,
@@ -1012,6 +1028,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     requestOpenCodeFile: (path) =>
       set((state) => ({
         rightPanelTab: "advanced",
+        rightPanelOpenNonce: state.rightPanelOpenNonce + 1,
         pendingOpenCodeFile: {
           path,
           nonce: (state.pendingOpenCodeFile?.nonce ?? 0) + 1,
@@ -1020,9 +1037,31 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
     clearPendingOpenCodeFile: () => set({ pendingOpenCodeFile: null }),
 
+    moveClipAndChannel: (clipId, newStart, channel) => {
+      const state = get();
+      if (!state.manifest) return;
+      const entry = editableClip(state.manifest, clipId);
+      if (!entry) return;
+      const clampedStart =
+        Number.isFinite(newStart) && newStart >= 0 ? newStart : 0;
+      const movedHorizontal = moveClipPure(entry.clip, clampedStart);
+      const clipsAfterMove = [...state.manifest.clips];
+      clipsAfterMove[entry.index] = movedHorizontal;
+      const withHorizontal: ProjectManifest = {
+        ...state.manifest,
+        clips: clipsAfterMove,
+      };
+      const withChannel = moveClipToChannelPure(withHorizontal, clipId, channel);
+      commitNormalizedManifest(withChannel);
+    },
+
     importMediaToBin: async (sourcePath, mediaKind) => {
       const initial = get();
-      if (!initial.manifest) return null;
+      if (!initial.manifest) {
+        set({ lastImportError: "Open or create a project before importing media." });
+        return null;
+      }
+      set({ lastImportError: null });
       const targetKind: TrackKind = mediaKind === "sound" ? "voice" : "b_cut";
       let metadata: MediaMetadata;
       try {
@@ -1031,7 +1070,14 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           sourcePath,
           targetKind
         );
-      } catch {
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string"
+              ? err
+              : `Could not import ${sourcePath.split(/[\\/]/).pop() || sourcePath}`;
+        set({ lastImportError: msg });
         return null;
       }
       const assetPath = metadata.assetPath || sourcePath;
@@ -1094,10 +1140,22 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         hasVideo: asset.mediaKind !== "sound",
         waveformPeaks: asset.waveformPeaks,
       };
+      // Prefer an unlocked voice track when placing audio assets without an explicit target channel.
+      let startChannel = opts?.channel;
+      let preferredTrackKind: TrackKind = "channel";
+      if (stripType === "sound" && startChannel === undefined) {
+        const unlockedVoice = state.manifest.tracks.find(
+          (t) => t.kind === "voice" && !t.locked
+        );
+        if (unlockedVoice) {
+          startChannel = channelOfTrack(unlockedVoice, state.manifest.tracks);
+          preferredTrackKind = "voice";
+        }
+      }
       const result = createMediaStrip(state.manifest, stripType, {
         atTime: opts?.atTime ?? state.currentTime,
-        startChannel: opts?.channel,
-        trackKind: "channel",
+        startChannel,
+        trackKind: preferredTrackKind,
         metadata,
         sourcePath: asset.sourcePath,
       });
@@ -1122,6 +1180,9 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     addTextPreset: (preset, opts) => {
       const state = get();
       if (!state.manifest) return null;
+      // Note: layoutText (compositor.ts) & FFmpeg drawtext (filter_graph.rs) anchor
+      // valign="bottom" at frameHeight - totalHeight and valign="top" at 0, then add
+      // transform.y. Use negative y for bottom safe margins and positive y for top.
       const configs: Record<
         TextPresetKind,
         {
@@ -1135,6 +1196,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           bold: boolean;
           boxEnabled: boolean;
           boxColor: string;
+          x: number;
           y: number;
         }
       > = {
@@ -1149,6 +1211,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           bold: true,
           boxEnabled: false,
           boxColor: "#11111B",
+          x: 0,
           y: 0,
         },
         caption: {
@@ -1162,7 +1225,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           bold: true,
           boxEnabled: true,
           boxColor: "#11111B",
-          y: 360,
+          x: 0,
+          y: -90,
         },
         lower_third: {
           name: "Lower Third",
@@ -1175,7 +1239,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           bold: true,
           boxEnabled: true,
           boxColor: "#181825",
-          y: 340,
+          x: 96,
+          y: -110,
         },
         callout: {
           name: "Callout",
@@ -1188,7 +1253,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           bold: true,
           boxEnabled: true,
           boxColor: "#1E1E2E",
-          y: -300,
+          x: 0,
+          y: 90,
         },
       };
       const cfg = configs[preset];
@@ -1203,6 +1269,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         name: cfg.name,
         transform: {
           ...result.clip.transform,
+          x: cfg.x,
           y: cfg.y,
         },
         text: {

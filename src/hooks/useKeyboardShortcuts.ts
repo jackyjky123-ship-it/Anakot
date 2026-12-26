@@ -3,6 +3,9 @@ import { useEditorStore } from "../store/useEditorStore";
 
 export interface UseKeyboardShortcutsOptions {
   enabled?: boolean;
+  onNewProject?: () => void;
+  onOpenProject?: () => void;
+  onSaveProject?: () => void;
 }
 
 /** True when keyboard input should go to a focused form field instead of the NLE. */
@@ -40,7 +43,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 export function useKeyboardShortcuts(
   options: UseKeyboardShortcutsOptions = {},
 ): void {
-  const { enabled = true } = options;
+  const { enabled = true, onNewProject, onOpenProject, onSaveProject } = options;
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;
@@ -51,7 +54,6 @@ export function useKeyboardShortcuts(
       if (event.altKey) return;
 
       const store = useEditorStore.getState();
-      if (!store.manifest) return;
 
       const key = event.key;
       const lower = key.toLowerCase();
@@ -63,6 +65,22 @@ export function useKeyboardShortcuts(
       };
 
       if (mod) {
+        if (lower === "n" && !event.shiftKey && onNewProject) {
+          consume();
+          onNewProject();
+          return;
+        }
+        if (lower === "o" && !event.shiftKey && onOpenProject) {
+          consume();
+          onOpenProject();
+          return;
+        }
+        if (lower === "s" && !event.shiftKey && onSaveProject) {
+          consume();
+          onSaveProject();
+          return;
+        }
+        if (!store.manifest) return;
         if (lower === "z") {
           consume();
           if (event.shiftKey) store.redo();
@@ -96,6 +114,8 @@ export function useKeyboardShortcuts(
         }
         return;
       }
+
+      if (!store.manifest) return;
 
       if (key === " ") {
         consume();
@@ -195,5 +215,5 @@ export function useKeyboardShortcuts(
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [enabled]);
+  }, [enabled, onNewProject, onOpenProject, onSaveProject]);
 }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Clock, Plus, Search, Sparkles } from "lucide-react";
-import { generateId } from "../../engine/timelineOps";
+import { normalizeManifest } from "../../engine/normalizeManifest";
+import { addChannelToManifest, generateId } from "../../engine/timelineOps";
 import { useEditorStore } from "../../store/useEditorStore";
 import {
   BUILTIN_TEMPLATES,
@@ -92,59 +93,75 @@ export function TemplatesTab({ onNotify }: TemplatesTabProps) {
       Number.isFinite(state.currentTime) ? state.currentTime : 0
     );
 
-    let tracks: Track[] = active.tracks;
-    let motionTrack = tracks.find((t) => t.kind === "motion_gfx");
-    if (!motionTrack) {
-      motionTrack = {
-        id: "track-motion",
-        kind: "motion_gfx",
-        name: "Motion GFX",
-        muted: false,
-        hidden: false,
-        locked: false,
-        order: 0,
-      };
-      tracks = [motionTrack, ...tracks];
-    }
-
     const builtinMatch = BUILTIN_TEMPLATES.find((b) => b.id === template.id);
     const defaultProps = builtinMatch
       ? getTemplateDefaultProps(builtinMatch)
       : Object.fromEntries(
           template.propSchema.map((field) => [field.key, field.defaultValue])
         );
-
-    const clip: Clip = {
-      id: clipId,
-      trackId: motionTrack.id,
-      kind: "motion_gfx",
-      stripType: "motion",
-      name: template.name,
-      timelineStart: start,
-      duration: template.defaultDuration || 4,
-      sourceIn: 0,
-      motionModule: template.modulePath ?? `motion/${template.id}.ts`,
-      props: defaultProps,
-      transform: { ...DEFAULT_CLIP_TRANSFORM },
-      volume: 1,
-      color: "var(--track-motion)",
-    };
-
     const meta = builtinMatch ? toTemplateMeta(builtinMatch) : template;
 
-    commit((current) => ({
-      ...current,
-      tracks: current.tracks.some((t) => t.kind === "motion_gfx")
-        ? current.tracks
-        : tracks,
-      clips: [...current.clips, clip],
-      templates: current.templates.some((t) => t.id === meta.id)
-        ? current.templates
-        : [...current.templates, meta],
-      updatedAt: new Date().toISOString(),
-    }));
-    selectClip(clip.id);
-    onNotify?.(`Added “${template.name}” to Motion GFX`);
+    let createdNewChannel = false;
+    commit((current) => {
+      // Respect track.locked: prefer an unlocked motion_gfx track; otherwise
+      // allocate a fresh unlocked channel cleanly via addChannelToManifest.
+      let working = current;
+      let targetTrack: Track | undefined = working.tracks.find(
+        (t) => t.kind === "motion_gfx" && !t.locked
+      );
+      if (!targetTrack) {
+        const added = addChannelToManifest(working);
+        const motionCount = working.tracks.filter(
+          (t) => t.kind === "motion_gfx" || t.name.startsWith("Motion")
+        ).length;
+        const trackName =
+          motionCount === 0 ? "Motion GFX" : `Motion GFX ${motionCount + 1}`;
+        targetTrack = {
+          ...added.track,
+          kind: "motion_gfx",
+          name: trackName,
+        };
+        working = {
+          ...added.manifest,
+          tracks: added.manifest.tracks.map((t) =>
+            t.id === added.track.id ? targetTrack! : t
+          ),
+        };
+        createdNewChannel = true;
+      }
+
+      const clip: Clip = {
+        id: clipId,
+        trackId: targetTrack.id,
+        kind: "motion_gfx",
+        stripType: "motion",
+        name: template.name,
+        timelineStart: start,
+        duration: template.defaultDuration || 4,
+        sourceIn: 0,
+        motionModule: template.modulePath ?? `motion/${template.id}.ts`,
+        props: defaultProps,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        volume: 1,
+        color: "#89B4FA",
+      };
+
+      return normalizeManifest({
+        ...working,
+        clips: [...working.clips, clip],
+        templates: working.templates.some((t) => t.id === meta.id)
+          ? working.templates
+          : [...working.templates, meta],
+        updatedAt: new Date().toISOString(),
+      });
+    });
+
+    selectClip(clipId);
+    onNotify?.(
+      createdNewChannel
+        ? `Added “${template.name}” on a new unlocked Motion GFX track`
+        : `Added “${template.name}” to Motion GFX`
+    );
   };
 
   const handleAskAi = (template: TemplateMeta) => {

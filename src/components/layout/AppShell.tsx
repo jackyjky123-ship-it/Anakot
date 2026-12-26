@@ -119,8 +119,10 @@ export function AppShell() {
   const manifest = useEditorStore((state) => state.manifest);
   const projectRoot = useEditorStore((state) => state.projectRoot);
   const loadProject = useEditorStore((state) => state.loadProject);
+  const rightPanelOpenNonce = useEditorStore(
+    (state) => state.rightPanelOpenNonce
+  );
 
-  useKeyboardShortcuts({ enabled: true });
   useAgentActivitySync();
   const sync = useProjectSync();
   const { motionFiles: syncedMotionFiles, refreshMotionFiles } = sync;
@@ -187,6 +189,15 @@ export function AppShell() {
   const [bottomHeight, setBottomHeight] = useState(initialLayout.bottomHeight);
   const [leftOpen, setLeftOpen] = useState(initialLayout.leftOpen);
   const [rightOpen, setRightOpen] = useState(initialLayout.rightOpen);
+  const lastRightOpenNonceRef = useRef(rightPanelOpenNonce);
+
+  // Auto-open the Right Studio Panel whenever cross-panel triggers fire
+  // (e.g. Ask AI on a template, View Code, or adding a Text preset).
+  useEffect(() => {
+    if (rightPanelOpenNonce === lastRightOpenNonceRef.current) return;
+    lastRightOpenNonceRef.current = rightPanelOpenNonce;
+    setRightOpen(true);
+  }, [rightPanelOpenNonce]);
 
   useEffect(() => {
     try {
@@ -204,7 +215,7 @@ export function AppShell() {
     }
   }, [leftWidth, rightWidth, bottomHeight, leftOpen, rightOpen]);
 
-  const handleNewProject = async () => {
+  const handleNewProject = useCallback(async () => {
     try {
       const selected = await openFileDialog({
         title: "Choose an empty folder for the new project",
@@ -229,9 +240,9 @@ export function AppShell() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
     }
-  };
+  }, [loadProject, notify]);
 
-  const handleOpenProject = async () => {
+  const handleOpenProject = useCallback(async () => {
     try {
       const selected = await openFileDialog({
         title: "Open an anakot project folder",
@@ -248,9 +259,9 @@ export function AppShell() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
     }
-  };
+  }, [loadProject, notify]);
 
-  const handleSaveProject = async () => {
+  const handleSaveProject = useCallback(async () => {
     const active = useEditorStore.getState().manifest;
     if (!active) return;
     setSaving(true);
@@ -269,7 +280,14 @@ export function AppShell() {
     } finally {
       setSaving(false);
     }
-  };
+  }, [notify]);
+
+  useKeyboardShortcuts({
+    enabled: true,
+    onNewProject: () => void handleNewProject(),
+    onOpenProject: () => void handleOpenProject(),
+    onSaveProject: () => void handleSaveProject(),
+  });
 
   return (
     <div
@@ -340,38 +358,42 @@ export function AppShell() {
           </main>
 
           {rightOpen ? (
-            <>
-              <PanelResizer
-                orientation="vertical"
-                label="Resize studio panel"
-                value={rightWidth}
-                min={MIN_RIGHT}
-                max={MAX_RIGHT}
-                defaultValue={DEFAULT_RIGHT}
-                invert
-                onChange={setRightWidth}
-              />
-
-              <aside
-                aria-label="AI Studio Panel"
-                className="glass-panel flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]"
-                style={{ width: rightWidth }}
-              >
-                <RightStudioPanel
-                  projectRoot={projectRoot}
-                  motionFiles={motionFiles}
-                  onMotionFilesChange={(files) => setLocalMotionFiles(files)}
-                  onSaveMotionFile={(entry) => {
-                    void refreshMotionFiles();
-                    notify(`Saved ${entry.relativePath}`);
-                  }}
-                  providerId={providerId}
-                  onProviderChange={setProviderId}
-                  focusRequest={focusRequest}
-                />
-              </aside>
-            </>
+            <PanelResizer
+              orientation="vertical"
+              label="Resize studio panel"
+              value={rightWidth}
+              min={MIN_RIGHT}
+              max={MAX_RIGHT}
+              defaultValue={DEFAULT_RIGHT}
+              invert
+              onChange={setRightWidth}
+            />
           ) : null}
+
+          {/* Keep RightStudioPanel mounted when collapsed so active AI chat
+              transcripts, streaming runs, and live PTY sessions survive toggling. */}
+          <aside
+            aria-label="AI Studio Panel"
+            aria-hidden={!rightOpen}
+            hidden={!rightOpen}
+            className={`glass-panel min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] ${
+              rightOpen ? "flex" : "hidden"
+            }`}
+            style={{ width: rightWidth }}
+          >
+            <RightStudioPanel
+              projectRoot={projectRoot}
+              motionFiles={motionFiles}
+              onMotionFilesChange={(files) => setLocalMotionFiles(files)}
+              onSaveMotionFile={(entry) => {
+                void refreshMotionFiles();
+                notify(`Saved ${entry.relativePath}`);
+              }}
+              providerId={providerId}
+              onProviderChange={setProviderId}
+              focusRequest={focusRequest}
+            />
+          </aside>
         </div>
 
         <PanelResizer

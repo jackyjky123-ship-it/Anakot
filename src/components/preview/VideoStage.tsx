@@ -28,7 +28,8 @@ import {
   type EvaluatedFrame,
   type EvaluatedLayer,
 } from "../../engine/sequencer";
-import { getTimelineDuration } from "../../engine/timelineOps";
+import { channelOfTrack } from "../../engine/normalizeManifest";
+import { getTimelineDuration, isClipLocked } from "../../engine/timelineOps";
 import { convertFileSrc } from "../../lib/tauriBridge";
 import type { ZoomMode } from "./TransportBar";
 
@@ -930,6 +931,20 @@ export function VideoStage({
   const dragListenersRef = useRef<{
     move: (event: MouseEvent) => void;
     up: () => void;
+    mode: "pointer" | "mouse";
+  } | null>(null);
+  const scaleRef = useRef<{
+    clipId: string;
+    startClientX: number;
+    startClientY: number;
+    initialScale: number;
+    signX: number;
+    signY: number;
+    lastScale: number;
+  } | null>(null);
+  const scaleListenersRef = useRef<{
+    move: (event: MouseEvent) => void;
+    up: () => void;
   } | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
@@ -942,6 +957,12 @@ export function VideoStage({
   }, [canvasAvailable, onCanvasAvailabilityChange]);
   const [dragging, setDragging] = useState(false);
   const [scaling, setScaling] = useState(false);
+  const [previewTransform, setPreviewTransform] = useState<{
+    clipId: string;
+    x?: number;
+    y?: number;
+    scale?: number;
+  } | null>(null);
   const [mediaErrors, setMediaErrors] = useState<Record<string, boolean>>({});
   const [mediaRevision, setMediaRevision] = useState(0);
 
@@ -1180,11 +1201,39 @@ export function VideoStage({
     [activeClips, manifest]
   );
 
+  // Overlay local drag/scale preview transform onto manifest for smooth 60fps
+  // feedback without pushing store undo entries on every pointermove.
+  const renderManifest = useMemo<ProjectManifest | null>(() => {
+    if (!manifest || !previewTransform) return manifest ?? null;
+    return {
+      ...manifest,
+      clips: manifest.clips.map((clip) =>
+        clip.id === previewTransform.clipId
+          ? {
+              ...clip,
+              transform: {
+                ...clip.transform,
+                ...(previewTransform.x !== undefined
+                  ? { x: previewTransform.x }
+                  : {}),
+                ...(previewTransform.y !== undefined
+                  ? { y: previewTransform.y }
+                  : {}),
+                ...(previewTransform.scale !== undefined
+                  ? { scale: previewTransform.scale }
+                  : {}),
+              },
+            }
+          : clip
+      ),
+    };
+  }, [manifest, previewTransform]);
+
   // Evaluated sequencer frame: drives both the hidden media elements and the
   // single-canvas compositor.
   const evaluatedFrame = useMemo<EvaluatedFrame | null>(
-    () => (manifest ? evaluateFrame(manifest, currentTime) : null),
-    [manifest, currentTime]
+    () => (renderManifest ? evaluateFrame(renderManifest, currentTime) : null),
+    [renderManifest, currentTime]
   );
 
   // Unique movie/image layers in channel order; consumed effect inputs share
@@ -1266,7 +1315,7 @@ export function VideoStage({
     }
     setCanvasAvailable((prev) => (prev ? prev : true));
 
-    if (!manifest || !evaluatedFrame) {
+    if (!renderManifest || !evaluatedFrame) {
       try {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
       } catch {
@@ -1283,7 +1332,7 @@ export function VideoStage({
     try {
       const result = renderCompositedFrame({
         ctx,
-        manifest,
+        manifest: renderManifest,
         time: currentTime,
         width: effectiveWidth,
         height: effectiveHeight,
@@ -1328,7 +1377,7 @@ export function VideoStage({
       if (showOverlays && selectedClipIds.length === 1) {
         drawSelectionOutlines(
           ctx,
-          manifest,
+          renderManifest,
           currentTime,
           effectiveWidth,
           effectiveHeight,
@@ -1356,7 +1405,7 @@ export function VideoStage({
       setDiagnostics(nextDiagnostics);
     }
   }, [
-    manifest,
+    renderManifest,
     evaluatedFrame,
     currentTime,
     motionSources,
@@ -1373,12 +1422,22 @@ export function VideoStage({
     mediaRevision,
   ]);
 
-  const activeVisualClips = useMemo(() => {
+  // Active visual clips sorted top-to-bottom by sequencer channel so hit-testing
+  // matches compositor Z-order.
+  const activeVisualClipsTopDown = useMemo(() => {
     if (!manifest) return [];
-    return activeClips.filter(
-      (clip) => !isClipOnHiddenTrack(clip, manifest) && isVisualStrip(clip)
-    );
-  }, [manifest, activeClips]);
+    return activeClips
+      .filter(
+        (clip) => !isClipOnHiddenTrack(clip, manifest) && isVisualStrip(clip)
+      )
+      .sort((a, b) => {
+        const trackA = tracksById.get(a.trackId);
+        const trackB = tracksById.get(b.trackId);
+        const chA = trackA ? channelOfTrack(trackA, manifest.tracks) : 0;
+        const chB = trackB ? channelOfTrack(trackB, manifest.tracks) : 0;
+        return chB - chA;
+      });
+  }, [manifest, activeClips, tracksById]);
 
   const selectedActiveClip = useMemo(() => {
     if (!manifest || selectedClipIds.length === 0) return null;
@@ -1392,7 +1451,56 @@ export function VideoStage({
     return null;
   }, [manifest, selectedClipIds, activeClips]);
 
-  // Interactive canvas drag: reposition the selected clip's transform x/y.
+  const selectedClipLocked = Boolean(
+    manifest && selectedActiveClip && isClipLocked(manifest, selectedActiveClip)
+  );
+
+  // Hit-test active visual clips in top-to-bottom channel order.
+  const hitTestVisualClip = (
+    frameX: number,
+    frameY: number
+  ): Clip | null => {
+    if (!manifest) return null;
+    for (const clip of activeVisualClipsTopDown) {
+      const localTime = Math.max(
+        0,
+        Math.min(clip.duration, currentTime - clip.timelineStart)
+      );
+      const resolved = resolveClipStateAtTime(clip, localTime);
+      const tx = Number.isFinite(resolved.transform.x) ? resolved.transform.x : 0;
+      const ty = Number.isFinite(resolved.transform.y) ? resolved.transform.y : 0;
+      const scale = Math.max(
+        0.05,
+        Math.abs(
+          Number.isFinite(resolved.transform.scale)
+            ? resolved.transform.scale
+            : 1
+        )
+      );
+      const rotRad =
+        ((Number.isFinite(resolved.transform.rotation)
+          ? resolved.transform.rotation
+          : 0) *
+          Math.PI) /
+        180;
+      const dx = frameX - (effectiveWidth / 2 + tx);
+      const dy = frameY - (effectiveHeight / 2 + ty);
+      const cos = Math.cos(-rotRad);
+      const sin = Math.sin(-rotRad);
+      const localX = (dx * cos - dy * sin) / scale;
+      const localY = (dx * sin + dy * cos) / scale;
+      if (
+        Math.abs(localX) <= effectiveWidth / 2 &&
+        Math.abs(localY) <= effectiveHeight / 2
+      ) {
+        return clip;
+      }
+    }
+    return null;
+  };
+
+  // Interactive canvas drag: preview smoothly in local state and commit ONE
+  // undo entry on pointerup/mouseup.
   const applyDragMove = (rawClientX: number, rawClientY: number) => {
     const drag = dragRef.current;
     if (!drag) return;
@@ -1406,7 +1514,7 @@ export function VideoStage({
     if (nextX === drag.lastX && nextY === drag.lastY) return;
     drag.lastX = nextX;
     drag.lastY = nextY;
-    updateClipTransform(drag.clipId, { x: nextX, y: nextY });
+    setPreviewTransform({ clipId: drag.clipId, x: nextX, y: nextY });
   };
 
   const detachDragListeners = () => {
@@ -1416,26 +1524,65 @@ export function VideoStage({
       return;
     }
     try {
-      window.removeEventListener("pointermove", listeners.move);
-      window.removeEventListener("pointerup", listeners.up);
-      window.removeEventListener("pointercancel", listeners.up);
-      window.removeEventListener("mousemove", listeners.move);
-      window.removeEventListener("mouseup", listeners.up);
+      if (listeners.mode === "pointer") {
+        window.removeEventListener("pointermove", listeners.move);
+        window.removeEventListener("pointerup", listeners.up);
+        window.removeEventListener("pointercancel", listeners.up);
+      } else {
+        window.removeEventListener("mousemove", listeners.move);
+        window.removeEventListener("mouseup", listeners.up);
+      }
     } catch {
       // ignore
     }
     dragListenersRef.current = null;
   };
 
+  const detachScaleListeners = () => {
+    const listeners = scaleListenersRef.current;
+    if (!listeners || typeof window === "undefined") {
+      scaleListenersRef.current = null;
+      return;
+    }
+    try {
+      window.removeEventListener("pointermove", listeners.move);
+      window.removeEventListener("pointerup", listeners.up);
+      window.removeEventListener("pointercancel", listeners.up);
+    } catch {
+      // ignore
+    }
+    scaleListenersRef.current = null;
+  };
+
   const finishDrag = () => {
+    const drag = dragRef.current;
     dragRef.current = null;
     setDragging(false);
+    setPreviewTransform(null);
     detachDragListeners();
+    if (
+      drag &&
+      (drag.lastX !== drag.startX || drag.lastY !== drag.startY)
+    ) {
+      updateClipTransform(drag.clipId, { x: drag.lastX, y: drag.lastY });
+    }
+  };
+
+  const finishScale = () => {
+    const sc = scaleRef.current;
+    scaleRef.current = null;
+    setScaling(false);
+    setPreviewTransform(null);
+    detachScaleListeners();
+    if (sc && sc.lastScale !== sc.initialScale) {
+      updateClipTransform(sc.clipId, { scale: sc.lastScale });
+    }
   };
 
   useEffect(() => {
     return () => {
       detachDragListeners();
+      detachScaleListeners();
     };
   }, []);
 
@@ -1443,29 +1590,49 @@ export function VideoStage({
     rawClientX: number,
     rawClientY: number,
     element: HTMLCanvasElement,
+    mode: "pointer" | "mouse",
     pointerId?: number
   ) => {
-    let targetClip = selectedActiveClip;
-    if (!targetClip && activeVisualClips.length > 0) {
-      targetClip = activeVisualClips[activeVisualClips.length - 1];
-      selectClip(targetClip.id);
-    }
-    if (!targetClip) return;
-    if (dragListenersRef.current) detachDragListeners();
-
-    let rect = { width: 0, height: 0 };
+    if (!manifest) return;
+    let rect = { left: 0, top: 0, width: 0, height: 0 };
     try {
       const measured = element.getBoundingClientRect();
-      rect = { width: measured.width, height: measured.height };
+      rect = {
+        left: measured.left,
+        top: measured.top,
+        width: measured.width,
+        height: measured.height,
+      };
     } catch {
-      rect = { width: 0, height: 0 };
+      rect = { left: 0, top: 0, width: 0, height: 0 };
     }
     const scaleX = rect.width > 0 ? effectiveWidth / rect.width : 1;
     const scaleY = rect.height > 0 ? effectiveHeight / rect.height : 1;
-    const baseX = targetClip.transform.x;
-    const baseY = targetClip.transform.y;
     const clientX = Number.isFinite(rawClientX) ? rawClientX : 0;
     const clientY = Number.isFinite(rawClientY) ? rawClientY : 0;
+
+    let targetClip: Clip | null = null;
+    if (rect.width > 0 && rect.height > 0) {
+      const frameX = (clientX - rect.left) * scaleX;
+      const frameY = (clientY - rect.top) * scaleY;
+      targetClip = hitTestVisualClip(frameX, frameY);
+      if (targetClip && targetClip.id !== selectedActiveClip?.id) {
+        selectClip(targetClip.id);
+      }
+    }
+    if (!targetClip) {
+      targetClip = selectedActiveClip ?? activeVisualClipsTopDown[0] ?? null;
+      if (targetClip && targetClip.id !== selectedActiveClip?.id) {
+        selectClip(targetClip.id);
+      }
+    }
+    if (!targetClip) return;
+    // Locked clips/tracks can be selected but cannot be dragged.
+    if (isClipLocked(manifest, targetClip)) return;
+    if (dragListenersRef.current) detachDragListeners();
+
+    const baseX = targetClip.transform.x;
+    const baseY = targetClip.transform.y;
     dragRef.current = {
       clipId: targetClip.id,
       startClientX: clientX,
@@ -1481,6 +1648,7 @@ export function VideoStage({
 
     try {
       if (
+        mode === "pointer" &&
         typeof element.setPointerCapture === "function" &&
         typeof pointerId === "number"
       ) {
@@ -1490,8 +1658,6 @@ export function VideoStage({
       // pointer capture is optional
     }
 
-    // Window-level listeners keep the drag alive outside the canvas (and
-    // work with synthetic pointer events that don't implement capture).
     if (
       typeof window !== "undefined" &&
       typeof window.addEventListener === "function"
@@ -1502,25 +1668,30 @@ export function VideoStage({
       const up = () => {
         finishDrag();
       };
-      dragListenersRef.current = { move, up };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
-      window.addEventListener("pointercancel", up);
-      window.addEventListener("mousemove", move);
-      window.addEventListener("mouseup", up);
+      dragListenersRef.current = { move, up, mode };
+      if (mode === "pointer") {
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", up);
+      } else {
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+      }
     }
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    startDrag(event.clientX, event.clientY, canvas, event.pointerId);
+    startDrag(event.clientX, event.clientY, canvas, "pointer", event.pointerId);
   };
 
   const handleMouseDown = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    // Avoid starting a duplicate mouse drag when pointerdown already began one.
+    if (dragRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    startDrag(event.clientX, event.clientY, canvas);
+    startDrag(event.clientX, event.clientY, canvas, "mouse");
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1537,41 +1708,52 @@ export function VideoStage({
     corner: "nw" | "ne" | "se" | "sw",
     event: ReactPointerEvent<HTMLButtonElement>
   ) => {
-    if (!selectedActiveClip) return;
+    if (!manifest || !selectedActiveClip) return;
+    if (isClipLocked(manifest, selectedActiveClip)) return;
     event.stopPropagation();
     event.preventDefault();
-    const startX = event.clientX;
-    const startY = event.clientY;
+    detachScaleListeners();
+
     const initialScale =
       Number.isFinite(selectedActiveClip.transform.scale) &&
       selectedActiveClip.transform.scale > 0
         ? selectedActiveClip.transform.scale
         : 1;
-    const clipId = selectedActiveClip.id;
     const signX = corner === "ne" || corner === "se" ? 1 : -1;
     const signY = corner === "se" || corner === "sw" ? 1 : -1;
+
+    scaleRef.current = {
+      clipId: selectedActiveClip.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      initialScale,
+      signX,
+      signY,
+      lastScale: initialScale,
+    };
     setScaling(true);
 
     const handleMove = (ev: MouseEvent) => {
-      const dx = (ev.clientX - startX) * signX;
-      const dy = (ev.clientY - startY) * signY;
+      const sc = scaleRef.current;
+      if (!sc) return;
+      const dx = (ev.clientX - sc.startClientX) * sc.signX;
+      const dy = (ev.clientY - sc.startClientY) * sc.signY;
       const delta = (dx + dy) / 260;
-      const nextScale = Math.round(clamp(initialScale + delta, 0.05, 5) * 100) / 100;
-      updateClipTransform(clipId, { scale: nextScale });
+      const nextScale =
+        Math.round(clamp(sc.initialScale + delta, 0.05, 5) * 100) / 100;
+      if (nextScale === sc.lastScale) return;
+      sc.lastScale = nextScale;
+      setPreviewTransform({ clipId: sc.clipId, scale: nextScale });
     };
 
     const handleUp = () => {
-      setScaling(false);
-      window.removeEventListener("pointermove", handleMove);
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("mousemove", handleMove);
-      window.removeEventListener("mouseup", handleUp);
+      finishScale();
     };
 
+    scaleListenersRef.current = { move: handleMove, up: handleUp };
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
-    window.addEventListener("mousemove", handleMove);
-    window.addEventListener("mouseup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
   };
 
   const handlePointerUp = () => {
@@ -1581,6 +1763,43 @@ export function VideoStage({
   const handleMouseUp = () => {
     if (dragRef.current) finishDrag();
   };
+
+  // Compute selected clip's live transformed bounds in stage % coordinates for
+  // positioning the corner scale handles accurately on the clip itself.
+  const selectedClipDisplayTransform = useMemo(() => {
+    if (!selectedActiveClip) return null;
+    const tx =
+      previewTransform?.clipId === selectedActiveClip.id &&
+      previewTransform.x !== undefined
+        ? previewTransform.x
+        : Number.isFinite(selectedActiveClip.transform.x)
+          ? selectedActiveClip.transform.x
+          : 0;
+    const ty =
+      previewTransform?.clipId === selectedActiveClip.id &&
+      previewTransform.y !== undefined
+        ? previewTransform.y
+        : Number.isFinite(selectedActiveClip.transform.y)
+          ? selectedActiveClip.transform.y
+          : 0;
+    const scale =
+      previewTransform?.clipId === selectedActiveClip.id &&
+      previewTransform.scale !== undefined
+        ? previewTransform.scale
+        : Number.isFinite(selectedActiveClip.transform.scale) &&
+            selectedActiveClip.transform.scale > 0
+          ? selectedActiveClip.transform.scale
+          : 1;
+    const halfW = (effectiveWidth / 2) * scale;
+    const halfH = (effectiveHeight / 2) * scale;
+    const cx = effectiveWidth / 2 + tx;
+    const cy = effectiveHeight / 2 + ty;
+    const leftPct = clamp(((cx - halfW) / effectiveWidth) * 100, 1, 99);
+    const rightPct = clamp(((cx + halfW) / effectiveWidth) * 100, 1, 99);
+    const topPct = clamp(((cy - halfH) / effectiveHeight) * 100, 1, 99);
+    const bottomPct = clamp(((cy + halfH) / effectiveHeight) * 100, 1, 99);
+    return { x: tx, y: ty, scale, leftPct, rightPct, topPct, bottomPct };
+  }, [selectedActiveClip, previewTransform, effectiveWidth, effectiveHeight]);
 
   const stageStyle = useMemo<CSSProperties>(() => {
     const ratio = `${effectiveWidth} / ${effectiveHeight}`;
@@ -1794,8 +2013,9 @@ export function VideoStage({
           className="absolute inset-0 h-full w-full"
           style={{
             touchAction: "none",
-            cursor:
-              selectedActiveClip || activeVisualClips.length > 0
+            cursor: selectedClipLocked
+              ? "not-allowed"
+              : selectedActiveClip || activeVisualClipsTopDown.length > 0
                 ? dragging
                   ? "grabbing"
                   : "grab"
@@ -1812,9 +2032,11 @@ export function VideoStage({
           onMouseUp={handleMouseUp}
         />
 
-        {/* Interactive corner scale handles for the selected visual clip */}
+        {/* Interactive corner scale handles positioned around the selected clip's transformed bounds */}
         {showOverlays &&
         selectedActiveClip &&
+        selectedClipDisplayTransform &&
+        !selectedClipLocked &&
         isVisualStrip(selectedActiveClip) ? (
           <div
             data-testid="preview-transform-handles"
@@ -1822,20 +2044,42 @@ export function VideoStage({
           >
             {(
               [
-                ["nw", "top-1.5 left-1.5 cursor-nwse-resize"],
-                ["ne", "top-1.5 right-1.5 cursor-nesw-resize"],
-                ["sw", "bottom-1.5 left-1.5 cursor-nesw-resize"],
-                ["se", "bottom-1.5 right-1.5 cursor-nwse-resize"],
+                [
+                  "nw",
+                  selectedClipDisplayTransform.leftPct,
+                  selectedClipDisplayTransform.topPct,
+                  "cursor-nwse-resize",
+                ],
+                [
+                  "ne",
+                  selectedClipDisplayTransform.rightPct,
+                  selectedClipDisplayTransform.topPct,
+                  "cursor-nesw-resize",
+                ],
+                [
+                  "sw",
+                  selectedClipDisplayTransform.leftPct,
+                  selectedClipDisplayTransform.bottomPct,
+                  "cursor-nesw-resize",
+                ],
+                [
+                  "se",
+                  selectedClipDisplayTransform.rightPct,
+                  selectedClipDisplayTransform.bottomPct,
+                  "cursor-nwse-resize",
+                ],
               ] as const
-            ).map(([corner, posClass]) => (
+            ).map(([corner, leftPct, topPct, cursorClass]) => (
               <button
                 key={corner}
                 type="button"
                 aria-label={`Scale clip (${corner})`}
                 data-testid={`scale-handle-${corner}`}
                 onPointerDown={(e) => startScaleHandle(corner, e)}
-                className={`pointer-events-auto absolute h-3 w-3 rounded-[2px] border border-white shadow ${posClass}`}
+                className={`pointer-events-auto absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-white shadow ${cursorClass}`}
                 style={{
+                  left: `${leftPct}%`,
+                  top: `${topPct}%`,
                   backgroundColor: "var(--accent-crimson)",
                   boxShadow: "0 0 8px rgba(225, 29, 72, 0.7)",
                 }}
@@ -1847,9 +2091,9 @@ export function VideoStage({
                 data-testid="preview-transform-readout"
                 className="glass-popover pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-white"
               >
-                X {Math.round(selectedActiveClip.transform.x)} · Y{" "}
-                {Math.round(selectedActiveClip.transform.y)} ·{" "}
-                {Math.round((selectedActiveClip.transform.scale || 1) * 100)}%
+                X {Math.round(selectedClipDisplayTransform.x)} · Y{" "}
+                {Math.round(selectedClipDisplayTransform.y)} ·{" "}
+                {Math.round(selectedClipDisplayTransform.scale * 100)}%
               </div>
             ) : null}
           </div>

@@ -79,6 +79,7 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
     "all" | "video" | "image" | "sound"
   >("all");
   const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   // Merge explicitly imported bin items with unique media sources already in the manifest.
@@ -121,23 +122,34 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
   const handleImportFiles = async (paths: string[]) => {
     if (paths.length === 0) return;
     setImporting(true);
+    setImportError(null);
     let added = 0;
+    let firstError: string | null = null;
     try {
       for (const filePath of paths) {
         const kind = inferMediaKindFromPath(filePath);
         const asset = await importMediaToBin(filePath, kind);
-        if (asset) added += 1;
+        if (asset) {
+          added += 1;
+        } else if (!firstError) {
+          firstError =
+            useEditorStore.getState().lastImportError ??
+            `Failed to import ${filePath.split(/[\\/]/).pop() || filePath}`;
+        }
       }
-      if (added > 0) {
+      if (firstError) {
+        setImportError(firstError);
+        onNotify?.(firstError, true);
+      } else if (added > 0) {
         onNotify?.(
           `Imported ${added} media file${added === 1 ? "" : "s"} to Media Bin`
         );
       }
     } catch (error) {
-      onNotify?.(
-        error instanceof Error ? error.message : "Failed to import media",
-        true
-      );
+      const msg =
+        error instanceof Error ? error.message : "Failed to import media";
+      setImportError(msg);
+      onNotify?.(msg, true);
     } finally {
       setImporting(false);
     }
@@ -217,6 +229,20 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
           <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
           {importing ? "Importing…" : "Import Media"}
         </button>
+
+        {importError ? (
+          <p
+            role="alert"
+            className="m-0 rounded-[var(--radius-sm)] border px-2 py-1 text-[11px] break-words"
+            style={{
+              backgroundColor: "rgba(159, 18, 57, 0.16)",
+              borderColor: "var(--border-crimson)",
+              color: "var(--accent-crimson-soft)",
+            }}
+          >
+            {importError}
+          </p>
+        ) : null}
 
         <div
           className="flex items-center gap-1.5 rounded-[var(--radius-md)] border px-2"

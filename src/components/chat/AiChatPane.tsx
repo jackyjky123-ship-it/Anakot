@@ -14,7 +14,11 @@ import {
   extractReferenceVideo,
   listAiModels,
   onAgentChatEvent,
+  onPtyExit,
+  onPtyOutput,
   openFileDialog,
+  ptyKill,
+  ptyWrite,
   startProviderLogin,
   type UnlistenFn,
 } from "../../lib/tauriBridge";
@@ -40,6 +44,10 @@ import {
   STARTER_PROMPTS,
   type ChatEntry,
 } from "./ChatMessageList";
+import {
+  ChatSignInModal,
+  type SignInModalStatus,
+} from "./ChatSignInModal";
 import { WorkbenchOpenFileContext } from "./TranscriptRow";
 import type { TranscriptToolItem } from "./CodeTranscriptRow";
 
@@ -308,6 +316,7 @@ export function AiChatPane({
     Partial<Record<AiProviderId, AiModelInfo[]>>
   >({});
   const [loadingModels, setLoadingModels] = useState(false);
+  const modelFetchSeqRef = useRef(0);
   const [modelSelections, setModelSelections] = useState<
     Partial<Record<AiProviderId, string>>
   >(() => readStoredRecord(MODEL_STORAGE_KEY));
@@ -319,27 +328,27 @@ export function AiChatPane({
     writeStoredRecord(MODEL_STORAGE_KEY, modelSelections);
   }, [modelSelections]);
 
-  const fetchModels = useCallback(
-    async (targetProvider: AiProviderId) => {
-      if (typeof listAiModels !== "function") return;
-      setLoadingModels(true);
-      try {
-        const list = await listAiModels(
-          targetProvider,
-          customPathsRef.current[targetProvider]
-        );
-        if (!mountedRef.current) return;
-        if (Array.isArray(list) && list.length > 0) {
-          setLiveModels((prev) => ({ ...prev, [targetProvider]: list }));
-        }
-      } catch {
-        // Fallback options stay active.
-      } finally {
-        if (mountedRef.current) setLoadingModels(false);
+  const fetchModels = useCallback(async (targetProvider: AiProviderId) => {
+    if (typeof listAiModels !== "function") return;
+    const seq = ++modelFetchSeqRef.current;
+    setLoadingModels(true);
+    try {
+      const list = await listAiModels(
+        targetProvider,
+        customPathsRef.current[targetProvider]
+      );
+      if (!mountedRef.current || seq !== modelFetchSeqRef.current) return;
+      if (Array.isArray(list) && list.length > 0) {
+        setLiveModels((prev) => ({ ...prev, [targetProvider]: list }));
       }
-    },
-    []
-  );
+    } catch {
+      // Fallback options stay active.
+    } finally {
+      if (mountedRef.current && seq === modelFetchSeqRef.current) {
+        setLoadingModels(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     void fetchModels(selectedProviderId);
@@ -374,32 +383,168 @@ export function AiChatPane({
     setModelSelections((prev) => ({ ...prev, [selectedProviderId]: value }));
   };
 
-  // --- Guided provider sign-in ---
+  // --- Guided provider sign-in (interactive PTY modal) ---
   const [signingIn, setSigningIn] = useState(false);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
+  const [signInModal, setSignInModal] = useState<{
+    open: boolean;
+    sessionId: string;
+    providerId: AiProviderId;
+    providerName: string;
+    status: SignInModalStatus;
+    output: string;
+    errorMessage?: string | null;
+  } | null>(null);
+  const loginUnlistenersRef = useRef<UnlistenFn[]>([]);
+  const loginSessionIdRef = useRef<string | null>(null);
+
+  const cleanupLoginListeners = useCallback(() => {
+    for (const fn of loginUnlistenersRef.current) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+    loginUnlistenersRef.current = [];
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupLoginListeners();
+      if (loginSessionIdRef.current && typeof ptyKill === "function") {
+        void Promise.resolve(ptyKill(loginSessionIdRef.current)).catch(
+          () => {}
+        );
+        loginSessionIdRef.current = null;
+      }
+    };
+  }, [cleanupLoginListeners]);
 
   const handleSignIn = async () => {
     if (signingIn || typeof startProviderLogin !== "function") return;
+    cleanupLoginListeners();
+    const sessionId = nextId("login");
+    const targetProviderId = selectedProviderId;
+    const targetProviderName = selectedProvider.displayName;
+    loginSessionIdRef.current = sessionId;
+
     setSigningIn(true);
     setSignInNotice(null);
     setProviderError(null);
+    setSignInModal({
+      open: true,
+      sessionId,
+      providerId: targetProviderId,
+      providerName: targetProviderName,
+      status: "running",
+      output: "",
+      errorMessage: null,
+    });
+
     try {
+      if (typeof onPtyOutput === "function") {
+        const unlistenOut = await onPtyOutput((event) => {
+          if (
+            !mountedRef.current ||
+            event.sessionId !== loginSessionIdRef.current
+          ) {
+            return;
+          }
+          setSignInModal((prev) =>
+            prev && prev.sessionId === sessionId
+              ? { ...prev, output: prev.output + event.data }
+              : prev
+          );
+        });
+        if (typeof unlistenOut === "function") {
+          loginUnlistenersRef.current.push(unlistenOut);
+        }
+      }
+
+      if (typeof onPtyExit === "function") {
+        const unlistenExit = await onPtyExit((event) => {
+          if (
+            !mountedRef.current ||
+            event.sessionId !== loginSessionIdRef.current
+          ) {
+            return;
+          }
+          cleanupLoginListeners();
+          loginSessionIdRef.current = null;
+          setSigningIn(false);
+          const succeeded =
+            event.exitCode === undefined || event.exitCode === 0;
+          setSignInModal((prev) =>
+            prev && prev.sessionId === sessionId
+              ? {
+                  ...prev,
+                  status: succeeded ? "succeeded" : "failed",
+                  errorMessage: succeeded
+                    ? null
+                    : `Sign-in exited with code ${event.exitCode}`,
+                }
+              : prev
+          );
+          if (succeeded) {
+            setSignInNotice(
+              `${targetProviderName} sign-in completed. Refreshing provider status and models…`
+            );
+          }
+          void runDetection(customPathsRef.current);
+          void fetchModels(targetProviderId);
+        });
+        if (typeof unlistenExit === "function") {
+          loginUnlistenersRef.current.push(unlistenExit);
+        }
+      }
+
       await startProviderLogin({
-        sessionId: nextId("login"),
-        providerId: selectedProviderId,
-        customBinaryPath: customPathsRef.current[selectedProviderId],
+        sessionId,
+        providerId: targetProviderId,
+        customBinaryPath: customPathsRef.current[targetProviderId],
       });
-      if (!mountedRef.current) return;
-      setSignInNotice(
-        `Started ${selectedProvider.displayName} sign-in. Complete login in your browser/terminal, then click refresh.`
-      );
-      void runDetection(customPathsRef.current);
     } catch (error) {
+      cleanupLoginListeners();
+      loginSessionIdRef.current = null;
       if (!mountedRef.current) return;
-      setProviderError(`Sign-in failed: ${toErrorMessage(error)}`);
-    } finally {
-      if (mountedRef.current) setSigningIn(false);
+      const msg = toErrorMessage(error);
+      setSigningIn(false);
+      setProviderError(`Sign-in failed: ${msg}`);
+      setSignInModal((prev) =>
+        prev && prev.sessionId === sessionId
+          ? { ...prev, status: "failed", errorMessage: msg }
+          : prev
+      );
     }
+  };
+
+  const handleSignInInput = (data: string) => {
+    const sid = loginSessionIdRef.current;
+    if (!sid || typeof ptyWrite !== "function") return;
+    void Promise.resolve(ptyWrite(sid, data)).catch((err) => {
+      if (!mountedRef.current) return;
+      setSignInModal((prev) =>
+        prev
+          ? { ...prev, errorMessage: `Failed to send input: ${toErrorMessage(err)}` }
+          : prev
+      );
+    });
+  };
+
+  const handleSignInCancel = () => {
+    const sid = loginSessionIdRef.current;
+    cleanupLoginListeners();
+    loginSessionIdRef.current = null;
+    setSigningIn(false);
+    setSignInModal(null);
+    if (sid && typeof ptyKill === "function") {
+      void Promise.resolve(ptyKill(sid)).catch(() => {});
+    }
+  };
+
+  const handleSignInClose = () => {
+    setSignInModal(null);
   };
 
   // --- Reference video ---
@@ -845,6 +990,7 @@ export function AiChatPane({
           customPathsRef.current = normalized;
           writeStoredRecord(STORAGE_KEY, normalized);
           void runDetection(normalized);
+          void fetchModels(selectedProviderId);
         }}
         onOpenSettings={onOpenSettings}
       />
@@ -888,6 +1034,19 @@ export function AiChatPane({
         onSend={() => void dispatchPrompt(prompt)}
         onStop={() => void handleStop()}
       />
+
+      {signInModal ? (
+        <ChatSignInModal
+          open={signInModal.open}
+          providerName={signInModal.providerName}
+          status={signInModal.status}
+          output={signInModal.output}
+          errorMessage={signInModal.errorMessage}
+          onSubmitInput={handleSignInInput}
+          onCancel={handleSignInCancel}
+          onClose={handleSignInClose}
+        />
+      ) : null}
     </div>
   );
 }

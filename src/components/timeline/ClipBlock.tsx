@@ -339,6 +339,7 @@ export function ClipBlock({
   const selectClip = useEditorStore((s) => s.selectClip);
   const moveClip = useEditorStore((s) => s.moveClip);
   const moveClipToChannel = useEditorStore((s) => s.moveClipToChannel);
+  const moveClipAndChannel = useEditorStore((s) => s.moveClipAndChannel);
   const trimClip = useEditorStore((s) => s.trimClip);
   const splitClip = useEditorStore((s) => s.splitClip);
   const splitAtPlayhead = useEditorStore((s) => s.splitAtPlayhead);
@@ -536,15 +537,17 @@ export function ClipBlock({
       setPreviewStart(null);
       if (lastGuide !== null) onSnapGuideChange?.(null);
       if (hoveredChannel !== null) onDragChannelHover?.(null);
-      if (moved && Math.abs(finalStart - baseClip.timelineStart) > 1e-6) {
+      const horizontalChanged =
+        moved && Math.abs(finalStart - baseClip.timelineStart) > 1e-6;
+      const channelChanged =
+        moved && hoveredChannel !== null && hoveredChannel !== channelNumber;
+      if (horizontalChanged && channelChanged) {
+        // Commit horizontal + vertical track move as a single Undo entry.
+        moveClipAndChannel(baseClip.id, finalStart, hoveredChannel!);
+      } else if (horizontalChanged) {
         moveClip(baseClip.id, finalStart);
-      }
-      if (
-        moved &&
-        hoveredChannel !== null &&
-        hoveredChannel !== channelNumber
-      ) {
-        moveClipToChannel(baseClip.id, hoveredChannel);
+      } else if (channelChanged) {
+        moveClipToChannel(baseClip.id, hoveredChannel!);
       }
     };
 

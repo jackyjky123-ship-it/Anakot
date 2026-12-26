@@ -62,7 +62,7 @@ export function TextPresetsTab({ onNotify }: TextPresetsTabProps) {
   const handleAddPreset = (preset: TextPresetKind, label: string) => {
     const clip = addTextPreset(preset);
     if (clip) {
-      setRightPanelTab("inspector");
+      setRightPanelTab("inspector", { openPanel: true });
       onNotify?.(`Added ${label} text clip at ${currentTime.toFixed(1)}s`);
     }
   };

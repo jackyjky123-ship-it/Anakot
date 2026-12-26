@@ -1047,3 +1047,104 @@ describe("ExportModal", () => {
     expect(mockExportVideo).not.toHaveBeenCalled();
   });
 });
+
+describe("VideoStage direct manipulation (Round 1 regressions)", () => {
+  it("commits exactly ONE undo entry for multi-move drag & scale, guards locked clips, and positions handles on transformed bounds", () => {
+    loadProject(
+      [
+        makeClip({
+          id: "c-bottom",
+          trackId: "track-acut",
+          kind: "a_cut",
+          timelineStart: 0,
+          duration: 5,
+          transform: { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 1 },
+        }),
+        makeClip({
+          id: "c-top",
+          trackId: "track-bcut",
+          kind: "b_cut",
+          timelineStart: 0,
+          duration: 5,
+          transform: { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 1 },
+        }),
+      ],
+      { width: 1920, height: 1080 }
+    );
+    useEditorStore.getState().selectClip("c-bottom");
+    render(<VideoStage showOverlays />);
+
+    // Scale handles are positioned around the 50%-scaled clip bounds (25%..75%), not outer corners!
+    const nw = screen.getByTestId("scale-handle-nw");
+    const se = screen.getByTestId("scale-handle-se");
+    expect(nw.style.left).toBe("25%");
+    expect(nw.style.top).toBe("25%");
+    expect(se.style.left).toBe("75%");
+    expect(se.style.top).toBe("75%");
+
+    // Multi-step drag on canvas hits topmost channel (c-top) and commits ONE undo entry
+    const canvas = screen.getByTestId("preview-canvas");
+    canvas.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 960,
+        bottom: 540,
+        width: 960,
+        height: 540,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const historyBefore = useEditorStore.getState().history.past.length;
+    fireEvent.mouseDown(canvas, { clientX: 480, clientY: 270 });
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["c-top"]);
+    fireEvent.mouseMove(window, { clientX: 490, clientY: 275 });
+    fireEvent.mouseMove(window, { clientX: 500, clientY: 280 });
+    fireEvent.mouseMove(window, { clientX: 520, clientY: 290 });
+    // Nothing committed to Undo history yet during drag
+    expect(useEditorStore.getState().history.past.length).toBe(historyBefore);
+    fireEvent.mouseUp(window);
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBefore + 1
+    );
+    const movedTop = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top");
+    expect(movedTop?.transform.x).toBe(80);
+    expect(movedTop?.transform.y).toBe(40);
+
+    // Multi-step scale handle commits ONE undo entry on pointerup
+    const historyBeforeScale = useEditorStore.getState().history.past.length;
+    const seHandle = screen.getByTestId("scale-handle-se");
+    fireEvent.pointerDown(seHandle, { clientX: 500, clientY: 300 });
+    fireEvent.pointerMove(window, { clientX: 520, clientY: 320 });
+    fireEvent.pointerMove(window, { clientX: 565, clientY: 365 });
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBeforeScale
+    );
+    fireEvent.pointerUp(window);
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBeforeScale + 1
+    );
+
+    // Locking the clip hides scale handles and prevents dragging
+    act(() => {
+      useEditorStore.getState().setClipLocked("c-top", true);
+    });
+    expect(
+      screen.queryByTestId("preview-transform-handles")
+    ).not.toBeInTheDocument();
+    const xBeforeLockedDrag = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top")?.transform.x;
+    fireEvent.mouseDown(canvas, { clientX: 480, clientY: 270 });
+    fireEvent.mouseMove(window, { clientX: 600, clientY: 350 });
+    fireEvent.mouseUp(window);
+    const xAfterLockedDrag = useEditorStore
+      .getState()
+      .manifest?.clips.find((c) => c.id === "c-top")?.transform.x;
+    expect(xAfterLockedDrag).toBe(xBeforeLockedDrag);
+  });
+});

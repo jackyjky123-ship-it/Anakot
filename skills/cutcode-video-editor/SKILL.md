@@ -15,15 +15,18 @@ report exactly what changed.
 
 1. **Read context.** Read `.ai-editor/CONTEXT.md` (timeline snapshot, playhead/
    selection, `## Available Templates`, `## Reference Video Blueprint`,
-   `## Voiceover / Gemini TTS`), then `project.json` and touched motion modules;
-   preserve ids and unrelated edits.
-2. **Plan the cut.** Decide start/end times, durations, `sourceIn` offsets,
-   track/clip ids, template props, and keyframe times before writing.
-3. **Edit atomically.** Write `project.json` to a temporary sibling and rename
-   it over the original (never partial writes). Write `motion/*.ts` directly.
-4. **Validate** camelCase keys/enums, unique ids, track references, positive
-   durations, keyframe bounds, and `export function render` (`references/troubleshooting.md`).
-5. **Report** files changed, clip ids/timestamps touched, template(s) used, and preview/export approximations.
+   `## Voiceover / Gemini TTS`), then only the target `project.json` / `motion/*.ts`
+   files; preserve ids and unrelated edits.
+2. **Edit atomically & fast.** Plan start/end times, durations, `sourceIn`, props,
+   and keyframes concisely, then batch edits in parallel. Write `project.json`
+   atomically (temp sibling + rename) and `motion/*.ts` directly.
+3. **Never launch the app or headless browsers.** Saving files updates the live
+   studio preview automatically. Never run `"$ANAKOT_CLI_BIN"` except with
+   `--tts-cli`, never spin up Chrome/Playwright screenshot scripts, and stay
+   inside the project folder.
+4. **Quick validate & report.** Check JSON/syntax (`references/troubleshooting.md`),
+   then concisely report files changed, clip ids/timestamps, templates used, and
+   any preview/export approximations.
 
 ## Editorial craft rules
 

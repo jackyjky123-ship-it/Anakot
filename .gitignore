@@ -4,5 +4,6 @@ tasks/
 src-tauri/target/
 src-tauri/gen/
 .superpowers/
+.cache/
 *.log
 .DS_Store

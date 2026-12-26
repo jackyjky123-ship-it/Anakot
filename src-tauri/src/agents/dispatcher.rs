@@ -1348,6 +1348,7 @@ fn configure_agent_environment(
     secrets_file_has_key: bool,
 ) {
     command.env("ANAKOT_CLI_BIN", cli_bin);
+    command.env(crate::HEADLESS_CLI_ENV, "1");
     if secrets_file_has_key {
         command.env_remove(crate::tts::gemini_client::GEMINI_API_KEY_ENV);
     }
@@ -2387,6 +2388,10 @@ mod tests {
             Some(&Some(cli_bin.as_os_str().to_os_string()))
         );
         assert_eq!(
+            envs.get(std::ffi::OsStr::new(crate::HEADLESS_CLI_ENV)),
+            Some(&Some(std::ffi::OsString::from("1")))
+        );
+        assert_eq!(
             envs.get(std::ffi::OsStr::new(
                 crate::tts::gemini_client::GEMINI_API_KEY_ENV
             )),
@@ -2412,6 +2417,10 @@ mod tests {
         assert_eq!(
             envs.get(std::ffi::OsStr::new("ANAKOT_CLI_BIN")),
             Some(&Some(cli_bin.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(crate::HEADLESS_CLI_ENV)),
+            Some(&Some(std::ffi::OsString::from("1")))
         );
         assert_eq!(
             envs.get(std::ffi::OsStr::new(

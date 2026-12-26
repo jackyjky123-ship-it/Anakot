@@ -623,9 +623,58 @@ export function drawMotionFrame(
   return diagnostics;
 }
 
+const PAUSED_SEEK_THRESHOLD_SEC = 0.04;
+const PLAYING_START_SEEK_THRESHOLD_SEC = 0.05;
+const PLAYING_DRIFT_THRESHOLD_SEC = 0.35;
+const PLAYING_SEEK_GRACE_MS = 500;
+
+function getNowMs(): number {
+  return typeof performance !== "undefined" &&
+    typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function isAbsoluteOrUrlPath(path: string): boolean {
+  return (
+    path.startsWith("/") ||
+    path.startsWith("\\\\") ||
+    /^[a-zA-Z]:[\\/]/.test(path) ||
+    path.startsWith("http://") ||
+    path.startsWith("https://") ||
+    path.startsWith("blob:") ||
+    path.startsWith("data:") ||
+    path.startsWith("asset:")
+  );
+}
+
+/**
+ * Resolve a clip's `sourcePath` against an absolute `projectRoot` before
+ * converting it for the Tauri asset protocol. Absolute paths and URLs are
+ * preserved as-is; non-absolute demo roots leave relative paths untouched.
+ */
+export function resolveClipMediaSrc(
+  sourcePath: string | undefined,
+  projectRoot?: string
+): string {
+  const trimmed = sourcePath?.trim() ?? "";
+  if (!trimmed) return "";
+  if (isAbsoluteOrUrlPath(trimmed)) {
+    return convertFileSrc(trimmed);
+  }
+  const root = projectRoot?.trim() ?? "";
+  if (root && isAbsoluteOrUrlPath(root)) {
+    const cleanRoot = root.replace(/[\\/]+$/, "");
+    const cleanRel = trimmed.replace(/^[\\/]+/, "");
+    return convertFileSrc(`${cleanRoot}/${cleanRel}`);
+  }
+  return convertFileSrc(trimmed);
+}
+
 interface MediaSyncOptions {
   sourceTime: number;
   isPlaying: boolean;
+  playbackRate?: number;
   muted: boolean;
   volume: number;
 }
@@ -634,6 +683,15 @@ function useMediaSync<T extends HTMLMediaElement>(options: MediaSyncOptions) {
   const ref = useRef<T | null>(null);
   const latestRef = useRef(options);
   latestRef.current = options;
+  const wasPlayingRef = useRef(false);
+  const playPendingRef = useRef(false);
+  const lastSeekAtRef = useRef(0);
+  const lastSeekTargetRef = useRef<number | null>(null);
+  const prevSourceTimeRef = useRef<number | null>(null);
+
+  const markPlaying = () => {
+    playPendingRef.current = false;
+  };
 
   const sync = () => {
     const element = ref.current;
@@ -651,45 +709,125 @@ function useMediaSync<T extends HTMLMediaElement>(options: MediaSyncOptions) {
           // volume can be read-only in some environments
         }
       }
-      // jsdom leaves readyState at 0; only touch seeking/playback once media
-      // metadata is actually available.
+      const targetRate = clamp(
+        typeof latest.playbackRate === "number" &&
+          Number.isFinite(latest.playbackRate) &&
+          latest.playbackRate > 0
+          ? latest.playbackRate
+          : 1,
+        0.25,
+        4
+      );
       if (
-        typeof element.readyState === "number" &&
-        element.readyState >= 1 &&
-        Number.isFinite(latest.sourceTime)
+        typeof element.playbackRate === "number" &&
+        Math.abs(element.playbackRate - targetRate) > 0.001
       ) {
-        const targetTime = Math.max(0, latest.sourceTime);
-        if (
-          Number.isFinite(element.currentTime) &&
-          Math.abs(element.currentTime - targetTime) > 0.05
-        ) {
-          try {
-            element.currentTime = targetTime;
-          } catch {
-            // seeking can fail before metadata is ready
-          }
+        try {
+          element.playbackRate = targetRate;
+        } catch {
+          // playbackRate may be unsupported in partial environments
         }
       }
+
+      const now = getNowMs();
+      const justStarted = latest.isPlaying && !wasPlayingRef.current;
+      wasPlayingRef.current = latest.isPlaying;
+
+      const hasValidTime = Number.isFinite(latest.sourceTime);
+      const targetTime = hasValidTime ? Math.max(0, latest.sourceTime) : 0;
+      const prevSourceTime = prevSourceTimeRef.current;
+      if (hasValidTime) {
+        prevSourceTimeRef.current = targetTime;
+      }
+
+      // jsdom leaves readyState at 0; only touch seeking/playback once media
+      // metadata is actually available.
+      const canSeek =
+        typeof element.readyState === "number" &&
+        element.readyState >= 1 &&
+        hasValidTime &&
+        Number.isFinite(element.currentTime);
+      const isSeeking = Boolean(element.seeking);
+
       if (latest.isPlaying) {
+        if (canSeek && !isSeeking) {
+          const drift = Math.abs(element.currentTime - targetTime);
+          const jumpThreshold = Math.max(
+            PLAYING_DRIFT_THRESHOLD_SEC,
+            0.3 * targetRate
+          );
+          const discontinuousJump =
+            prevSourceTime !== null &&
+            Math.abs(targetTime - prevSourceTime) > jumpThreshold;
+          const needsStartAlign =
+            (justStarted || (element.paused !== false && !playPendingRef.current)) &&
+            drift > PLAYING_START_SEEK_THRESHOLD_SEC;
+          const pastGraceWindow =
+            now - lastSeekAtRef.current >= PLAYING_SEEK_GRACE_MS;
+          const needsDriftCorrection =
+            discontinuousJump ||
+            (pastGraceWindow && drift > PLAYING_DRIFT_THRESHOLD_SEC);
+
+          if (needsStartAlign || needsDriftCorrection) {
+            try {
+              element.currentTime = targetTime;
+              lastSeekAtRef.current = now;
+              lastSeekTargetRef.current = targetTime;
+            } catch {
+              // seeking can fail before metadata is ready
+            }
+          }
+        }
+
         if (
           typeof element.readyState === "number" &&
           element.readyState >= 2 &&
-          element.paused !== false
+          element.paused !== false &&
+          !playPendingRef.current
         ) {
+          lastSeekAtRef.current = now;
           try {
             const playResult = element.play() as Promise<void> | undefined;
-            if (playResult && typeof playResult.catch === "function") {
-              playResult.catch(() => {});
+            if (playResult && typeof playResult.then === "function") {
+              playPendingRef.current = true;
+              playResult.then(
+                () => {
+                  playPendingRef.current = false;
+                },
+                () => {
+                  playPendingRef.current = false;
+                }
+              );
             }
           } catch {
+            playPendingRef.current = false;
             // Autoplay / media errors are non-fatal for the preview.
           }
         }
-      } else if (element.paused === false) {
-        try {
-          element.pause();
-        } catch {
-          // ignore
+      } else {
+        playPendingRef.current = false;
+        if (element.paused === false) {
+          try {
+            element.pause();
+          } catch {
+            // ignore
+          }
+        }
+        if (canSeek) {
+          const drift = Math.abs(element.currentTime - targetTime);
+          const targetChanged =
+            lastSeekTargetRef.current === null ||
+            Math.abs(lastSeekTargetRef.current - targetTime) >
+              PAUSED_SEEK_THRESHOLD_SEC;
+          if (drift > PAUSED_SEEK_THRESHOLD_SEC && (!isSeeking || targetChanged)) {
+            try {
+              element.currentTime = targetTime;
+              lastSeekAtRef.current = now;
+              lastSeekTargetRef.current = targetTime;
+            } catch {
+              // seeking can fail before metadata is ready
+            }
+          }
         }
       }
     } catch {
@@ -701,13 +839,15 @@ function useMediaSync<T extends HTMLMediaElement>(options: MediaSyncOptions) {
     sync();
   });
 
-  return { ref, sync };
+  return { ref, sync, markPlaying };
 }
 
 interface VideoMediaLayerProps {
   clip: Clip;
+  projectRoot?: string;
   sourceTime: number;
   isPlaying: boolean;
+  playbackRate: number;
   muted: boolean;
   volume: number;
   style?: CSSProperties;
@@ -718,8 +858,10 @@ interface VideoMediaLayerProps {
 
 function VideoMediaLayer({
   clip,
+  projectRoot,
   sourceTime,
   isPlaying,
+  playbackRate,
   muted,
   volume,
   style,
@@ -727,13 +869,14 @@ function VideoMediaLayer({
   onReady,
   onError,
 }: VideoMediaLayerProps) {
-  const { ref, sync } = useMediaSync<HTMLVideoElement>({
+  const { ref, sync, markPlaying } = useMediaSync<HTMLVideoElement>({
     sourceTime,
     isPlaying,
+    playbackRate,
     muted,
     volume,
   });
-  const sourceElement = convertFileSrc(clip.sourcePath ?? "");
+  const sourceElement = resolveClipMediaSrc(clip.sourcePath, projectRoot);
   return (
     <video
       ref={(element) => {
@@ -756,6 +899,10 @@ function VideoMediaLayer({
         sync();
         onReady?.();
       }}
+      onPlaying={() => {
+        markPlaying();
+        onReady?.();
+      }}
       onCanPlay={sync}
       onError={onError}
       data-clip-id={clip.id}
@@ -766,6 +913,7 @@ function VideoMediaLayer({
 
 interface ImageMediaLayerProps {
   clip: Clip;
+  projectRoot?: string;
   registerElement?: (element: HTMLImageElement | null) => void;
   onReady?: () => void;
   onError: () => void;
@@ -773,11 +921,12 @@ interface ImageMediaLayerProps {
 
 function ImageMediaLayer({
   clip,
+  projectRoot,
   registerElement,
   onReady,
   onError,
 }: ImageMediaLayerProps) {
-  const sourceElement = convertFileSrc(clip.sourcePath ?? "");
+  const sourceElement = resolveClipMediaSrc(clip.sourcePath, projectRoot);
   return (
     <img
       ref={(element) => {
@@ -798,26 +947,31 @@ function ImageMediaLayer({
 
 interface AudioMediaLayerProps {
   clip: Clip;
+  projectRoot?: string;
   sourceTime: number;
   isPlaying: boolean;
+  playbackRate: number;
   muted: boolean;
   volume: number;
 }
 
 function AudioMediaLayer({
   clip,
+  projectRoot,
   sourceTime,
   isPlaying,
+  playbackRate,
   muted,
   volume,
 }: AudioMediaLayerProps) {
-  const { ref, sync } = useMediaSync<HTMLAudioElement>({
+  const { ref, sync, markPlaying } = useMediaSync<HTMLAudioElement>({
     sourceTime,
     isPlaying,
+    playbackRate,
     muted,
     volume,
   });
-  const src = convertFileSrc(clip.sourcePath ?? "");
+  const src = resolveClipMediaSrc(clip.sourcePath, projectRoot);
   return (
     <audio
       ref={ref}
@@ -827,6 +981,8 @@ function AudioMediaLayer({
       className="hidden"
       onLoadedMetadata={sync}
       onLoadedData={sync}
+      onSeeked={sync}
+      onPlaying={markPlaying}
       onCanPlay={sync}
       data-clip-id={clip.id}
       data-testid={`audio-layer-${clip.id}`}
@@ -901,7 +1057,10 @@ export function VideoStage({
   const storeDuration = useEditorStore((state) => state.duration);
   const storeVolume = useEditorStore((state) => state.volume);
   const storeMuted = useEditorStore((state) => state.muted);
+  const playbackRate = useEditorStore((state) => state.playbackRate);
   const playbackReverse = useEditorStore((state) => state.playbackReverse);
+  const storeProjectRoot = useEditorStore((state) => state.projectRoot);
+  const resolvedProjectRoot = manifest?.rootDir || storeProjectRoot;
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
   const selectClip = useEditorStore((state) => state.selectClip);
   const updateClipTransform = useEditorStore(
@@ -1909,6 +2068,7 @@ export function VideoStage({
                 <ImageMediaLayer
                   key={clip.id}
                   clip={clip}
+                  projectRoot={resolvedProjectRoot}
                   registerElement={(element) =>
                     registerMediaElement(clip.id, element)
                   }
@@ -1921,8 +2081,10 @@ export function VideoStage({
               <VideoMediaLayer
                 key={clip.id}
                 clip={clip}
+                projectRoot={resolvedProjectRoot}
                 sourceTime={sourceTime}
                 isPlaying={isPlaying && !playbackReverse}
+                playbackRate={playbackRate}
                 muted={clipMuted}
                 volume={clipVolume}
                 style={{ opacity: 0 }}
@@ -1997,8 +2159,10 @@ export function VideoStage({
             <AudioMediaLayer
               key={clip.id}
               clip={clip}
+              projectRoot={resolvedProjectRoot}
               sourceTime={sourceTime}
               isPlaying={isPlaying && !playbackReverse}
+              playbackRate={playbackRate}
               muted={clipMuted}
               volume={clipVolume}
             />

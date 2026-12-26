@@ -387,6 +387,7 @@ export function AiChatPane({
     setModelSelections((prev) => ({ ...prev, [selectedProviderId]: value }));
   };
 
+  const setRightPanelTab = useEditorStore((s) => s.setRightPanelTab);
   // --- Guided provider sign-in (interactive PTY modal) ---
   const [signingIn, setSigningIn] = useState(false);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
@@ -395,6 +396,7 @@ export function AiChatPane({
     sessionId: string;
     providerId: AiProviderId;
     providerName: string;
+    selectedTarget?: string | null;
     status: SignInModalStatus;
     output: string;
     errorMessage?: string | null;
@@ -425,12 +427,18 @@ export function AiChatPane({
     };
   }, [cleanupLoginListeners]);
 
-  const handleSignIn = async () => {
-    if (signingIn || typeof startProviderLogin !== "function") return;
+  const launchLoginSession = async (
+    targetProviderId: AiProviderId,
+    targetProviderName: string,
+    target?: string
+  ) => {
+    if (typeof startProviderLogin !== "function") return;
+    const prevSid = loginSessionIdRef.current;
+    if (prevSid && typeof ptyKill === "function") {
+      void Promise.resolve(ptyKill(prevSid)).catch(() => {});
+    }
     cleanupLoginListeners();
     const sessionId = nextId("login");
-    const targetProviderId = selectedProviderId;
-    const targetProviderName = selectedProvider.displayName;
     loginSessionIdRef.current = sessionId;
 
     setSigningIn(true);
@@ -441,6 +449,7 @@ export function AiChatPane({
       sessionId,
       providerId: targetProviderId,
       providerName: targetProviderName,
+      selectedTarget: target ?? null,
       status: "running",
       output: "",
       errorMessage: null,
@@ -507,6 +516,7 @@ export function AiChatPane({
         sessionId,
         providerId: targetProviderId,
         customBinaryPath: customPathsRef.current[targetProviderId],
+        target,
       });
     } catch (error) {
       cleanupLoginListeners();
@@ -521,6 +531,26 @@ export function AiChatPane({
           : prev
       );
     }
+  };
+
+  const handleSignIn = async () => {
+    if (signingIn || typeof startProviderLogin !== "function") return;
+    if (selectedProviderId === "opencode") {
+      setSignInNotice(null);
+      setProviderError(null);
+      setSignInModal({
+        open: true,
+        sessionId: "",
+        providerId: selectedProviderId,
+        providerName: selectedProvider.displayName,
+        selectedTarget: null,
+        status: "choose_target",
+        output: "",
+        errorMessage: null,
+      });
+      return;
+    }
+    await launchLoginSession(selectedProviderId, selectedProvider.displayName);
   };
 
   const handleSignInInput = (data: string) => {
@@ -1042,11 +1072,52 @@ export function AiChatPane({
       {signInModal ? (
         <ChatSignInModal
           open={signInModal.open}
+          providerId={signInModal.providerId}
           providerName={signInModal.providerName}
+          selectedTarget={signInModal.selectedTarget}
           status={signInModal.status}
           output={signInModal.output}
           errorMessage={signInModal.errorMessage}
+          onStartWithTarget={(target) =>
+            void launchLoginSession(
+              signInModal.providerId,
+              signInModal.providerName,
+              target
+            )
+          }
+          onBackToTargets={() => {
+            const sid = loginSessionIdRef.current;
+            cleanupLoginListeners();
+            loginSessionIdRef.current = null;
+            setSigningIn(false);
+            if (sid && typeof ptyKill === "function") {
+              void Promise.resolve(ptyKill(sid)).catch(() => {});
+            }
+            setSignInModal((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    sessionId: "",
+                    selectedTarget: null,
+                    status: "choose_target",
+                    output: "",
+                    errorMessage: null,
+                  }
+                : null
+            );
+          }}
           onSubmitInput={handleSignInInput}
+          onOpenTerminal={() => {
+            handleSignInCancel();
+            setRightPanelTab("advanced");
+          }}
+          onRetry={() =>
+            void launchLoginSession(
+              signInModal.providerId,
+              signInModal.providerName,
+              signInModal.selectedTarget ?? undefined
+            )
+          }
           onCancel={handleSignInCancel}
           onClose={handleSignInClose}
         />

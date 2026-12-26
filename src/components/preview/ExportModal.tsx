@@ -66,6 +66,8 @@ export interface GenerateOverlayFramesOptions {
   motionSources?: Record<string, string>;
   overlayDir?: string;
   maxFrames?: number;
+  shouldCancel?: () => boolean;
+  onFrameProgress?: (completed: number, total: number) => void;
   writeFrame?: (
     frame: OverlayFrameInfo,
     pngBase64: string
@@ -119,7 +121,14 @@ function formatError(error: unknown): string {
 export async function generateMotionOverlayFrames(
   options: GenerateOverlayFramesOptions
 ): Promise<OverlayPassResult> {
-  const { manifest, motionSources, overlayDir, writeFrame } = options;
+  const {
+    manifest,
+    motionSources,
+    overlayDir,
+    writeFrame,
+    shouldCancel,
+    onFrameProgress,
+  } = options;
   const hasMotionClips = manifest.clips.some(
     (clip) =>
       clip.kind === "motion_gfx" && !isClipOnHiddenTrack(clip, manifest)
@@ -204,6 +213,15 @@ export async function generateMotionOverlayFrames(
   const frames: OverlayFrameInfo[] = [];
 
   for (let index = 0; index < frameCount; index += 1) {
+    if (shouldCancel?.()) {
+      return {
+        frames,
+        skipped: true,
+        reason: "Export cancelled",
+        hasMotionClips: true,
+      };
+    }
+
     const time = index / fps;
     try {
       drawMotionFrame({
@@ -252,6 +270,12 @@ export async function generateMotionOverlayFrames(
       await writeFrame(frame, base64);
     }
     frames.push(frame);
+    onFrameProgress?.(index + 1, frameCount);
+
+    // Yield back to the UI event loop so Cancel/Close and progress stay responsive.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
   }
 
   return { frames, skipped: false, reason: null, hasMotionClips: true };
@@ -496,6 +520,22 @@ export function ExportModal({
     onClose();
   };
 
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        runIdRef.current += 1;
+        activeProgressRef.current = false;
+        cleanupProgressListener();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   const handleBrowse = async () => {
     try {
       const selected = await saveFileDialog({
@@ -562,38 +602,54 @@ export function ExportModal({
             clip.kind === "motion_gfx" && !isClipOnHiddenTrack(clip, manifest)
         );
         if (hasMotion && duration > 0) {
-          const effectiveDir =
-            overlayDir?.trim() ||
-            (root
-              ? `${root.replace(/[\\/]+$/, "")}/.anakot_overlays/export_${Date.now()}`
-              : "overlays");
-          const pass = await generateMotionOverlayFrames({
-            manifest,
-            motionSources,
-            overlayDir: effectiveDir,
-            maxFrames: overlayFrameLimit,
-            writeFrame: writeOverlayFrame
-              ? async (frame, pngBase64) => {
-                  await writeOverlayFrame(frame.path, pngBase64);
-                }
-              : undefined,
-          });
-          if (runId !== runIdRef.current) return;
+          if (!writeOverlayFrame) {
+            // Avoid blocking the main thread encoding full-HD PNGs that have
+            // no disk writer configured; let FFmpeg encode video/audio directly.
+            setOverlayNote(
+              overlayDir?.trim()
+                ? "Using pre-rendered motion overlay directory"
+                : "Overlay PNG pass skipped (direct FFmpeg video/audio export)"
+            );
+          } else {
+            const effectiveDir =
+              overlayDir?.trim() ||
+              (root
+                ? `${root.replace(/[\\/]+$/, "")}/.anakot_overlays/export_${Date.now()}`
+                : "overlays");
+            const pass = await generateMotionOverlayFrames({
+              manifest,
+              motionSources,
+              overlayDir: effectiveDir,
+              maxFrames: overlayFrameLimit,
+              shouldCancel: () =>
+                runId !== runIdRef.current || !mountedRef.current,
+              onFrameProgress: (done, total) => {
+                if (runId !== runIdRef.current || !mountedRef.current) return;
+                setProgress({
+                  percent: Math.round((done / Math.max(1, total)) * 20),
+                  currentTimeSec: 0,
+                  totalDurationSec: duration,
+                  status: "preparing",
+                  message: `Rendering motion overlay ${done}/${total}…`,
+                });
+              },
+              writeFrame: async (frame, pngBase64) => {
+                await writeOverlayFrame(frame.path, pngBase64);
+              },
+            });
+            if (runId !== runIdRef.current) return;
 
-          if (pass.skipped) {
-            setOverlayNote(
-              `Overlay PNG pass skipped: ${pass.reason ?? "Canvas unavailable"}`
-            );
-          } else if (pass.frames.length > 0) {
-            setOverlayNote(
-              `${pass.frames.length} motion overlay frame${
-                pass.frames.length === 1 ? "" : "s"
-              } rendered`
-            );
-            if (overlayDir?.trim()) {
-              requestOverlayDir = overlayDir.trim();
-            } else if (writeOverlayFrame) {
-              requestOverlayDir = effectiveDir;
+            if (pass.skipped) {
+              setOverlayNote(
+                `Overlay PNG pass skipped: ${pass.reason ?? "Canvas unavailable"}`
+              );
+            } else if (pass.frames.length > 0) {
+              setOverlayNote(
+                `${pass.frames.length} motion overlay frame${
+                  pass.frames.length === 1 ? "" : "s"
+                } rendered`
+              );
+              requestOverlayDir = overlayDir?.trim() || effectiveDir;
             }
           }
         }
@@ -678,14 +734,11 @@ export function ExportModal({
       ? "var(--accent-danger)"
       : status === "completed"
         ? "var(--accent-success)"
-        : "var(--accent-amber)";
+        : "var(--accent-crimson)";
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{
-        backgroundColor: "color-mix(in srgb, var(--bg-canvas) 82%, transparent)",
-      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) handleClose();
       }}
@@ -694,25 +747,27 @@ export function ExportModal({
         role="dialog"
         aria-modal="true"
         aria-label="Export MP4 Video"
-        className="flex w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-lg)] border shadow-2xl"
+        className="glass-popover flex w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-md)]"
         style={{
           backgroundColor: "var(--bg-panel)",
-          borderColor: "var(--border-strong)",
           color: "var(--text-primary)",
         }}
       >
         {/* Header */}
         <div
           className="flex items-center justify-between border-b px-4 py-3"
-          style={{ borderColor: "var(--border-subtle)" }}
+          style={{
+            backgroundColor: "var(--bg-header)",
+            borderColor: "var(--border-subtle)",
+          }}
         >
           <div className="flex items-center gap-2">
             <Download
               className="h-4 w-4"
-              style={{ color: "var(--accent-amber)" }}
+              style={{ color: "var(--accent-crimson-soft)" }}
               aria-hidden="true"
             />
-            <h2 className="text-[15px] font-semibold tracking-tight">
+            <h2 className="text-[13.5px] font-semibold tracking-tight">
               Export MP4 Video
             </h2>
           </div>
@@ -973,7 +1028,7 @@ export function ExportModal({
           </button>
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-amber)] bg-[var(--accent-amber)] px-3 py-1.5 text-xs font-semibold text-[var(--bg-canvas)] transition-colors hover:border-[var(--accent-amber-hover)] hover:bg-[var(--accent-amber-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+            className="glass-cta inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-55"
             onClick={() => {
               void handleExport();
             }}

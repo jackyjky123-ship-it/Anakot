@@ -97,7 +97,7 @@ export function TextPresetsTab({ onNotify }: TextPresetsTabProps) {
             <div
               className="flex h-14 items-center justify-center rounded-[var(--radius-sm)] border px-2"
               style={{
-                backgroundColor: "rgba(17, 17, 27, 0.78)",
+                backgroundColor: "var(--bg-sunken)",
                 borderColor: "var(--border-subtle)",
               }}
             >

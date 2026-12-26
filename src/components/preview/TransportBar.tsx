@@ -53,7 +53,7 @@ export function formatTimecode(timeSec: number, fps: number): string {
 }
 
 const iconButtonClass =
-  "glass-pill inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40";
+  "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35";
 
 export function TransportBar({
   fps,
@@ -167,7 +167,7 @@ export function TransportBar({
       </button>
       <button
         type="button"
-        className="glass-cta inline-flex h-7 w-9 items-center justify-center rounded-[var(--radius-sm)]"
+        className="glass-cta inline-flex h-6 w-8 items-center justify-center rounded-[var(--radius-sm)]"
         onClick={togglePlayback}
         aria-label={isPlaying ? "Pause" : "Play"}
         title={isPlaying ? "Pause (Space)" : "Play (Space)"}
@@ -200,10 +200,10 @@ export function TransportBar({
       <button
         type="button"
         className={[
-          "inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all",
+          "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border transition-colors",
           loop
             ? "glass-pill-active"
-            : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+            : "border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
         ].join(" ")}
         onClick={toggleLoop}
         aria-label="Loop playback"
@@ -217,28 +217,28 @@ export function TransportBar({
 
   const timecode = (
     <div
-      className="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2.5 py-1 text-xs font-semibold tabular-nums"
+      className="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums"
       style={{
-        backgroundColor: "rgba(17, 17, 27, 0.70)",
+        backgroundColor: "var(--bg-sunken)",
         borderColor: "var(--border-subtle)",
       }}
     >
       <span
         data-testid="transport-current-time"
-        style={{ color: "var(--accent-crimson-soft)" }}
+        style={{ color: "var(--text-primary)" }}
       >
         {formatTimecode(currentTime, effectiveFps)}
       </span>
       <span style={{ color: "var(--text-muted)" }}>/</span>
       <span
         data-testid="transport-total-time"
-        style={{ color: "var(--text-secondary)" }}
+        style={{ color: "var(--text-muted)" }}
       >
         {formatTimecode(effectiveDuration, effectiveFps)}
       </span>
       {showRateBadge ? (
         <span
-          className="ml-1 rounded px-1 py-0.5 text-[10px] font-bold leading-none text-white"
+          className="ml-1 rounded-[2px] px-1 py-0.5 text-[10px] font-bold leading-none text-white"
           style={{ backgroundColor: "var(--accent-crimson)" }}
         >
           {playbackReverse ? "-" : ""}
@@ -395,9 +395,13 @@ export function TransportBar({
 
   return (
     <div
-      className={`glass-header flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-3 py-1.5 ${
+      className={`flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-2.5 py-1 ${
         className ?? ""
       }`}
+      style={{
+        backgroundColor: "var(--bg-header)",
+        borderColor: "var(--border-subtle)",
+      }}
       data-testid="transport-bar"
     >
       {/* Left: Timecode */}
@@ -411,10 +415,10 @@ export function TransportBar({
       {/* Right: Volume + Zoom */}
       <div className="flex shrink-0 items-center gap-2">
         <div
-          className="hidden items-center overflow-hidden rounded-[var(--radius-sm)] border xl:flex"
+          className="hidden items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5 xl:flex"
           style={{
             borderColor: "var(--border-subtle)",
-            backgroundColor: "rgba(17, 17, 27, 0.55)",
+            backgroundColor: "var(--bg-sunken)",
           }}
           role="group"
           aria-label="Transport zoom"
@@ -431,10 +435,10 @@ export function TransportBar({
               <button
                 key={mode}
                 type="button"
-                className={`px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                className={`h-[18px] rounded-[2px] px-1.5 font-mono text-[10px] font-medium transition-colors ${
                   active
-                    ? "glass-pill-active"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "bg-[var(--bg-surface1)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
                 onClick={() => handleZoom(mode)}
                 aria-pressed={active}
@@ -454,10 +458,10 @@ export function TransportBar({
           <button
             type="button"
             className={[
-              "inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] transition-all",
+              "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border transition-colors",
               muted
                 ? "glass-pill-active"
-                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                : "border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={toggleMute}
             aria-label={muted ? "Unmute" : "Mute"}
@@ -479,12 +483,11 @@ export function TransportBar({
             onChange={(event) => setVolume(Number(event.target.value))}
             aria-label="Volume"
             title="Volume"
-            className="hidden h-1 w-16 sm:block"
-            style={{ accentColor: "var(--accent-crimson)" }}
+            className="studio-slider hidden w-16 sm:block"
           />
           <span
-            className="hidden w-8 text-right text-[11px] tabular-nums md:inline"
-            style={{ color: "var(--text-secondary)" }}
+            className="hidden w-8 text-right font-mono text-[10.5px] tabular-nums md:inline"
+            style={{ color: "var(--text-muted)" }}
           >
             {Math.round((muted ? 0 : volume) * 100)}%
           </span>

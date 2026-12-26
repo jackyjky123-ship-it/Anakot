@@ -87,7 +87,7 @@ export function VoiceTab({ onOpenSpeech }: VoiceTabProps) {
       <div
         className="rounded-[var(--radius-md)] border p-3"
         style={{
-          backgroundColor: "rgba(24, 24, 37, 0.72)",
+          backgroundColor: "var(--bg-header)",
           borderColor: "var(--border-subtle)",
         }}
       >

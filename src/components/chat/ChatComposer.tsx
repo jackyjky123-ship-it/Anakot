@@ -149,11 +149,10 @@ export function ChatComposer({
       ) : null}
 
       <div
-        className="min-w-0 rounded-[14px] border transition-colors focus-within:border-[var(--accent-crimson)]"
+        className="min-w-0 rounded-[var(--radius-md)] border transition-colors focus-within:border-[var(--accent-crimson)]"
         style={{
-          backgroundColor: "rgba(17, 17, 27, 0.78)",
+          backgroundColor: "var(--bg-sunken)",
           borderColor: "var(--border-subtle)",
-          boxShadow: "inset 0 1px 0 rgba(205, 214, 244, 0.06)",
         }}
       >
         <div className="px-3 pt-2.5 pb-1.5">

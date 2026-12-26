@@ -17,7 +17,11 @@ import {
   resolveMotionSource,
 } from "../VideoStage";
 import { TransportBar, formatTimecode } from "../TransportBar";
-import { ExportModal, buildDefaultOutputPath } from "../ExportModal";
+import {
+  ExportModal,
+  buildDefaultOutputPath,
+  generateMotionOverlayFrames,
+} from "../ExportModal";
 import { useEditorStore } from "../../../store/useEditorStore";
 import {
   DEFAULT_CLIP_TRANSFORM,
@@ -475,6 +479,39 @@ describe("VideoStage & PreviewPanel", () => {
     expect(
       screen.queryByRole("dialog", { name: "Export MP4 Video" })
     ).not.toBeInTheDocument();
+  });
+
+  it("maximizes preview to fullscreen with scrubber and exits via button, Escape, or F shortcut", () => {
+    loadProject([makeClip({ duration: 8 })], { width: 1920, height: 1080, fps: 30 });
+    render(<PreviewPanel />);
+
+    const panel = screen.getByTestId("preview-panel");
+    expect(panel).toHaveAttribute("data-maximized", "false");
+    expect(
+      screen.queryByTestId("preview-fullscreen-scrubber")
+    ).not.toBeInTheDocument();
+
+    const maxBtn = screen.getByRole("button", { name: "Maximize preview" });
+    fireEvent.click(maxBtn);
+
+    expect(panel).toHaveAttribute("data-maximized", "true");
+    expect(
+      screen.getByRole("button", { name: "Exit fullscreen preview" })
+    ).toBeInTheDocument();
+
+    const scrubber = screen.getByLabelText("Fullscreen timeline scrubber");
+    fireEvent.change(scrubber, { target: { value: "3.5" } });
+    expect(useEditorStore.getState().currentTime).toBeCloseTo(3.5, 4);
+
+    // Escape exits fullscreen preview
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(panel).toHaveAttribute("data-maximized", "false");
+
+    // F key toggles fullscreen preview on and off
+    fireEvent.keyDown(window, { key: "f" });
+    expect(panel).toHaveAttribute("data-maximized", "true");
+    fireEvent.keyDown(window, { key: "f" });
+    expect(panel).toHaveAttribute("data-maximized", "false");
   });
 
   it("renders video/audio layers for active media clips and placeholders for missing sources", () => {
@@ -1046,6 +1083,64 @@ describe("ExportModal", () => {
     });
     expect(mockExportVideo).not.toHaveBeenCalled();
   });
+
+  it("does not freeze encoding discarded PNG frames when writeOverlayFrame is not provided and supports cancelling overlay generation", async () => {
+    const toDataUrlSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+      .mockReturnValue("data:image/png;base64,AAAA");
+    getContextSpy.mockRestore();
+    const fakeCtx = {
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      fillText: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(fakeCtx);
+
+    try {
+      const motionManifest = makeManifest([
+        makeClip({
+          id: "m-freeze",
+          kind: "motion_gfx",
+          trackId: "track-motion",
+          motionModule: "motion/kinetic-lower-third.ts",
+          duration: 12,
+        }),
+      ]);
+      mockExportVideo.mockResolvedValueOnce("/tmp/project/exports/out.mp4");
+
+      render(<ExportModal open onClose={vi.fn()} manifest={motionManifest} />);
+      fireEvent.click(screen.getByRole("button", { name: "Start Export" }));
+
+      await waitFor(() => expect(mockExportVideo).toHaveBeenCalledTimes(1));
+      // Must NOT have called synchronous canvas.toDataURL 360 times when no writer exists!
+      expect(toDataUrlSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId("export-overlay-note")).toHaveTextContent(
+        /skipped/i
+      );
+
+      // When generateMotionOverlayFrames is called directly with shouldCancel, it exits immediately.
+      let calls = 0;
+      const cancelled = await generateMotionOverlayFrames({
+        manifest: motionManifest,
+        shouldCancel: () => calls >= 1,
+        onFrameProgress: () => {
+          calls += 1;
+        },
+      });
+      expect(cancelled.skipped).toBe(true);
+      expect(cancelled.reason).toBe("Export cancelled");
+      expect(cancelled.frames).toHaveLength(1);
+    } finally {
+      toDataUrlSpy.mockRestore();
+    }
+  });
 });
 
 describe("VideoStage direct manipulation (Round 1 regressions)", () => {
@@ -1146,5 +1241,295 @@ describe("VideoStage direct manipulation (Round 1 regressions)", () => {
       .getState()
       .manifest?.clips.find((c) => c.id === "c-top")?.transform.x;
     expect(xAfterLockedDrag).toBe(xBeforeLockedDrag);
+  });
+});
+
+describe("VideoStage audio & media playback sync", () => {
+  function attachControllableMedia(el: HTMLMediaElement) {
+    let ct = 0;
+    let paused = true;
+    let readyState = 4;
+    let seeking = false;
+    let playbackRate = 1;
+    const seekCalls: number[] = [];
+
+    Object.defineProperty(el, "readyState", {
+      get: () => readyState,
+      set: (v: number) => {
+        readyState = v;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(el, "paused", {
+      get: () => paused,
+      set: (v: boolean) => {
+        paused = v;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(el, "seeking", {
+      get: () => seeking,
+      set: (v: boolean) => {
+        seeking = v;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(el, "currentTime", {
+      get: () => ct,
+      set: (v: number) => {
+        seekCalls.push(v);
+        ct = v;
+      },
+      configurable: true,
+    });
+    Object.defineProperty(el, "playbackRate", {
+      get: () => playbackRate,
+      set: (v: number) => {
+        playbackRate = v;
+      },
+      configurable: true,
+    });
+
+    const playSpy = vi.fn(() => {
+      paused = false;
+      return Promise.resolve();
+    });
+    const pauseSpy = vi.fn(() => {
+      paused = true;
+    });
+    el.play = playSpy;
+    el.pause = pauseSpy;
+
+    return {
+      seekCalls,
+      playSpy,
+      pauseSpy,
+      setCurrentTimeRaw: (v: number) => {
+        ct = v;
+      },
+      setSeeking: (v: boolean) => {
+        seeking = v;
+      },
+      setPaused: (v: boolean) => {
+        paused = v;
+      },
+      getPlaybackRate: () => playbackRate,
+    };
+  }
+
+  it("does not seek-thrash video/audio during active playback when media clock lags within drift tolerance", () => {
+    // Prevent real rAF loop from racing with controlled ticks.
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 1);
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    try {
+      loadProject([
+        makeClip({
+          id: "vid-1",
+          kind: "a_cut",
+          stripType: "movie",
+          trackId: "track-acut",
+          sourcePath: "/media/interview.mp4",
+          duration: 10,
+        }),
+        makeClip({
+          id: "aud-1",
+          kind: "voice",
+          stripType: "sound",
+          trackId: "track-voice",
+          sourcePath: "/media/voice.wav",
+          duration: 10,
+        }),
+      ]);
+
+      render(<VideoStage />);
+      const video = screen.getByTestId("video-layer-vid-1") as HTMLVideoElement;
+      const audio = screen.getByTestId("audio-layer-aud-1") as HTMLAudioElement;
+      const vCtrl = attachControllableMedia(video);
+      const aCtrl = attachControllableMedia(audio);
+
+      // Start playback at t = 0.
+      act(() => {
+        useEditorStore.getState().play();
+      });
+      expect(vCtrl.playSpy).toHaveBeenCalledTimes(1);
+      expect(aCtrl.playSpy).toHaveBeenCalledTimes(1);
+      expect(vCtrl.seekCalls).toEqual([]);
+      expect(aCtrl.seekCalls).toEqual([]);
+
+      // Simulate natural WebKitGTK/GStreamer startup & audio-clock latency (~150ms lag).
+      for (const [tl, mediaCt] of [
+        [0.06, 0.0],
+        [0.12, 0.0],
+        [0.18, 0.03],
+        [0.24, 0.09],
+        [0.30, 0.16],
+      ] as const) {
+        vCtrl.setCurrentTimeRaw(mediaCt);
+        aCtrl.setCurrentTimeRaw(mediaCt);
+        act(() => {
+          useEditorStore.getState().setCurrentTime(tl);
+        });
+      }
+
+      // Neither video nor audio should be flushed by repeated seeks!
+      expect(vCtrl.seekCalls).toEqual([]);
+      expect(aCtrl.seekCalls).toEqual([]);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it("never seeks while element.seeking is already true during playback, and seeks once on explicit large jumps", () => {
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 1);
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    try {
+      loadProject([
+        makeClip({
+          id: "vid-seek",
+          kind: "a_cut",
+          stripType: "movie",
+          trackId: "track-acut",
+          sourcePath: "/media/interview.mp4",
+          duration: 10,
+        }),
+      ]);
+      render(<VideoStage />);
+      const video = screen.getByTestId("video-layer-vid-seek") as HTMLVideoElement;
+      const vCtrl = attachControllableMedia(video);
+
+      act(() => {
+        useEditorStore.getState().play();
+      });
+      vCtrl.seekCalls.length = 0;
+
+      // While a seek is in flight, advancing the timeline must not abort/re-seek.
+      vCtrl.setSeeking(true);
+      act(() => {
+        useEditorStore.getState().setCurrentTime(2.0);
+      });
+      expect(vCtrl.seekCalls).toEqual([]);
+
+      // Once not seeking, a discontinuous jump (e.g. clicking ruler to t=5s) seeks cleanly once.
+      vCtrl.setSeeking(false);
+      act(() => {
+        useEditorStore.getState().setCurrentTime(5.0);
+      });
+      expect(vCtrl.seekCalls).toEqual([5.0]);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it("syncs playbackRate from store and guards overlapping play() calls while pending", () => {
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 1);
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    try {
+      loadProject([
+        makeClip({
+          id: "vid-rate",
+          kind: "a_cut",
+          stripType: "movie",
+          trackId: "track-acut",
+          sourcePath: "/media/interview.mp4",
+          duration: 10,
+        }),
+        makeClip({
+          id: "aud-rate",
+          kind: "voice",
+          stripType: "sound",
+          trackId: "track-voice",
+          sourcePath: "/media/voice.wav",
+          duration: 10,
+        }),
+      ]);
+      render(<VideoStage />);
+      const video = screen.getByTestId("video-layer-vid-rate") as HTMLVideoElement;
+      const audio = screen.getByTestId("audio-layer-aud-rate") as HTMLAudioElement;
+      const vCtrl = attachControllableMedia(video);
+      const aCtrl = attachControllableMedia(audio);
+
+      // Keep play() pending to verify we don't spam overlapping play() calls.
+      let resolveVideoPlay: () => void = () => {};
+      video.play = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveVideoPlay = resolve;
+          })
+      );
+
+      act(() => {
+        useEditorStore.getState().setPlaybackRate(2);
+        useEditorStore.getState().play();
+      });
+
+      expect(vCtrl.getPlaybackRate()).toBe(2);
+      expect(aCtrl.getPlaybackRate()).toBe(2);
+      expect(video.play).toHaveBeenCalledTimes(1);
+
+      // Additional ticks while play() is still pending should not call play() again.
+      act(() => {
+        useEditorStore.getState().setCurrentTime(0.05);
+      });
+      act(() => {
+        useEditorStore.getState().setCurrentTime(0.1);
+      });
+      expect(video.play).toHaveBeenCalledTimes(1);
+
+      resolveVideoPlay();
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it("resolves relative clip sourcePath against an absolute manifest rootDir", () => {
+    loadProject(
+      [
+        makeClip({
+          id: "rel-vid",
+          kind: "a_cut",
+          stripType: "movie",
+          trackId: "track-acut",
+          sourcePath: "assets/a-cut/clip.mp4",
+          duration: 4,
+        }),
+        makeClip({
+          id: "rel-aud",
+          kind: "voice",
+          stripType: "sound",
+          trackId: "track-voice",
+          sourcePath: "assets/voice/narration.wav",
+          duration: 4,
+        }),
+      ],
+      { rootDir: "/tmp/my-project" }
+    );
+    render(<VideoStage />);
+
+    expect(screen.getByTestId("video-layer-rel-vid")).toHaveAttribute(
+      "src",
+      "/tmp/my-project/assets/a-cut/clip.mp4"
+    );
+    expect(screen.getByTestId("audio-layer-rel-aud")).toHaveAttribute(
+      "src",
+      "/tmp/my-project/assets/voice/narration.wav"
+    );
   });
 });

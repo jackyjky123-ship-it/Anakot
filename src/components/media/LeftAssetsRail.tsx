@@ -64,7 +64,8 @@ export function LeftAssetsRail({
         role="tablist"
         aria-label="Asset browser"
         onKeyDown={handleTabKeyDown}
-        className="glass-header grid shrink-0 grid-cols-4 gap-1 p-1.5"
+        className="studio-tab-bar flex shrink-0 items-stretch"
+        style={{ height: "var(--panel-header-h)" }}
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -79,15 +80,10 @@ export function LeftAssetsRail({
               aria-controls={`assets-panel-${tab.id}`}
               tabIndex={active ? 0 : -1}
               onClick={() => setActiveTab(tab.id)}
-              className={[
-                "flex h-7 flex-col items-center justify-center gap-0.5 rounded-[var(--radius-sm)] px-1 text-[10px] font-semibold transition-all",
-                active
-                  ? "glass-pill-active"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
-              ].join(" ")}
+              className="studio-tab flex h-full flex-auto items-center justify-center gap-1 px-2 text-[11px] font-medium whitespace-nowrap"
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate leading-none">{tab.label}</span>
+              <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="leading-none">{tab.label}</span>
             </button>
           );
         })}

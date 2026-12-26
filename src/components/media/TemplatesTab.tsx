@@ -182,7 +182,7 @@ export function TemplatesTab({ onNotify }: TemplatesTabProps) {
         <div
           className="flex items-center gap-1.5 rounded-[var(--radius-md)] border px-2"
           style={{
-            backgroundColor: "rgba(17, 17, 27, 0.55)",
+            backgroundColor: "var(--bg-sunken)",
             borderColor: "var(--border-subtle)",
           }}
         >

@@ -12,7 +12,7 @@ import type {
   KeyframableProperty,
 } from "../../types/project";
 
-export const KEYFRAME_LANE_ROW_HEIGHT = 32;
+export const KEYFRAME_LANE_ROW_HEIGHT = 26;
 
 /** List the clip properties that currently have keyframes, in stable order. */
 export function getKeyframedProperties(clip: Clip): KeyframableProperty[] {
@@ -28,7 +28,7 @@ export function getKeyframedProperties(clip: Clip): KeyframableProperty[] {
 /** Pixel height needed to show every property lane for a clip. */
 export function getKeyframeLaneHeight(clip: Clip): number {
   const count = getKeyframedProperties(clip).length;
-  return count > 0 ? count * KEYFRAME_LANE_ROW_HEIGHT + 6 : 0;
+  return count > 0 ? count * KEYFRAME_LANE_ROW_HEIGHT + 4 : 0;
 }
 
 /** Current evaluated value of a keyframable property at a clip-local time. */
@@ -192,14 +192,14 @@ export function KeyframeLane({
       onKeyDown={handleKeyDown}
     >
       <div
-        className="pointer-events-none absolute left-1.5 top-0 z-10 flex items-center gap-1 text-[11px] font-medium leading-[13px]"
-        style={{ color: "var(--text-muted)", height: 13 }}
+        className="pointer-events-none absolute left-1.5 top-0 z-10 flex items-center gap-1 text-[10px] font-medium leading-[12px]"
+        style={{ color: "var(--text-muted)", height: 12 }}
       >
         <span className="truncate capitalize">
           {property.startsWith("prop.") ? property.slice(5) : property}
         </span>
         <span
-          className="tabular-nums"
+          className="font-mono tabular-nums"
           style={{ color: "var(--text-secondary)" }}
         >
           {keyframes.length}
@@ -211,15 +211,15 @@ export function KeyframeLane({
           type="button"
           aria-label={`Delete selected keyframe ${property}`}
           title="Delete selected keyframe (Del)"
-          className="absolute right-0.5 top-0 z-20 flex h-[var(--control-sm)] w-[var(--control-sm)] items-center justify-center rounded-[3px] text-[11px] leading-none transition-colors hover:bg-[var(--bg-elevated)]"
-          style={{ color: "var(--text-secondary)" }}
+          className="absolute right-0.5 top-0 z-20 flex h-4 w-4 items-center justify-center rounded-[2px] text-[10px] leading-none transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          style={{ color: "var(--text-muted)" }}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             removeSelectedKeyframe();
           }}
         >
-          <X size={12} aria-hidden="true" />
+          <X size={11} aria-hidden="true" />
         </button>
       )}
 
@@ -228,10 +228,10 @@ export function KeyframeLane({
         tabIndex={0}
         aria-label={`Keyframe lane ${property}`}
         data-testid={`keyframe-lane-${clip.id}-${property}`}
-        className="absolute bottom-0 left-0 right-0 top-[13px] cursor-copy focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-amber)]"
+        className="absolute bottom-0 left-0 right-0 top-[11px] cursor-copy focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-crimson)]"
         style={{
           backgroundImage:
-            "linear-gradient(to right, color-mix(in srgb, var(--border-subtle) 60%, transparent) 1px, transparent 1px)",
+            "linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px)",
           backgroundSize: `${Math.max(8, safeZoom)}px 100%`,
         }}
         onMouseDown={(e) => e.stopPropagation()}
@@ -240,7 +240,7 @@ export function KeyframeLane({
       >
         <div
           className="pointer-events-none absolute left-0 right-0 top-1/2 h-px"
-          style={{ backgroundColor: "var(--border-strong)" }}
+          style={{ backgroundColor: "var(--border-subtle)" }}
         />
 
         {keyframes.map((keyframe) => {
@@ -267,30 +267,22 @@ export function KeyframeLane({
                 e.stopPropagation();
                 if (!disabled) selectKeyframe(clip.id, property, keyframe.id);
               }}
-              className="group absolute top-1/2 z-10 flex h-[var(--control-sm)] w-[var(--control-sm)] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-sm leading-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-amber)]"
+              className="group absolute top-1/2 z-10 flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[2px] leading-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-crimson)]"
               style={{
                 left: time * safeZoom,
                 color: isSelected
-                  ? "var(--accent-amber)"
-                  : "var(--text-secondary)",
+                  ? "var(--accent-crimson)"
+                  : "var(--accent-amber)",
               }}
             >
               <span
                 aria-hidden="true"
-                className="flex h-4 w-4 items-center justify-center rounded-sm transition-transform group-hover:scale-125"
-                style={{
-                  backgroundColor: isSelected
-                    ? "color-mix(in srgb, var(--accent-amber) 18%, transparent)"
-                    : "transparent",
-                  textShadow: isSelected
-                    ? "0 0 6px color-mix(in srgb, var(--accent-amber) 80%, transparent)"
-                    : undefined,
-                }}
+                className="flex h-3.5 w-3.5 items-center justify-center rounded-[2px] transition-transform group-hover:scale-125"
               >
                 <Diamond
-                  size={12}
+                  size={10}
                   aria-hidden="true"
-                  fill={isSelected ? "var(--accent-amber)" : "none"}
+                  fill={isSelected ? "var(--accent-crimson)" : "var(--accent-amber)"}
                 />
               </span>
             </button>

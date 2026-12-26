@@ -6,7 +6,11 @@ import type {
   ReactNode,
 } from "react";
 import {
-  Check,
+  ChevronDown,
+  ChevronRight,
+  Diamond,
+  Eye,
+  EyeOff,
   Lock,
   LockOpen,
   Volume2,
@@ -17,7 +21,14 @@ import {
   type MediaBinAsset,
 } from "../../store/useEditorStore";
 import { MEDIA_DRAG_MIME } from "../media/MediaBinTab";
-import type { Clip, ToolMode, Track } from "../../types/project";
+import {
+  BLEND_MODES,
+  type BlendMode,
+  type Clip,
+  type KeyframableProperty,
+  type ToolMode,
+  type Track,
+} from "../../types/project";
 import {
   CLIP_HEIGHT,
   ClipBlock,
@@ -25,12 +36,34 @@ import {
   TRACK_LANE_PADDING,
   type ChannelHitResult,
 } from "./ClipBlock";
-import { getKeyframeLaneHeight } from "./KeyframeLane";
+import {
+  KEYFRAME_LANE_ROW_HEIGHT,
+  getKeyframeLaneHeight,
+  getKeyframedProperties,
+} from "./KeyframeLane";
 import { computeTickInterval } from "./TimeRuler";
 
-export const TRACK_HEADER_WIDTH = 152;
+export const TRACK_HEADER_WIDTH = 228;
+export const TRACK_HEADER_MODES_WIDTH = 296;
 
 type TrackFlag = "muted" | "hidden" | "locked";
+
+const BLEND_MODE_SHORT: Record<BlendMode, string> = {
+  normal: "Normal",
+  alpha_over: "Alpha",
+  add: "Add",
+  multiply: "Multiply",
+  screen: "Screen",
+  overlay: "Overlay",
+  darken: "Darken",
+  lighten: "Lighten",
+  soft_light: "Soft Lt",
+  hard_light: "Hard Lt",
+  difference: "Diff",
+  exclusion: "Excl",
+  color_dodge: "Dodge",
+  color_burn: "Burn",
+};
 
 function toggleFlag(track: Track, flag: TrackFlag): Track {
   switch (flag) {
@@ -45,35 +78,48 @@ function toggleFlag(track: Track, flag: TrackFlag): Track {
   }
 }
 
-interface FlagButtonProps {
+interface SwitchButtonProps {
   label: string;
+  title?: string;
   pressed: boolean;
   activeColor: string;
+  dimmed?: boolean;
   icon: ReactNode;
   onClick: () => void;
 }
 
-function FlagButton({
+function SwitchButton({
   label,
+  title,
   pressed,
   activeColor,
+  dimmed = false,
   icon,
   onClick,
-}: FlagButtonProps) {
+}: SwitchButtonProps) {
   return (
     <button
       type="button"
       aria-label={label}
-      title={label}
+      title={title ?? label}
       aria-pressed={pressed}
       onClick={onClick}
-      className="flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] bg-[var(--flag-bg)] text-[var(--flag-color)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-      style={{
-        "--flag-bg": pressed
-          ? `color-mix(in srgb, ${activeColor} 16%, transparent)`
-          : "transparent",
-        "--flag-color": pressed ? activeColor : "var(--text-muted)",
-      } as CSSProperties}
+      className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--sw-border)] bg-[var(--sw-bg)] text-[var(--sw-color)] transition-colors hover:bg-[var(--bg-surface1)] hover:text-[var(--text-primary)]"
+      style={
+        {
+          "--sw-bg": pressed
+            ? `color-mix(in srgb, ${activeColor} 18%, var(--bg-sunken))`
+            : "transparent",
+          "--sw-border": pressed
+            ? `color-mix(in srgb, ${activeColor} 55%, transparent)`
+            : "transparent",
+          "--sw-color": pressed
+            ? activeColor
+            : dimmed
+              ? "var(--text-muted)"
+              : "var(--text-secondary)",
+        } as CSSProperties
+      }
     >
       {icon}
     </button>
@@ -87,6 +133,10 @@ export interface TrackRowProps {
   allClips: Clip[];
   zoom: number;
   timelineWidth: number;
+  headerWidth?: number;
+  showModes?: boolean;
+  soloed?: boolean;
+  onToggleSolo?: (trackId: string) => void;
   selectedClipIds: string[];
   toolMode: ToolMode;
   magnetEnabled: boolean;
@@ -107,6 +157,10 @@ export function TrackRow({
   allClips,
   zoom,
   timelineWidth,
+  headerWidth = TRACK_HEADER_WIDTH,
+  showModes = false,
+  soloed = false,
+  onToggleSolo,
   selectedClipIds,
   toolMode,
   magnetEnabled,
@@ -123,6 +177,7 @@ export function TrackRow({
   const clearSelection = useEditorStore((s) => s.clearSelection);
   const renameTrack = useEditorStore((s) => s.renameTrack);
   const addBinAssetToTimeline = useEditorStore((s) => s.addBinAssetToTimeline);
+  const setClipBlend = useEditorStore((s) => s.setClipBlend);
 
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(track.name);
@@ -175,13 +230,27 @@ export function TrackRow({
     }
   };
 
+  const keyframedClips = clips.filter(
+    (clip) => getKeyframedProperties(clip).length > 0
+  );
+  const expandedClip = clips.find((clip) => isKeyframeLaneExpanded(clip));
+  const expandedProperties: KeyframableProperty[] = expandedClip
+    ? getKeyframedProperties(expandedClip)
+    : [];
+
   const maxLaneExtra = clips.reduce((max, clip) => {
     if (!isKeyframeLaneExpanded(clip)) return max;
     return Math.max(max, getKeyframeLaneHeight(clip));
   }, 0);
-  const laneHeight = TRACK_LANE_PADDING * 2 + CLIP_HEIGHT + maxLaneExtra;
+  const baseRowHeight = TRACK_LANE_PADDING * 2 + CLIP_HEIGHT;
+  const laneHeight = baseRowHeight + maxLaneExtra;
   const gridSize = Math.max(8, computeTickInterval(safeZoom) * safeZoom);
   const activeDropHighlight = (isDropTarget || mediaDragOver) && !track.locked;
+
+  // Primary clip on this track for inline Blend Mode quick-control when Modes is open.
+  const primaryClip =
+    clips.find((c) => selectedClipIds.includes(c.id)) ?? clips[0] ?? null;
+  const isAudioTrack = track.kind === "voice";
 
   const handleLaneDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     if (track.locked) return;
@@ -226,116 +295,232 @@ export function TrackRow({
       data-channel={channelNumber}
       aria-label={`Channel ${channelNumber}`}
       className="flex"
-      style={{ width: TRACK_HEADER_WIDTH + timelineWidth }}
+      style={{ width: headerWidth + timelineWidth }}
     >
+      {/* Structured Left Track Header Table */}
       <div
-        className="sticky left-0 z-30 flex shrink-0 items-center gap-1 border-r pr-1.5 pl-1"
+        className="sticky left-0 z-30 flex shrink-0 flex-col border-r border-b"
         style={{
-          width: TRACK_HEADER_WIDTH,
+          width: headerWidth,
+          minHeight: laneHeight,
           backgroundColor: track.hidden
-            ? "rgba(17, 17, 27, 0.85)"
-            : "rgba(24, 24, 37, 0.90)",
+            ? "var(--bg-sunken)"
+            : "var(--bg-panel)",
           borderColor: "var(--border-subtle)",
-          borderBottom: "1px solid var(--border-subtle)",
         }}
       >
-        <span
-          aria-hidden="true"
-          className="h-5 w-[3px] shrink-0 rounded-full"
-          style={{
-            backgroundColor: kindTickColor,
-            opacity: track.hidden ? 0.35 : 0.9,
-          }}
-        />
-        <span
-          data-testid={`track-channel-${testIdSuffix}`}
-          aria-label={`Channel ${channelNumber}`}
-          className="w-3.5 shrink-0 text-center font-mono text-[11px] tabular-nums text-[var(--text-muted)]"
+        <div
+          className="flex shrink-0 items-center gap-1 px-1.5"
+          style={{ height: baseRowHeight }}
         >
-          {channelNumber}
-        </span>
+          {/* Aligned Switch Columns: Eye · Mute · Solo · Lock */}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <SwitchButton
+              label={`Hide ${track.name}`}
+              title={track.hidden ? `Show ${track.name}` : `Hide ${track.name}`}
+              pressed={track.hidden}
+              activeColor="var(--text-muted)"
+              dimmed={track.hidden}
+              icon={
+                track.hidden ? (
+                  <EyeOff size={12} aria-hidden="true" />
+                ) : (
+                  <Eye size={12} aria-hidden="true" />
+                )
+              }
+              onClick={() => handleToggleFlag("hidden")}
+            />
+            <SwitchButton
+              label={`Mute ${track.name}`}
+              title={track.muted ? `Unmute ${track.name}` : `Mute ${track.name}`}
+              pressed={track.muted}
+              activeColor="var(--accent-danger)"
+              icon={
+                track.muted ? (
+                  <VolumeX size={12} aria-hidden="true" />
+                ) : (
+                  <Volume2 size={12} aria-hidden="true" />
+                )
+              }
+              onClick={() => handleToggleFlag("muted")}
+            />
+            <SwitchButton
+              label={`Solo ${track.name}`}
+              title={soloed ? `Unsolo ${track.name}` : `Solo ${track.name}`}
+              pressed={soloed}
+              activeColor="var(--accent-amber)"
+              icon={
+                <span className="font-mono text-[10px] font-bold leading-none">
+                  S
+                </span>
+              }
+              onClick={() => onToggleSolo?.(track.id)}
+            />
+            <SwitchButton
+              label={`Lock ${track.name}`}
+              title={track.locked ? `Unlock ${track.name}` : `Lock ${track.name}`}
+              pressed={track.locked}
+              activeColor="var(--accent-amber)"
+              icon={
+                track.locked ? (
+                  <Lock size={11} aria-hidden="true" />
+                ) : (
+                  <LockOpen size={11} aria-hidden="true" />
+                )
+              }
+              onClick={() => handleToggleFlag("locked")}
+            />
+          </div>
 
-        {isRenaming ? (
-          <input
-            ref={renameInputRef}
-            type="text"
-            aria-label={`Rename ${track.name}`}
-            data-testid={`track-rename-input-${track.id}`}
-            value={renameDraft}
-            onChange={(event) => setRenameDraft(event.target.value)}
-            onBlur={commitRename}
-            onKeyDown={handleRenameKeyDown}
-            className="h-4 min-w-0 flex-1 rounded-[2px] border px-1 text-[11px] font-medium focus-visible:outline-none"
-            style={{
-              backgroundColor: "var(--bg-canvas)",
-              borderColor: "var(--accent-amber)",
-              color: "var(--text-primary)",
-            }}
-          />
-        ) : (
           <span
-            data-testid={`track-name-${track.id}`}
-            onDoubleClick={() => {
-              setRenameDraft(track.name);
-              setIsRenaming(true);
-            }}
-            className="min-w-0 flex-1 cursor-text truncate text-[11px] font-medium"
-            title={`${track.name} (double-click to rename)`}
+            aria-hidden="true"
+            className="mx-0.5 h-5 w-[3px] shrink-0 rounded-[1px]"
             style={{
-              color: track.hidden ? "var(--text-muted)" : "var(--text-primary)",
+              backgroundColor: kindTickColor,
+              opacity: track.hidden ? 0.3 : 0.95,
             }}
-          >
-            {track.name}
-          </span>
-        )}
+          />
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            aria-label={`Hide ${track.name}`}
-            title={track.hidden ? `Show ${track.name}` : `Hide ${track.name}`}
-            aria-pressed={track.hidden}
-            onClick={() => handleToggleFlag("hidden")}
-            className={[
-              "flex h-[var(--control-sm)] w-[var(--control-sm)] shrink-0 items-center justify-center rounded-[3px] border transition-colors",
-              track.hidden
-                ? "border-[var(--border-subtle)] bg-transparent text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                : "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white hover:border-[var(--accent-blue-hover)] hover:bg-[var(--accent-blue-hover)]",
-            ].join(" ")}
+          <span
+            data-testid={`track-channel-${testIdSuffix}`}
+            aria-label={`Channel ${channelNumber}`}
+            className="w-3.5 shrink-0 text-center font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]"
           >
-            {track.hidden ? null : (
-              <Check size={12} strokeWidth={3} aria-hidden="true" />
-            )}
-          </button>
-          <FlagButton
-            label={`Lock ${track.name}`}
-            pressed={track.locked}
-            activeColor="var(--accent-amber)"
-            icon={
-              track.locked ? (
-                <Lock size={12} aria-hidden="true" />
+            {channelNumber}
+          </span>
+
+          {/* Keyframe disclosure chevron when any clip on track has keyframes */}
+          {keyframedClips.length > 0 ? (
+            <button
+              type="button"
+              aria-label={`Toggle keyframes for track ${track.name}`}
+              title={
+                expandedClip
+                  ? "Collapse keyframe lanes"
+                  : "Expand keyframe lanes"
+              }
+              onClick={() =>
+                onToggleKeyframeLane(
+                  (expandedClip ?? keyframedClips[0]).id
+                )
+              }
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-surface1)] hover:text-[var(--text-primary)]"
+            >
+              {expandedClip ? (
+                <ChevronDown size={11} aria-hidden="true" />
               ) : (
-                <LockOpen size={12} aria-hidden="true" />
-              )
-            }
-            onClick={() => handleToggleFlag("locked")}
-          />
-          <FlagButton
-            label={`Mute ${track.name}`}
-            pressed={track.muted}
-            activeColor="var(--accent-danger)"
-            icon={
-              track.muted ? (
-                <VolumeX size={12} aria-hidden="true" />
+                <ChevronRight size={11} aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
+
+          {isRenaming ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              aria-label={`Rename ${track.name}`}
+              data-testid={`track-rename-input-${track.id}`}
+              value={renameDraft}
+              onChange={(event) => setRenameDraft(event.target.value)}
+              onBlur={commitRename}
+              onKeyDown={handleRenameKeyDown}
+              className="h-5 min-w-0 flex-1 rounded-[2px] border px-1 text-[11px] font-medium focus-visible:outline-none"
+              style={{
+                backgroundColor: "var(--bg-sunken)",
+                borderColor: "var(--accent-crimson)",
+                color: "var(--text-primary)",
+              }}
+            />
+          ) : (
+            <span
+              data-testid={`track-name-${track.id}`}
+              onDoubleClick={() => {
+                setRenameDraft(track.name);
+                setIsRenaming(true);
+              }}
+              className="min-w-0 flex-1 cursor-text truncate text-[11.5px] font-medium"
+              title={`${track.name} (double-click to rename)`}
+              style={{
+                color: track.hidden
+                  ? "var(--text-muted)"
+                  : "var(--text-primary)",
+              }}
+            >
+              {track.name}
+            </span>
+          )}
+
+          {/* Optional Toggleable Modes Column (After Effects style) */}
+          {showModes ? (
+            <div className="ml-1 flex w-[64px] shrink-0 items-center justify-end border-l border-[var(--border-subtle)] pl-1.5">
+              {!isAudioTrack && primaryClip ? (
+                <select
+                  aria-label={`Blend mode for ${track.name}`}
+                  value={primaryClip.blendMode ?? "normal"}
+                  disabled={track.locked || Boolean(primaryClip.locked)}
+                  onChange={(e) =>
+                    setClipBlend(primaryClip.id, {
+                      blendMode: e.target.value as BlendMode,
+                    })
+                  }
+                  className="h-5 w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-[10px] text-[var(--text-secondary)] outline-none focus:border-[var(--accent-crimson)] disabled:opacity-40"
+                >
+                  {BLEND_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {BLEND_MODE_SHORT[mode]}
+                    </option>
+                  ))}
+                </select>
               ) : (
-                <Volume2 size={12} aria-hidden="true" />
-              )
-            }
-            onClick={() => handleToggleFlag("muted")}
-          />
+                <span className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                  {isAudioTrack ? "Audio" : "—"}
+                </span>
+              )}
+            </div>
+          ) : null}
         </div>
+
+        {/* Synchronized Left-Header Keyframe Property Rows */}
+        {expandedProperties.length > 0 ? (
+          <div
+            data-testid={`track-keyframe-header-${track.id}`}
+            className="flex flex-col"
+            style={{ marginTop: -1 }}
+          >
+            {expandedProperties.map((property) => (
+              <div
+                key={property}
+                className="flex items-center justify-between border-t px-2 pl-7 text-[10.5px]"
+                style={{
+                  height: KEYFRAME_LANE_ROW_HEIGHT,
+                  backgroundColor: "var(--bg-sunken)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate capitalize">
+                  <Diamond
+                    size={9}
+                    fill="var(--accent-amber)"
+                    style={{ color: "var(--accent-amber)" }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {property.startsWith("prop.")
+                      ? property.slice(5)
+                      : property}
+                  </span>
+                </span>
+                <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                  {expandedClip?.keyframes?.[property]?.length ?? 0}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
 
+      {/* Horizontal Multi-Clip Track Lane */}
       <div
         ref={laneRef}
         data-testid={`track-lane-${testIdSuffix}`}
@@ -348,16 +533,16 @@ export function TrackRow({
           width: timelineWidth,
           height: laneHeight,
           backgroundColor: activeDropHighlight
-            ? "rgba(225, 29, 72, 0.16)"
+            ? "rgba(217, 38, 75, 0.14)"
             : track.hidden
-              ? "rgba(17, 17, 27, 0.80)"
-              : "rgba(24, 24, 37, 0.56)",
+              ? "var(--bg-crust)"
+              : "var(--bg-sunken)",
           borderBottom: "1px solid var(--border-subtle)",
           boxShadow: activeDropHighlight
-            ? "inset 0 0 0 1.5px var(--accent-crimson)"
+            ? "inset 0 0 0 1px var(--accent-crimson)"
             : undefined,
           backgroundImage:
-            "linear-gradient(to right, rgba(205, 214, 244, 0.05) 1px, transparent 1px)",
+            "linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px)",
           backgroundSize: `${gridSize}px 100%`,
         }}
         onDragOver={handleLaneDragOver}

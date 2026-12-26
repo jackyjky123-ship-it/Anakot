@@ -34,6 +34,7 @@ export interface TopBarProps {
 
 const SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = [
   { keys: "Space", description: "Play / pause" },
+  { keys: "F / Esc", description: "Maximize / exit fullscreen preview" },
   { keys: "J / K / L", description: "Shuttle reverse / pause / forward" },
   { keys: "V / C", description: "Select / razor tool" },
   { keys: "S", description: "Split at playhead" },
@@ -72,7 +73,7 @@ function detectAspect(
 }
 
 const iconButtonClass =
-  "glass-pill inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40";
+  "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35";
 
 export function TopBar({
   onOpenTemplates,
@@ -254,17 +255,17 @@ export function TopBar({
       className="glass-header relative z-30 flex h-[var(--topbar-h)] shrink-0 items-center justify-between gap-2 px-2.5"
     >
       {/* Left: Brand, editable project name, File dropdown, Import CTA */}
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5 pr-0.5">
           <img
             src={anakotLogo}
             alt="anakot logo"
             data-testid="brand-logo"
-            className="h-6 w-6 shrink-0 object-contain"
+            className="h-5 w-5 shrink-0 object-contain"
             draggable={false}
           />
           <span
-            className="text-xs font-bold tracking-tight"
+            className="text-[12.5px] font-semibold tracking-tight"
             style={{ color: "var(--text-primary)" }}
           >
             anakot
@@ -278,14 +279,14 @@ export function TopBar({
             style={{
               backgroundColor: desktop
                 ? "var(--accent-success)"
-                : "var(--accent-crimson-soft)",
+                : "var(--text-muted)",
             }}
           />
         </div>
 
         <span
           aria-hidden="true"
-          className="h-4 w-px shrink-0"
+          className="h-3.5 w-px shrink-0"
           style={{ backgroundColor: "var(--border-subtle)" }}
         />
 
@@ -306,7 +307,7 @@ export function TopBar({
                 setEditingName(false);
               }
             }}
-            className="h-7 w-40 rounded-[var(--radius-sm)] border px-2 text-xs font-semibold outline-none"
+            className="h-6 w-44 rounded-[var(--radius-sm)] border px-2 text-xs font-medium outline-none"
             style={{
               backgroundColor: "var(--bg-sunken)",
               borderColor: "var(--accent-crimson)",
@@ -322,7 +323,7 @@ export function TopBar({
               setNameDraft(projectName);
               setEditingName(true);
             }}
-            className="max-w-[180px] truncate rounded-[var(--radius-sm)] px-1.5 py-1 text-xs font-semibold transition-colors hover:bg-[var(--bg-surface)]"
+            className="max-w-[190px] truncate rounded-[var(--radius-sm)] px-1.5 py-0.5 text-xs font-medium transition-colors hover:bg-[var(--bg-surface)]"
             style={{ color: "var(--text-primary)" }}
           >
             {projectName}
@@ -335,12 +336,12 @@ export function TopBar({
           type="button"
           onClick={() => void handleDefaultImport()}
           disabled={!manifest}
-          className="glass-pill inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-40"
+          className="glass-pill inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11.5px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           title="Import video, audio, or image media"
         >
           <FolderPlus
             className="h-3.5 w-3.5"
-            style={{ color: "var(--accent-crimson-soft)" }}
+            style={{ color: "var(--text-secondary)" }}
             aria-hidden="true"
           />
           <span className="hidden sm:inline">Import</span>
@@ -349,7 +350,7 @@ export function TopBar({
 
       {/* Center: Undo / Redo + Aspect Ratio Switcher */}
       <div className="flex shrink-0 items-center gap-2">
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             aria-label="Undo"
@@ -372,12 +373,18 @@ export function TopBar({
           </button>
         </div>
 
+        <span
+          aria-hidden="true"
+          className="hidden h-3.5 w-px md:inline-block"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
         <div
           role="group"
           aria-label="Project aspect ratio"
-          className="hidden items-center gap-0.5 rounded-[var(--radius-md)] border p-0.5 md:flex"
+          className="hidden items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5 md:flex"
           style={{
-            backgroundColor: "rgba(17, 17, 27, 0.55)",
+            backgroundColor: "var(--bg-sunken)",
             borderColor: "var(--border-subtle)",
           }}
         >
@@ -397,10 +404,10 @@ export function TopBar({
                   })
                 }
                 className={[
-                  "h-6 rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold tabular-nums transition-all disabled:opacity-40",
+                  "h-5 rounded-[2px] px-2 font-mono text-[10.5px] font-medium tabular-nums transition-colors disabled:opacity-40",
                   active
-                    ? "glass-pill-active"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    ? "bg-[var(--bg-surface1)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                 ].join(" ")}
               >
                 {preset.label}
@@ -411,7 +418,7 @@ export function TopBar({
       </div>
 
       {/* Right: Panel toggles, Shortcuts, Export CTA */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         {onToggleLeft ? (
           <button
             type="button"
@@ -421,7 +428,9 @@ export function TopBar({
             onClick={onToggleLeft}
             className={[
               iconButtonClass,
-              leftOpen ? "border-[var(--border-crimson)] text-[var(--text-primary)]" : "",
+              leftOpen
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                : "",
             ].join(" ")}
           >
             <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -439,7 +448,9 @@ export function TopBar({
             onClick={onToggleRight}
             className={[
               iconButtonClass,
-              rightOpen ? "border-[var(--border-crimson)] text-[var(--text-primary)]" : "",
+              rightOpen
+                ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                : "",
             ].join(" ")}
           >
             <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -461,10 +472,10 @@ export function TopBar({
           type="button"
           onClick={() => onOpenExport?.()}
           disabled={!onOpenExport}
-          className="glass-cta ml-0.5 inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45"
+          className="glass-cta ml-1 inline-flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[11.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-45"
           title="Export MP4 video"
         >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          <Download className="h-3 w-3" aria-hidden="true" />
           Export
         </button>
       </div>

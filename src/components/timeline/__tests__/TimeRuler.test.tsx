@@ -67,4 +67,37 @@ describe("TimeRuler markers", () => {
     fireEvent.click(deleteBtn);
     expect(onMarkerDelete).toHaveBeenCalledWith("m-1");
   });
+
+  it("renders interactive Work Area bar and updates/clears preview range", () => {
+    const onPreviewRangeChange = vi.fn();
+    const onPreviewRangeClear = vi.fn();
+
+    render(
+      <TimeRuler
+        zoom={60}
+        duration={10}
+        contentDuration={8}
+        currentTime={0}
+        fps={30}
+        previewRange={{ enabled: true, start: 30, end: 180 }}
+        onSeek={vi.fn()}
+        onPreviewRangeChange={onPreviewRangeChange}
+        onPreviewRangeClear={onPreviewRangeClear}
+      />
+    );
+
+    const span = screen.getByTestId("work-area-span");
+    expect(span).toHaveAttribute("data-enabled", "true");
+    expect(span).toHaveStyle({ left: "60px", width: "300px" });
+
+    // Double-click clears active work area
+    fireEvent.doubleClick(screen.getByTestId("work-area-bar"));
+    expect(onPreviewRangeClear).toHaveBeenCalledTimes(1);
+
+    // Drag start handle updates range
+    const startHandle = screen.getByTestId("work-area-start");
+    fireEvent.mouseDown(startHandle, { button: 0, clientX: 120 });
+    fireEvent.mouseUp(window);
+    expect(onPreviewRangeChange).toHaveBeenCalledWith(60, 180, true);
+  });
 });

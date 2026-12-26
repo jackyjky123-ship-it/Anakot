@@ -289,19 +289,18 @@ export function ChatMessageList({
                   className="flex min-w-0 justify-end"
                 >
                   <div
-                    className="ml-auto max-w-[88%] min-w-0 rounded-2xl rounded-br-[6px] border px-3 py-2"
+                    className="ml-auto max-w-[88%] min-w-0 rounded-[var(--radius-md)] border px-3 py-2"
                     style={{
-                      background:
-                        "linear-gradient(135deg, rgba(159, 18, 57, 0.36) 0%, rgba(49, 50, 68, 0.72) 100%)",
-                      borderColor: "rgba(244, 63, 94, 0.35)",
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-crimson)",
                     }}
                   >
                     {entry.referenceVideo ? (
                       <div className="mb-1.5 flex min-w-0 items-center">
                         <span
-                          className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+                          className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5 text-[10.5px] font-medium"
                           style={{
-                            backgroundColor: "rgba(17, 17, 27, 0.65)",
+                            backgroundColor: "var(--bg-sunken)",
                             borderColor: "var(--border-subtle)",
                             color: "var(--accent-crimson-soft)",
                           }}
@@ -395,9 +394,9 @@ export function ChatMessageList({
 
                   {status === "stopped" ? (
                     <span
-                      className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium leading-none"
+                      className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] px-2 py-0.5 text-[10.5px] font-medium leading-none"
                       style={{
-                        backgroundColor: "rgba(49, 50, 68, 0.65)",
+                        backgroundColor: "var(--bg-surface)",
                         color: "var(--text-muted)",
                       }}
                     >

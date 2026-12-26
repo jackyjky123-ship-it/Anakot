@@ -224,9 +224,13 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
           type="button"
           onClick={() => void handlePickMedia()}
           disabled={importing || !manifest}
-          className="glass-cta flex h-8 w-full items-center justify-center gap-1.5 rounded-[var(--radius-md)] px-3 text-xs font-semibold disabled:opacity-50"
+          className="glass-pill flex h-7 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] disabled:opacity-50"
         >
-          <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+          <FolderPlus
+            className="h-3.5 w-3.5"
+            style={{ color: "var(--accent-crimson-soft)" }}
+            aria-hidden="true"
+          />
           {importing ? "Importing…" : "Import Media"}
         </button>
 
@@ -247,7 +251,7 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
         <div
           className="flex items-center gap-1.5 rounded-[var(--radius-md)] border px-2"
           style={{
-            backgroundColor: "rgba(17, 17, 27, 0.55)",
+            backgroundColor: "var(--bg-sunken)",
             borderColor: "var(--border-subtle)",
           }}
         >
@@ -323,7 +327,7 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
             className="flex flex-col items-center justify-center rounded-[var(--radius-md)] border border-dashed px-4 py-8 text-center"
             style={{
               borderColor: "var(--border-strong)",
-              backgroundColor: "rgba(24, 24, 37, 0.45)",
+              backgroundColor: "var(--bg-header)",
             }}
           >
             <Film

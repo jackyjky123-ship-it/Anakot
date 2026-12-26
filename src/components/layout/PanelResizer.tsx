@@ -97,23 +97,20 @@ export function PanelResizer({
       onDoubleClick={handleDoubleClick}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className={`group relative flex shrink-0 select-none items-center justify-center ${
-        isVertical ? "w-[5px] cursor-col-resize" : "h-[5px] cursor-row-resize"
+      className={`group relative flex shrink-0 select-none items-center justify-center transition-colors ${
+        isVertical ? "w-[3px] cursor-col-resize" : "h-[3px] cursor-row-resize"
       }`}
-      style={{ backgroundColor: "transparent" }}
+      style={{
+        backgroundColor: active ? "var(--accent-crimson)" : "var(--border-seam)",
+      }}
     >
       <div
         aria-hidden="true"
-        className={`rounded-full transition-colors ${
-          isVertical ? "h-10 w-[2px]" : "h-[2px] w-10"
-        }`}
+        className={isVertical ? "h-full w-px" : "h-px w-full"}
         style={{
           backgroundColor: active
-            ? "var(--accent-crimson)"
-            : "rgba(205, 214, 244, 0.08)",
-          boxShadow: active
-            ? "0 0 10px rgba(225, 29, 72, 0.65)"
-            : undefined,
+            ? "var(--accent-crimson-hover)"
+            : "var(--border-subtle)",
         }}
       />
     </div>

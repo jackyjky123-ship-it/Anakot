@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
-import { Crop, Download, Layers, Monitor } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Crop,
+  Download,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Monitor,
+} from "lucide-react";
+import { isEditableTarget } from "../../hooks/useKeyboardShortcuts";
 import { useEditorStore } from "../../store/useEditorStore";
 import type { ProjectManifest } from "../../types/project";
 import {
@@ -68,11 +76,15 @@ export function PreviewPanel({
   const storeManifest = useEditorStore((state) => state.manifest);
   const manifest = manifestProp === undefined ? storeManifest : manifestProp;
   const currentTime = useEditorStore((state) => state.currentTime);
+  const duration = useEditorStore((state) => state.duration);
+  const setCurrentTime = useEditorStore((state) => state.setCurrentTime);
 
+  const panelRef = useRef<HTMLElement | null>(null);
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [showSafeZones, setShowSafeZones] = useState(false);
   const [showOverlays, setShowOverlays] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [aspect, setAspect] = useState<AspectRatioOption>(
     aspectRatio ?? "project"
   );
@@ -81,6 +93,77 @@ export function PreviewPanel({
   useEffect(() => {
     if (aspectRatio) setAspect(aspectRatio);
   }, [aspectRatio]);
+
+  const enterMaximize = useCallback(() => {
+    setIsMaximized(true);
+    const el = panelRef.current;
+    if (
+      el &&
+      typeof el.requestFullscreen === "function" &&
+      typeof document !== "undefined" &&
+      document.fullscreenElement !== el
+    ) {
+      Promise.resolve(el.requestFullscreen()).catch(() => {
+        // Fallback: stay in full-window maximized mode when OS fullscreen is blocked
+      });
+    }
+  }, []);
+
+  const exitMaximize = useCallback(() => {
+    setIsMaximized(false);
+    if (
+      typeof document !== "undefined" &&
+      document.fullscreenElement &&
+      typeof document.exitFullscreen === "function"
+    ) {
+      Promise.resolve(document.exitFullscreen()).catch(() => {});
+    }
+  }, []);
+
+  const toggleMaximize = useCallback(() => {
+    if (isMaximized) exitMaximize();
+    else enterMaximize();
+  }, [enterMaximize, exitMaximize, isMaximized]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsMaximized(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape" && isMaximized) {
+        event.preventDefault();
+        event.stopPropagation();
+        exitMaximize();
+        return;
+      }
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f" &&
+        !isEditableTarget(event.target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleMaximize();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [exitMaximize, isMaximized, toggleMaximize]);
 
   const hudWidth =
     manifest && Number.isFinite(manifest.width) && manifest.width > 0
@@ -103,31 +186,49 @@ export function PreviewPanel({
   }, [manifest, currentTime]);
 
   const showInlineExport = !onOpenExport && !hideTransport;
+  const safeDuration =
+    Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const safeCurrentTime = Number.isFinite(currentTime)
+    ? Math.max(0, Math.min(safeDuration || currentTime, currentTime))
+    : 0;
 
   return (
     <section
-      className={`@container flex h-full min-h-0 w-full flex-col overflow-hidden ${className ?? ""}`}
+      ref={panelRef}
+      className={
+        isMaximized
+          ? "@container fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)]"
+          : `@container flex h-full min-h-0 w-full flex-col overflow-hidden ${className ?? ""}`
+      }
       aria-label="Video Preview"
       data-testid="preview-panel"
+      data-maximized={isMaximized ? "true" : "false"}
     >
       <span className="sr-only" data-testid="preview-project-name">
         {manifest?.name ?? "Untitled Project"}
       </span>
 
-      {/* Clean frosted Preview header */}
+      {/* Docked Program Monitor header */}
       <header
-        className="glass-header flex shrink-0 items-center justify-between gap-2 px-2.5"
+        className="studio-tab-bar flex shrink-0 items-center justify-between gap-2 pr-2"
         style={{ height: "var(--panel-header-h)" }}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex h-full min-w-0 items-center gap-2">
           <span
-            className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold"
-            style={{ color: "var(--text-primary)" }}
+            onDoubleClick={toggleMaximize}
+            title="Double-click to toggle full screen preview (F)"
+            className="inline-flex h-full shrink-0 cursor-default select-none items-center gap-1.5 border-r px-2.5 text-[11.5px] font-semibold"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+              boxShadow: "inset 0 2px 0 0 var(--accent-crimson)",
+            }}
           >
             <Monitor
               className="h-3.5 w-3.5"
               aria-hidden="true"
-              style={{ color: "var(--accent-crimson-soft)" }}
+              style={{ color: "var(--text-secondary)" }}
             />
             Preview
           </span>
@@ -135,7 +236,7 @@ export function PreviewPanel({
           <div
             className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5"
             style={{
-              backgroundColor: "rgba(17, 17, 27, 0.55)",
+              backgroundColor: "var(--bg-sunken)",
               borderColor: "var(--border-subtle)",
             }}
             role="group"
@@ -148,10 +249,10 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-5 rounded-[4px] px-1.5 text-[10.5px] font-semibold transition-all",
+                    "h-[18px] rounded-[2px] px-1.5 font-mono text-[10px] font-medium transition-colors",
                     active
-                      ? "glass-pill-active"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                      ? "bg-[var(--bg-surface1)] text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setAspect(option.value)}
                   aria-pressed={active}
@@ -164,7 +265,7 @@ export function PreviewPanel({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             aria-label="Toggle overlays"
@@ -176,10 +277,10 @@ export function PreviewPanel({
             }
             onClick={() => setShowOverlays((prev) => !prev)}
             className={[
-              "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] transition-all",
+              "inline-flex h-[22px] w-[22px] items-center justify-center rounded-[var(--radius-sm)] border transition-colors",
               showOverlays
-                ? "glass-pill-active"
-                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                ? "border-[var(--border-strong)] bg-[var(--bg-surface1)] text-[var(--text-primary)]"
+                : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
             <Layers className="h-3.5 w-3.5" aria-hidden="true" />
@@ -188,10 +289,10 @@ export function PreviewPanel({
           <button
             type="button"
             className={[
-              "inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all",
+              "inline-flex h-[22px] items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 text-[10.5px] font-medium transition-colors",
               showSafeZones
-                ? "glass-pill-active"
-                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                ? "border-[var(--accent-crimson)] bg-[rgba(217,38,75,0.16)] text-[var(--text-primary)]"
+                : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={() => setShowSafeZones((prev) => !prev)}
             aria-pressed={showSafeZones}
@@ -204,7 +305,7 @@ export function PreviewPanel({
           <div
             className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5"
             style={{
-              backgroundColor: "rgba(17, 17, 27, 0.55)",
+              backgroundColor: "var(--bg-sunken)",
               borderColor: "var(--border-subtle)",
             }}
             role="group"
@@ -217,10 +318,10 @@ export function PreviewPanel({
                   key={option.value}
                   type="button"
                   className={[
-                    "h-5 rounded-[4px] px-1.5 text-[10.5px] font-semibold transition-all",
+                    "h-[18px] rounded-[2px] px-1.5 font-mono text-[10px] font-medium transition-colors",
                     active
-                      ? "glass-pill-active"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                      ? "bg-[var(--bg-surface1)] text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                   ].join(" ")}
                   onClick={() => setZoom(option.value)}
                   aria-pressed={active}
@@ -232,10 +333,40 @@ export function PreviewPanel({
             })}
           </div>
 
+          <button
+            type="button"
+            aria-label={
+              isMaximized ? "Exit fullscreen preview" : "Maximize preview"
+            }
+            aria-pressed={isMaximized}
+            title={
+              isMaximized
+                ? "Exit fullscreen preview (Esc or F)"
+                : "Maximize preview to fullscreen (F)"
+            }
+            data-testid="preview-maximize-btn"
+            onClick={toggleMaximize}
+            className={[
+              "inline-flex h-[22px] items-center justify-center gap-1 rounded-[var(--radius-sm)] border transition-colors",
+              isMaximized
+                ? "border-[var(--accent-crimson)] bg-[rgba(217,38,75,0.16)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)]"
+                : "w-[22px] border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
+            ].join(" ")}
+          >
+            {isMaximized ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Exit</span>
+              </>
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+
           {showInlineExport ? (
             <button
               type="button"
-              className="glass-cta inline-flex h-6 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[11px] font-semibold"
+              className="glass-cta ml-0.5 inline-flex h-[22px] items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold"
               onClick={() => setExportOpen(true)}
               title="Export MP4 video"
             >
@@ -249,12 +380,12 @@ export function PreviewPanel({
       {/* Interactive preview stage */}
       <div
         className="relative flex min-h-0 min-w-0 flex-1"
-        style={{ backgroundColor: "rgba(17, 17, 27, 0.72)" }}
+        style={{ backgroundColor: "var(--bg-canvas)" }}
       >
         <div
-          className="pointer-events-none absolute left-2.5 top-2.5 z-10 flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] tabular-nums"
+          className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] tabular-nums"
           style={{
-            backgroundColor: "rgba(24, 24, 37, 0.78)",
+            backgroundColor: "rgba(15, 15, 18, 0.84)",
             borderColor: "var(--border-subtle)",
             color: "var(--text-secondary)",
           }}
@@ -263,24 +394,24 @@ export function PreviewPanel({
           <span
             style={{
               color: canvasAvailable
-                ? "var(--accent-crimson-soft)"
+                ? "var(--text-primary)"
                 : "var(--text-muted)",
             }}
           >
             {canvasAvailable ? "Canvas 2D" : "Canvas N/A"}
           </span>
-          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-            ·
+          <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
+            |
           </span>
           <span>
             {hudWidth}×{hudHeight}
           </span>
-          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-            ·
+          <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
+            |
           </span>
           <span>{hudFps} fps</span>
-          <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
-            ·
+          <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
+            |
           </span>
           <span>{activeCount} active</span>
         </div>
@@ -295,6 +426,29 @@ export function PreviewPanel({
           onCanvasAvailabilityChange={setCanvasAvailable}
         />
       </div>
+
+      {/* Cinema scrubber bar when maximized so you can seek anywhere in fullscreen */}
+      {isMaximized && safeDuration > 0 ? (
+        <div
+          data-testid="preview-fullscreen-scrubber"
+          className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5"
+          style={{
+            backgroundColor: "var(--bg-header)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <input
+            type="range"
+            min={0}
+            max={safeDuration}
+            step={1 / hudFps}
+            value={safeCurrentTime}
+            aria-label="Fullscreen timeline scrubber"
+            onChange={(event) => setCurrentTime(Number(event.target.value))}
+            className="studio-slider w-full"
+          />
+        </div>
+      ) : null}
 
       {/* Centered TransportBar directly underneath the Preview stage */}
       {!hideTransport ? (

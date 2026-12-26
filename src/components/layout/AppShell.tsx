@@ -189,6 +189,9 @@ export function AppShell() {
   const [bottomHeight, setBottomHeight] = useState(initialLayout.bottomHeight);
   const [leftOpen, setLeftOpen] = useState(initialLayout.leftOpen);
   const [rightOpen, setRightOpen] = useState(initialLayout.rightOpen);
+  const [focusedPane, setFocusedPane] = useState<
+    "assets" | "preview" | "studio" | "timeline"
+  >("preview");
   const lastRightOpenNonceRef = useRef(rightPanelOpenNonce);
 
   // Auto-open the Right Studio Panel whenever cross-panel triggers fire
@@ -311,14 +314,19 @@ export function AppShell() {
         onToggleRight={() => setRightOpen((prev) => !prev)}
       />
 
-      {/* Floating frosted 4-zone workspace */}
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 p-1.5">
+      {/* Flush docked 4-zone studio workspace */}
+      <div className="flex min-h-0 flex-1 flex-col bg-[var(--border-seam)]">
         <div className="flex min-h-0 flex-1">
           {leftOpen ? (
             <>
               <aside
                 aria-label="Assets Rail"
-                className="glass-panel flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+                data-focused={focusedPane === "assets" ? "true" : "false"}
+                onMouseDownCapture={() => setFocusedPane("assets")}
+                onFocusCapture={() => setFocusedPane("assets")}
+                className={`studio-pane flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden ${
+                  focusedPane === "assets" ? "studio-pane-focused" : ""
+                }`}
                 style={{ width: leftWidth }}
               >
                 <LeftAssetsRail
@@ -341,7 +349,12 @@ export function AppShell() {
 
           <main
             aria-label="Center preview"
-            className="glass-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+            data-focused={focusedPane === "preview" ? "true" : "false"}
+            onMouseDownCapture={() => setFocusedPane("preview")}
+            onFocusCapture={() => setFocusedPane("preview")}
+            className={`studio-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${
+              focusedPane === "preview" ? "studio-pane-focused" : ""
+            }`}
           >
             <PreviewPanel
               projectRoot={projectRoot}
@@ -376,9 +389,12 @@ export function AppShell() {
             aria-label="AI Studio Panel"
             aria-hidden={!rightOpen}
             hidden={!rightOpen}
-            className={`glass-panel min-h-0 min-w-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)] ${
+            data-focused={focusedPane === "studio" ? "true" : "false"}
+            onMouseDownCapture={() => setFocusedPane("studio")}
+            onFocusCapture={() => setFocusedPane("studio")}
+            className={`studio-pane min-h-0 min-w-0 shrink-0 flex-col overflow-hidden ${
               rightOpen ? "flex" : "hidden"
-            }`}
+            } ${focusedPane === "studio" ? "studio-pane-focused" : ""}`}
             style={{ width: rightWidth }}
           >
             <RightStudioPanel
@@ -409,7 +425,12 @@ export function AppShell() {
 
         <section
           aria-label="Timeline"
-          className="glass-panel flex min-h-0 shrink-0 flex-col overflow-hidden rounded-[var(--radius-lg)]"
+          data-focused={focusedPane === "timeline" ? "true" : "false"}
+          onMouseDownCapture={() => setFocusedPane("timeline")}
+          onFocusCapture={() => setFocusedPane("timeline")}
+          className={`studio-pane flex min-h-0 shrink-0 flex-col overflow-hidden ${
+            focusedPane === "timeline" ? "studio-pane-focused" : ""
+          }`}
           style={{ height: bottomHeight }}
         >
           <TimelinePanel

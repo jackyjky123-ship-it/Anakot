@@ -3,10 +3,11 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
 } from "react";
-import type { Marker } from "../../types/project";
+import type { Marker, PreviewRange } from "../../types/project";
 import { MarkerFlag } from "./MarkerFlag";
 
-export const TIME_RULER_HEIGHT = 26;
+export const TIME_RULER_HEIGHT = 32;
+const WORK_AREA_HEIGHT = 8;
 const MARKER_ACTIVE_WINDOW = 0.5;
 
 const TICK_STEPS = [
@@ -45,13 +46,18 @@ export interface TimeRulerProps {
   zoom: number;
   /** Total visible ruler span in seconds (ruler width = duration * zoom). */
   duration: number;
+  /** Actual project content duration in seconds (used as default work-area span). */
+  contentDuration?: number;
   currentTime: number;
   /** Project frame rate used for the MM:SS+FF playhead pill. */
   fps?: number;
+  previewRange?: PreviewRange;
   snapGuides?: number[];
   markers?: readonly Marker[];
   renamingMarkerId?: string | null;
   onSeek: (time: number) => void;
+  onPreviewRangeChange?: (startFrame: number, endFrame: number, enabled?: boolean) => void;
+  onPreviewRangeClear?: () => void;
   onMarkerSeek?: (time: number) => void;
   onMarkerRename?: (id: string, name: string) => void;
   onMarkerDelete?: (id: string) => void;
@@ -78,12 +84,16 @@ export function formatPlayheadPill(time: number, fps = 30): string {
 export function TimeRuler({
   zoom,
   duration,
+  contentDuration,
   currentTime,
   fps = 30,
+  previewRange,
   snapGuides = [],
   markers = [],
   renamingMarkerId = null,
   onSeek,
+  onPreviewRangeChange,
+  onPreviewRangeClear,
   onMarkerSeek,
   onMarkerRename,
   onMarkerDelete,
@@ -94,6 +104,12 @@ export function TimeRuler({
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
   const safeDuration =
     Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const effectiveContentDuration =
+    typeof contentDuration === "number" &&
+    Number.isFinite(contentDuration) &&
+    contentDuration > 0
+      ? contentDuration
+      : safeDuration;
   const safeCurrentTime = Number.isFinite(currentTime) ? currentTime : 0;
   const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
 
@@ -101,26 +117,29 @@ export function TimeRuler({
   const minor = major / 5;
 
   const majorTicks: number[] = [];
-  const majorCount = Math.min(
-    1000,
-    Math.floor(safeDuration / major + 1e-9)
-  );
+  const majorCount = Math.min(1000, Math.floor(safeDuration / major + 1e-9));
   for (let i = 0; i <= majorCount; i += 1) {
     majorTicks.push(Number((i * major).toFixed(6)));
   }
 
   const minorTicks: number[] = [];
-  const minorCount = Math.min(
-    2000,
-    Math.floor(safeDuration / minor + 1e-9)
-  );
+  const minorCount = Math.min(2000, Math.floor(safeDuration / minor + 1e-9));
   for (let i = 0; i <= minorCount; i += 1) {
     const t = Number((i * minor).toFixed(6));
-    // Skip minor ticks that collide with a major tick.
     if (Math.abs(t / major - Math.round(t / major)) > 1e-6) {
       minorTicks.push(t);
     }
   }
+
+  const rangeEnabled = Boolean(
+    previewRange?.enabled && previewRange.end > previewRange.start
+  );
+  const rangeStartSec = rangeEnabled
+    ? Math.max(0, (previewRange?.start ?? 0) / safeFps)
+    : 0;
+  const rangeEndSec = rangeEnabled
+    ? Math.max(rangeStartSec + 1 / safeFps, (previewRange?.end ?? 0) / safeFps)
+    : Math.max(0, effectiveContentDuration);
 
   const beginScrub = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
@@ -148,6 +167,45 @@ export function TimeRuler({
     window.addEventListener("mouseup", handleUp);
   };
 
+  const beginWorkAreaDrag =
+    (edge: "start" | "end") => (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || !onPreviewRangeChange) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const rootEl = rootRef.current;
+      if (!rootEl) return;
+
+      const minFrames = 1;
+      const initialStartFrame = Math.round(rangeStartSec * safeFps);
+      const initialEndFrame = Math.max(
+        initialStartFrame + minFrames,
+        Math.round(rangeEndSec * safeFps)
+      );
+
+      const updateFromClientX = (clientX: number) => {
+        const rect = rootEl.getBoundingClientRect();
+        const seconds = Math.max(0, (clientX - rect.left) / safeZoom);
+        const frame = Math.round(seconds * safeFps);
+        if (edge === "start") {
+          const clamped = Math.min(initialEndFrame - minFrames, Math.max(0, frame));
+          onPreviewRangeChange(clamped, initialEndFrame, true);
+        } else {
+          const clamped = Math.max(initialStartFrame + minFrames, frame);
+          onPreviewRangeChange(initialStartFrame, clamped, true);
+        }
+      };
+
+      updateFromClientX(e.clientX);
+
+      const handleMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
+      const handleUp = () => {
+        window.removeEventListener("mousemove", handleMove);
+        window.removeEventListener("mouseup", handleUp);
+      };
+      window.addEventListener("mousemove", handleMove);
+      window.addEventListener("mouseup", handleUp);
+    };
+
   const handleHandleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -166,6 +224,7 @@ export function TimeRuler({
   };
 
   const handleMarkerSeek = onMarkerSeek ?? onSeek;
+  const tickHeight = TIME_RULER_HEIGHT - WORK_AREA_HEIGHT;
 
   return (
     <div
@@ -176,66 +235,148 @@ export function TimeRuler({
       }`}
       style={{
         height: TIME_RULER_HEIGHT,
-        backgroundColor: "rgba(24, 24, 37, 0.90)",
+        backgroundColor: "var(--bg-header)",
         borderBottom: "1px solid var(--border-subtle)",
         cursor: "ew-resize",
       }}
       onMouseDown={beginScrub}
     >
-      {minorTicks.map((t) => (
-        <div
-          key={`minor-${t}`}
-          className="pointer-events-none absolute bottom-0"
-          style={{
-            left: t * safeZoom,
-            width: 1,
-            height: 5,
-            backgroundColor: "var(--border-strong)",
-            opacity: 0.55,
-          }}
-        />
-      ))}
-
-      {majorTicks.map((t) => (
-        <div key={`major-${t}`}>
+      {/* Precision Tick Track */}
+      <div
+        className="relative w-full"
+        style={{ height: tickHeight }}
+      >
+        {minorTicks.map((t) => (
           <div
-            className="pointer-events-none absolute top-0 bottom-0"
+            key={`minor-${t}`}
+            className="pointer-events-none absolute bottom-0"
             style={{
               left: t * safeZoom,
               width: 1,
+              height: 4,
               backgroundColor: "var(--border-strong)",
+              opacity: 0.65,
             }}
           />
-          <span
-            className="pointer-events-none absolute select-none tabular-nums"
+        ))}
+
+        {majorTicks.map((t) => (
+          <div key={`major-${t}`}>
+            <div
+              className="pointer-events-none absolute bottom-0"
+              style={{
+                left: t * safeZoom,
+                width: 1,
+                height: 11,
+                backgroundColor: "var(--border-strong)",
+              }}
+            />
+            <span
+              className="pointer-events-none absolute select-none tabular-nums"
+              style={{
+                left: t === 0 ? 5 : t * safeZoom + 4,
+                top: 2,
+                fontFamily: "var(--font-mono)",
+                fontSize: 10,
+                lineHeight: "12px",
+                color: "var(--text-muted)",
+              }}
+            >
+              {formatTimeLabel(t)}
+            </span>
+          </div>
+        ))}
+
+        {markers.map((marker) => (
+          <MarkerFlag
+            key={marker.id}
+            marker={marker}
+            zoom={safeZoom}
+            active={Math.abs(marker.time - safeCurrentTime) <= MARKER_ACTIVE_WINDOW}
+            editing={renamingMarkerId === marker.id}
+            onSeek={handleMarkerSeek}
+            onRename={onMarkerRename}
+            onDelete={onMarkerDelete}
+            onEditComplete={onRenameComplete}
+          />
+        ))}
+      </div>
+
+      {/* Interactive Work Area / Preview Range Bar (After Effects style) */}
+      <div
+        data-testid="work-area-bar"
+        title={
+          rangeEnabled
+            ? "Work Area (drag crimson handles to trim, double-click to clear)"
+            : "Work Area (drag handles to set preview/loop range)"
+        }
+        className="relative w-full border-t"
+        style={{
+          height: WORK_AREA_HEIGHT,
+          backgroundColor: "var(--bg-sunken)",
+          borderColor: "var(--border-subtle)",
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          if (rangeEnabled) {
+            onPreviewRangeClear?.();
+          } else if (onPreviewRangeChange && effectiveContentDuration > 0) {
+            const totalFrames = Math.max(
+              2,
+              Math.round(effectiveContentDuration * safeFps)
+            );
+            onPreviewRangeChange(0, totalFrames, true);
+          }
+        }}
+      >
+        {rangeEndSec > rangeStartSec ? (
+          <div
+            data-testid="work-area-span"
+            data-enabled={rangeEnabled ? "true" : "false"}
+            className="absolute bottom-[1px] top-[1px]"
             style={{
-              left: t === 0 ? 8 : t * safeZoom + 4,
-              top: 4,
-              transform: "translateX(0)",
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              lineHeight: "14px",
-              color: "var(--text-muted)",
+              left: rangeStartSec * safeZoom,
+              width: Math.max(8, (rangeEndSec - rangeStartSec) * safeZoom),
+              backgroundColor: rangeEnabled
+                ? "rgba(217, 38, 75, 0.28)"
+                : "rgba(168, 168, 181, 0.14)",
+              borderTop: rangeEnabled
+                ? "1px solid rgba(217, 38, 75, 0.65)"
+                : "1px solid rgba(168, 168, 181, 0.24)",
             }}
           >
-            {formatTimeLabel(t)}
-          </span>
-        </div>
-      ))}
-
-      {markers.map((marker) => (
-        <MarkerFlag
-          key={marker.id}
-          marker={marker}
-          zoom={safeZoom}
-          active={Math.abs(marker.time - safeCurrentTime) <= MARKER_ACTIVE_WINDOW}
-          editing={renamingMarkerId === marker.id}
-          onSeek={handleMarkerSeek}
-          onRename={onMarkerRename}
-          onDelete={onMarkerDelete}
-          onEditComplete={onRenameComplete}
-        />
-      ))}
+            {onPreviewRangeChange ? (
+              <>
+                <div
+                  data-testid="work-area-start"
+                  role="presentation"
+                  title="Drag Work Area In"
+                  onMouseDown={beginWorkAreaDrag("start")}
+                  className="absolute bottom-0 left-0 top-0 w-1.5 cursor-ew-resize"
+                  style={{
+                    backgroundColor: rangeEnabled
+                      ? "var(--accent-crimson)"
+                      : "var(--border-strong)",
+                  }}
+                />
+                <div
+                  data-testid="work-area-end"
+                  role="presentation"
+                  title="Drag Work Area Out"
+                  onMouseDown={beginWorkAreaDrag("end")}
+                  className="absolute bottom-0 right-0 top-0 w-1.5 cursor-ew-resize"
+                  style={{
+                    backgroundColor: rangeEnabled
+                      ? "var(--accent-crimson)"
+                      : "var(--border-strong)",
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
 
       {snapGuides.map((guide, index) => (
         <div
@@ -250,14 +391,14 @@ export function TimeRuler({
         />
       ))}
 
+      {/* Razor-sharp 1px Playhead */}
       <div
         className="pointer-events-none absolute top-0 bottom-0 z-10"
         data-testid="ruler-playhead"
         style={{
           left: safeCurrentTime * safeZoom,
-          width: 2,
+          width: 1,
           backgroundColor: "var(--accent-crimson)",
-          boxShadow: "0 0 8px rgba(225, 29, 72, 0.7)",
         }}
       />
 
@@ -270,9 +411,9 @@ export function TimeRuler({
         aria-valuenow={Number(safeCurrentTime.toFixed(3))}
         title="Drag playhead"
         data-testid="playhead-handle"
-        className="absolute top-0.5 z-20 flex cursor-ew-resize items-start justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-crimson-hover)]"
+        className="absolute top-0 z-20 flex cursor-ew-resize flex-col items-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-crimson-hover)]"
         style={{
-          left: safeCurrentTime * safeZoom,
+          left: Math.max(26, safeCurrentTime * safeZoom),
           transform: "translateX(-50%)",
         }}
         onMouseDown={handleHandleMouseDown}
@@ -280,14 +421,23 @@ export function TimeRuler({
       >
         <span
           aria-hidden="true"
-          className="whitespace-nowrap rounded-[4px] px-1.5 font-mono text-[10.5px] font-semibold leading-4 tabular-nums text-white shadow"
+          className="whitespace-nowrap rounded-b-[2px] px-1 font-mono text-[9.5px] font-semibold leading-[14px] tabular-nums text-white"
           style={{
-            background: "linear-gradient(135deg, #E11D48 0%, #9F1239 100%)",
-            boxShadow: "0 0 10px rgba(225, 29, 72, 0.65)",
+            backgroundColor: "var(--accent-crimson)",
           }}
         >
           {formatPlayheadPill(safeCurrentTime, safeFps)}
         </span>
+        <span
+          aria-hidden="true"
+          style={{
+            width: 0,
+            height: 0,
+            borderLeft: "4px solid transparent",
+            borderRight: "4px solid transparent",
+            borderTop: "4px solid var(--accent-crimson)",
+          }}
+        />
       </div>
     </div>
   );

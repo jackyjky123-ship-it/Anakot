@@ -251,11 +251,11 @@ export function ScrubNumberInput({
 
       <div
         className={[
-          "group flex h-[22px] min-w-0 flex-1 items-center overflow-hidden rounded-[4px] border bg-[var(--bg-elevated)]",
+          "group flex h-[22px] min-w-0 flex-1 items-center overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--bg-sunken)]",
           "transition-colors duration-100",
           scrubbing
-            ? "border-[var(--accent-amber)] ring-1 ring-[var(--accent-amber)]"
-            : "border-[var(--border-subtle)] focus-within:border-[var(--accent-blue)]",
+            ? "border-[var(--accent-crimson)] ring-1 ring-[var(--accent-crimson)]"
+            : "border-[var(--border-subtle)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-crimson)]",
           disabled ? "opacity-50" : "",
         ].join(" ")}
       >

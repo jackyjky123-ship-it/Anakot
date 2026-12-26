@@ -31,6 +31,7 @@ import type {
   ReferenceVideoInfo,
 } from "../../../types/project";
 import { AiChatPane } from "../AiChatPane";
+import { extractDeviceCode, extractUrls } from "../ChatSignInModal";
 
 vi.mock("../../../lib/tauriBridge", () => ({
   detectAiProviders: vi.fn(),
@@ -253,7 +254,8 @@ describe("AiChatPane", () => {
     expect(modelSelector).toHaveAttribute("aria-expanded", "false");
 
     const modelSelect = screen.getByRole("combobox", { name: /AI model/i });
-    await user.selectOptions(modelSelect, "gpt-5.3-codex");
+    await user.click(modelSelect);
+    await user.click(screen.getByRole("option", { name: /^GPT-5\.3 Codex$/i }));
 
     await user.type(screen.getByLabelText("Prompt"), "Trim the intro");
     await user.click(screen.getByRole("button", { name: /send prompt/i }));
@@ -359,10 +361,8 @@ describe("AiChatPane", () => {
     });
     await waitFor(() => expect(provider).toHaveTextContent("Claude Code"));
 
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: /AI model/i }),
-      "__custom__"
-    );
+    await user.click(screen.getByRole("combobox", { name: /AI model/i }));
+    await user.click(screen.getByRole("option", { name: /Custom model/i }));
     await user.type(
       screen.getByLabelText("Custom model id"),
       "claude-opus-4-1-20250805"
@@ -663,10 +663,17 @@ describe("AiChatPane", () => {
       screen.getByText(/Enter to send · Shift\+Enter newline/i)
     ).toBeInTheDocument();
 
-    // Live model discovered via listAiModels appears in model selector
+    // Live model discovered via listAiModels appears in custom studio model dropdown
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: /Live Model 1/i })).toBeInTheDocument();
+      expect(mockedListAiModels).toHaveBeenCalled();
     });
+    await user.click(screen.getByRole("combobox", { name: /AI model/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("option", { name: /Live Model 1/i })
+      ).toBeInTheDocument();
+    });
+    await user.keyboard("{Escape}");
 
     // Switch to Claude (unauthenticated) to launch guided interactive Sign-In modal
     await user.click(screen.getByRole("combobox", { name: /AI provider/i }));
@@ -724,6 +731,50 @@ describe("AiChatPane", () => {
     expect(screen.getByText(/Signed in/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByTestId("chat-signin-modal")).not.toBeInTheDocument();
+  });
+
+  it("shows OpenCode 1-click provider chooser and forwards keyboard arrows/Enter directly to the CLI terminal", async () => {
+    const user = userEvent.setup();
+    const providers = createProviders().map((p) =>
+      p.id === "opencode"
+        ? {
+            ...p,
+            available: true,
+            authenticated: false,
+            authHint: "Sign in to OpenCode",
+            resolvedPath: "/usr/local/bin/opencode",
+            version: "1.0.0",
+          }
+        : { ...p, available: false }
+    );
+    mockedDetectAiProviders.mockResolvedValueOnce(providers);
+
+    render(<AiChatPane />);
+
+    const signInBtn = await screen.findByRole("button", {
+      name: /Sign in to OpenCode/i,
+    });
+    await user.click(signInBtn);
+
+    // Shows curated 1-click provider picker before spawning CLI
+    expect(screen.getByTestId("opencode-target-picker")).toBeInTheDocument();
+    expect(mockedStartProviderLogin).not.toHaveBeenCalled();
+
+    // Pick Anthropic -> spawns `opencode auth login anthropic` directly
+    await user.click(screen.getByRole("button", { name: /Anthropic/i }));
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(1);
+    });
+    const loginReq = mockedStartProviderLogin.mock.calls[0][0];
+    expect(loginReq.providerId).toBe("opencode");
+    expect(loginReq.target).toBe("anthropic");
+
+    // Focus interactive terminal output and press ArrowDown + Enter directly
+    const terminalEl = screen.getByTestId("signin-pty-output");
+    terminalEl.focus();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginReq.sessionId, "\u001b[B");
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginReq.sessionId, "\r");
   });
 
   it("parses fenced cutcode-question / anakot-question JSON blocks into interactive ChatQuestionCard and strips raw JSON", async () => {
@@ -1009,5 +1060,73 @@ describe("AiChatPane", () => {
     expect(textarea.value).toBe(
       "Generate voiceover with Charon & sync captions"
     );
+  });
+
+  it("extracts wrapped OAuth URLs and device codes, supports CLI quick keys, safe backdrop, retry, and re-sign-in", async () => {
+    // 1. Unit check: wrapped OAuth URLs and device codes are extracted cleanly.
+    const wrappedOutput = [
+      "Open the link below:",
+      "https://auth.example.com/oauth/authorize?client_id=anakot&redirect_uri=http://localhost:8080",
+      "  &state=xyz_987&scope=read+write",
+      "Enter one-time code: WXYZ-4829",
+    ].join("\n");
+    expect(extractUrls(wrappedOutput)).toEqual([
+      "https://auth.example.com/oauth/authorize?client_id=anakot&redirect_uri=http://localhost:8080&state=xyz_987&scope=read+write",
+    ]);
+    expect(extractDeviceCode(wrappedOutput)).toBe("WXYZ-4829");
+
+    const user = userEvent.setup();
+    render(<AiChatPane />);
+
+    await waitFor(() => {
+      expect(mockedDetectAiProviders).toHaveBeenCalled();
+    });
+
+    // 2. Even when Claude Code is already authenticated, user can launch Re-sign In from Provider Settings.
+    await user.click(screen.getByRole("button", { name: /provider settings/i }));
+    await user.click(screen.getByRole("button", { name: /re-sign in/i }));
+
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(1);
+    });
+    const loginSession = mockedStartProviderLogin.mock.calls[0][0].sessionId;
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+
+    // 3. Clicking backdrop while running must NOT accidentally kill the active OAuth session.
+    fireEvent.mouseDown(screen.getByTestId("signin-modal-backdrop"));
+    expect(screen.getByTestId("chat-signin-modal")).toBeInTheDocument();
+    expect(mockedPtyKill).not.toHaveBeenCalled();
+
+    // 4. Stream wrapped URL + device code -> both action cards render clearly.
+    act(() => {
+      ptyOutputHandler?.({
+        sessionId: loginSession,
+        data: wrappedOutput,
+      });
+    });
+    expect(screen.getByTestId("signin-browser-action")).toBeInTheDocument();
+    expect(screen.getByTestId("signin-device-code")).toHaveTextContent(
+      "WXYZ-4829"
+    );
+
+    // 5. CLI menu quick keys send exact PTY sequences.
+    await user.click(screen.getByRole("button", { name: "Send Up arrow" }));
+    await user.click(screen.getByRole("button", { name: "Send Down arrow" }));
+    await user.click(screen.getByRole("button", { name: "Yes" }));
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginSession, "\u001b[A");
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginSession, "\u001b[B");
+    expect(mockedPtyWrite).toHaveBeenCalledWith(loginSession, "y\n");
+
+    // 6. On failure, modal offers Try Again which starts a fresh login session.
+    act(() => {
+      ptyExitHandler?.({ sessionId: loginSession, exitCode: 1 });
+    });
+    expect(
+      await screen.findByText(/Sign-in exited with code 1/i)
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+    await waitFor(() => {
+      expect(mockedStartProviderLogin).toHaveBeenCalledTimes(2);
+    });
   });
 });

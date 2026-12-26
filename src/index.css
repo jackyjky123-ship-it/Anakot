@@ -1,89 +1,93 @@
 @import "tailwindcss";
 
 :root {
-  /* Catppuccin Mocha core surfaces */
-  --bg-crust: #11111B;
-  --bg-mantle: #181825;
-  --bg-base: #1E1E2E;
-  --bg-surface0: #313244;
-  --bg-surface1: #45475A;
-  --bg-surface2: #585B70;
+  color-scheme: dark;
 
-  /* Semantic surface tokens */
-  --bg-canvas: #11111B;
-  --bg-gutter: #11111B;
-  --bg-sunken: #181825;
-  --bg-panel: rgba(30, 30, 46, 0.74);
-  --bg-panel-solid: #1E1E2E;
-  --bg-surface: rgba(49, 50, 68, 0.62);
-  --bg-surface-solid: #313244;
-  --bg-elevated: rgba(69, 71, 90, 0.72);
-  --bg-elevated-solid: #45475A;
+  /* Precision Neutral Graphite Studio Surfaces */
+  --bg-crust: #0b0b0d;
+  --bg-mantle: #121215;
+  --bg-base: #18181c;
+  --bg-surface0: #202026;
+  --bg-surface1: #292931;
+  --bg-surface2: #353540;
 
-  /* Specular glass borders */
-  --border-subtle: rgba(205, 214, 244, 0.10);
-  --border-strong: rgba(205, 214, 244, 0.22);
-  --border-crimson: rgba(225, 29, 72, 0.55);
+  /* Semantic surface tokens (matte, zero glass blur) */
+  --bg-canvas: #0f0f12;
+  --bg-gutter: #0b0b0d;
+  --bg-sunken: #121215;
+  --bg-panel: #18181c;
+  --bg-panel-solid: #18181c;
+  --bg-header: #141418;
+  --bg-surface: #202026;
+  --bg-surface-solid: #202026;
+  --bg-elevated: #282830;
+  --bg-elevated-solid: #282830;
 
-  /* Catppuccin Mocha text hierarchy (all >= 4.5:1 on crust/mantle/base) */
-  --text-primary: #CDD6F4;
-  --text-secondary: #BAC2DE;
-  --text-muted: #A6ADC8;
+  /* Crisp 1px studio hairlines */
+  --border-subtle: #26262e;
+  --border-strong: #393945;
+  --border-seam: #09090b;
+  --border-crimson: rgba(217, 38, 75, 0.72);
 
-  /* Approved Red & Dark Red accent system */
-  --accent-crimson: #E11D48;
-  --accent-crimson-hover: #F43F5E;
-  --accent-crimson-dark: #9F1239;
-  --accent-crimson-deep: #881337;
-  --accent-crimson-soft: #F38BA8;
+  /* Neutral zinc text hierarchy (all >= 4.5:1 on studio surfaces) */
+  --text-primary: #eaeaef;
+  --text-secondary: #a8a8b5;
+  --text-muted: #767684;
 
-  /* Unified studio accent aliases mapped to crimson theme */
-  --accent-blue: #E11D48;
-  --accent-blue-hover: #F43F5E;
-  --accent-amber: #F38BA8;
-  --accent-amber-hover: #F43F5E;
-  --accent-danger: #F38BA8;
-  --accent-success: #A6E3A1;
-  --accent-warning: #F9E2AF;
+  /* Signature Surgical Crimson Accent (matte, no neon glow) */
+  --accent-crimson: #d9264b;
+  --accent-crimson-hover: #ea355b;
+  --accent-crimson-dark: #a61b38;
+  --accent-crimson-deep: #7a1228;
+  --accent-crimson-soft: #fb7185;
 
-  /* Catppuccin Mocha NLE track semantic colors */
-  --track-motion: #89B4FA;
-  --track-bcut: #FAB387;
-  --track-acut: #A6E3A1;
-  --track-voice: #CBA6F7;
-  --track-motion-fill: rgba(137, 180, 250, 0.24);
-  --track-bcut-fill: rgba(250, 179, 135, 0.24);
-  --track-acut-fill: rgba(166, 227, 161, 0.24);
-  --track-voice-fill: rgba(203, 166, 247, 0.24);
+  /* Studio semantic accents */
+  --accent-blue: #d9264b;
+  --accent-blue-hover: #ea355b;
+  --accent-amber: #e2a749;
+  --accent-amber-hover: #f0b95e;
+  --accent-danger: #f05a74;
+  --accent-success: #58b989;
+  --accent-warning: #e2a749;
 
-  /* Layout & radii hierarchy */
-  --topbar-h: 40px;
-  --panel-header-h: 36px;
-  --radius-sm: 5px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  /* Desaturated matte NLE track colors (footage owns contrast) */
+  --track-motion: #7194cc;
+  --track-bcut: #bf8f60;
+  --track-acut: #5da08c;
+  --track-voice: #987cc2;
+  --track-motion-fill: #273245;
+  --track-bcut-fill: #3c3024;
+  --track-acut-fill: #213831;
+  --track-voice-fill: #322940;
+
+  /* Compact desktop studio geometry */
+  --topbar-h: 36px;
+  --panel-header-h: 30px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
 
   /* Control heights */
-  --control-xs: 22px;
-  --control-sm: 26px;
-  --control-md: 30px;
-  --control-lg: 34px;
+  --control-xs: 20px;
+  --control-sm: 24px;
+  --control-md: 28px;
+  --control-lg: 32px;
 
   /* Icon scale */
   --icon-xs: 12px;
-  --icon-sm: 14px;
-  --icon-md: 16px;
-  --icon-lg: 20px;
+  --icon-sm: 13px;
+  --icon-md: 15px;
+  --icon-lg: 18px;
 
   /* Type scale */
   --text-meta: 11px;
-  --text-control: 12px;
-  --text-body: 13px;
-  --text-title: 15px;
+  --text-control: 11.5px;
+  --text-body: 12.5px;
+  --text-title: 14px;
 
-  /* Typography — JetBrainsMono Nerd Font globally */
-  --font-mono: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
-  --font-sans: "JetBrainsMono Nerd Font Propo", "JetBrainsMono Nerd Font", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NFM", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+  /* Bundled Hanken Grotesk Variable for UI chrome, JetBrains Mono Variable strictly for timecodes/numbers */
+  --font-sans: "Hanken Grotesk Variable", "Hanken Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @layer base {
@@ -97,8 +101,10 @@
     background-color: var(--bg-crust);
     color: var(--text-primary);
     font-family: var(--font-sans);
-    font-size: 12.5px;
+    font-size: 12px;
+    line-height: 1.35;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     overflow: hidden;
     caret-color: var(--accent-crimson-hover);
   }
@@ -108,12 +114,12 @@
   }
 
   ::selection {
-    background-color: rgba(225, 29, 72, 0.36);
-    color: #FFFFFF;
+    background-color: rgba(217, 38, 75, 0.34);
+    color: #ffffff;
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent-crimson-hover);
+    outline: 1.5px solid var(--accent-crimson);
     outline-offset: 1px;
   }
 
@@ -123,6 +129,16 @@
 
   button:disabled {
     cursor: not-allowed;
+  }
+
+  select {
+    color-scheme: dark;
+  }
+
+  select option,
+  select optgroup {
+    background-color: var(--bg-panel-solid);
+    color: var(--text-primary);
   }
 }
 
@@ -140,104 +156,149 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Catppuccin Mocha + Dark Red ambient studio backdrop so glass translucency shines */
+/* Matte studio seam backdrop */
 .studio-backdrop {
-  background-color: #11111B;
-  background-image:
-    radial-gradient(ellipse 58% 46% at 14% 6%, rgba(159, 18, 57, 0.28) 0%, rgba(136, 19, 55, 0.08) 42%, transparent 72%),
-    radial-gradient(ellipse 50% 44% at 88% 12%, rgba(225, 29, 72, 0.14) 0%, rgba(136, 19, 55, 0.05) 45%, transparent 74%),
-    radial-gradient(ellipse 65% 42% at 52% 96%, rgba(136, 19, 55, 0.24) 0%, rgba(30, 30, 46, 0.14) 48%, transparent 78%);
+  background-color: var(--bg-crust);
 }
 
-/* Premium frosted glass panel surface */
+/* Docked matte studio panels (replaces legacy translucent glass cards) */
 .glass-panel {
-  background-color: rgba(30, 30, 46, 0.72);
-  backdrop-filter: blur(14px) saturate(130%);
-  -webkit-backdrop-filter: blur(14px) saturate(130%);
-  border: 1px solid rgba(205, 214, 244, 0.10);
-  box-shadow:
-    inset 0 1px 0 rgba(205, 214, 244, 0.08),
-    0 10px 30px rgba(17, 17, 27, 0.45);
+  background-color: var(--bg-panel);
+  border: 0;
+  box-shadow: none;
+}
+
+/* Subtle active-panel focus border (After Effects–style pane indicator) */
+.studio-pane {
+  position: relative;
+  background-color: var(--bg-panel);
+}
+
+.studio-pane-focused {
+  box-shadow: inset 0 0 0 1px rgba(217, 38, 75, 0.72);
 }
 
 .glass-header {
-  background-color: rgba(24, 24, 37, 0.80);
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
-  border-bottom: 1px solid rgba(205, 214, 244, 0.10);
+  background-color: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .glass-popover {
-  background-color: rgba(24, 24, 37, 0.94);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border: 1px solid rgba(205, 214, 244, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(205, 214, 244, 0.10),
-    0 16px 40px rgba(11, 11, 20, 0.65);
+  background-color: #1c1c22;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.56);
 }
 
+/* Crisp flat hardware-grade studio controls */
 .glass-pill {
-  background-color: rgba(49, 50, 68, 0.52);
-  border: 1px solid rgba(205, 214, 244, 0.12);
-  box-shadow: inset 0 1px 0 rgba(205, 214, 244, 0.07);
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
 }
 
 .glass-pill:hover:not(:disabled) {
-  background-color: rgba(69, 71, 90, 0.68);
-  border-color: rgba(244, 63, 94, 0.42);
-  box-shadow:
-    inset 0 1px 0 rgba(205, 214, 244, 0.10),
-    0 0 12px rgba(225, 29, 72, 0.16);
+  background-color: var(--bg-surface1);
+  border-color: var(--border-strong);
 }
 
 .glass-pill-active {
-  background: linear-gradient(135deg, rgba(225, 29, 72, 0.32) 0%, rgba(159, 18, 57, 0.42) 100%);
-  border: 1px solid rgba(244, 63, 94, 0.72);
-  color: #FFFFFF;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 0 14px rgba(225, 29, 72, 0.28);
+  background-color: rgba(217, 38, 75, 0.16);
+  border: 1px solid var(--accent-crimson);
+  color: #ffffff;
 }
 
 .glass-cta {
-  background: linear-gradient(135deg, #E11D48 0%, #9F1239 100%);
-  border: 1px solid rgba(244, 63, 94, 0.65);
-  color: #FFFFFF;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 4px 16px rgba(159, 18, 57, 0.45);
-  transition: filter 140ms ease, box-shadow 140ms ease, transform 100ms ease;
+  background-color: var(--accent-crimson);
+  border: 1px solid var(--accent-crimson-hover);
+  color: #ffffff;
+  transition: background-color 110ms ease, border-color 110ms ease;
 }
 
 .glass-cta:hover:not(:disabled) {
-  background: linear-gradient(135deg, #E11D48 0%, #BE123C 100%);
-  border-color: #F43F5E;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.30),
-    0 6px 22px rgba(225, 29, 72, 0.50);
+  background-color: var(--accent-crimson-hover);
+  border-color: #f45172;
 }
 
 .glass-cta:active:not(:disabled) {
-  background: linear-gradient(135deg, #9F1239 0%, #881337 100%);
+  background-color: var(--accent-crimson-dark);
+  border-color: var(--accent-crimson);
 }
 
-/* Catppuccin Mocha scrollbars */
+/* Docked folder-style studio tabs */
+.studio-tab-bar {
+  background-color: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.studio-tab {
+  position: relative;
+  color: var(--text-muted);
+  border-right: 1px solid var(--border-subtle);
+  background-color: transparent;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.studio-tab:hover:not([aria-selected="true"]) {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.studio-tab[aria-selected="true"] {
+  color: var(--text-primary);
+  background-color: var(--bg-panel);
+  box-shadow: inset 0 2px 0 0 var(--accent-crimson);
+}
+
+/* Compact precision range sliders */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-surface2);
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 2px;
+  background: var(--text-primary);
+  border: 1px solid var(--bg-crust);
+  transition: background-color 100ms ease;
+}
+
+input[type="range"].studio-slider:hover::-webkit-slider-thumb {
+  background: var(--accent-crimson-hover);
+}
+
+/* Matte studio scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(17, 17, 27, 0.55);
+  background: var(--bg-sunken);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(69, 71, 90, 0.75);
-  border-radius: 999px;
+  background: #30303a;
+  border: 2px solid var(--bg-sunken);
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(225, 29, 72, 0.65);
+  background: #464654;
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--bg-sunken);
 }

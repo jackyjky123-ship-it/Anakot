@@ -116,12 +116,13 @@ export function RightStudioPanel({
       data-testid="right-studio-panel"
       className={`flex h-full min-h-0 flex-col overflow-hidden ${className}`}
     >
-      {/* Top 3-tab bar: AI Chat | Inspector | Advanced */}
+      {/* Docked studio 3-tab bar: AI Chat | Inspector | Advanced */}
       <div
         role="tablist"
         aria-label="Studio panel"
         onKeyDown={handleTabKeyDown}
-        className="glass-header grid shrink-0 grid-cols-3 gap-1 p-1.5"
+        className="studio-tab-bar grid shrink-0 grid-cols-3"
+        style={{ height: "var(--panel-header-h)" }}
       >
         {STUDIO_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -136,12 +137,7 @@ export function RightStudioPanel({
               aria-controls={`studio-panel-${tab.id}`}
               tabIndex={active ? 0 : -1}
               onClick={() => setRightPanelTab(tab.id)}
-              className={[
-                "inline-flex h-7 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold transition-all",
-                active
-                  ? "glass-pill-active"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
-              ].join(" ")}
+              className="studio-tab inline-flex h-full min-w-0 items-center justify-center gap-1.5 px-2 text-[11px] font-medium"
             >
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{tab.label}</span>
@@ -149,7 +145,7 @@ export function RightStudioPanel({
                 <span
                   aria-hidden="true"
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: "var(--accent-crimson-soft)" }}
+                  style={{ backgroundColor: "var(--accent-crimson)" }}
                 />
               ) : null}
             </button>

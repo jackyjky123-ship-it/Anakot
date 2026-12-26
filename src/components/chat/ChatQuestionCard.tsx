@@ -67,7 +67,7 @@ export function ChatQuestionCard({
       data-testid="chat-question-card"
       className="mt-2 space-y-2.5 rounded-[var(--radius-md)] border p-2.5"
       style={{
-        backgroundColor: "rgba(24, 24, 37, 0.80)",
+        backgroundColor: "var(--bg-header)",
         borderColor: "var(--border-crimson)",
       }}
     >

@@ -634,4 +634,79 @@ describe("TimelinePanel", () => {
       currentClips().find((clip) => clip.id === "clip-drag-ch")?.trackId
     ).toBe("track-bcut");
   });
+
+  it("solos a track and restores prior visibility/mute flags on unsolo", () => {
+    loadProject([]);
+    render(<TimelinePanel />);
+
+    const soloBtn = screen.getByRole("button", { name: "Solo B-Cut" });
+    fireEvent.click(soloBtn);
+    expect(soloBtn).toHaveAttribute("aria-pressed", "true");
+
+    const tracksSoloed = useEditorStore.getState().manifest?.tracks ?? [];
+    expect(tracksSoloed.find((t) => t.kind === "b_cut")?.hidden).toBe(false);
+    expect(tracksSoloed.find((t) => t.kind === "a_cut")?.hidden).toBe(true);
+    expect(tracksSoloed.find((t) => t.kind === "a_cut")?.muted).toBe(true);
+
+    fireEvent.click(soloBtn);
+    expect(soloBtn).toHaveAttribute("aria-pressed", "false");
+    const tracksRestored = useEditorStore.getState().manifest?.tracks ?? [];
+    expect(tracksRestored.find((t) => t.kind === "a_cut")?.hidden).toBe(false);
+    expect(tracksRestored.find((t) => t.kind === "a_cut")?.muted).toBe(false);
+  });
+
+  it("filters tracks by track/clip name and toggles inline Modes column with blend mode control", () => {
+    loadProject([
+      makeClip({
+        id: "clip-mode-1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        name: "Field Sunrise",
+        duration: 4,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const filterInput = screen.getByLabelText("Filter tracks");
+    fireEvent.change(filterInput, { target: { value: "Sunrise" } });
+    expect(screen.getByTestId("track-row-b_cut")).toBeInTheDocument();
+    expect(screen.queryByTestId("track-row-voice")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear track filter" }));
+    expect(screen.getByTestId("track-row-voice")).toBeInTheDocument();
+
+    // Toggle Modes column and update blend mode inline
+    const modesBtn = screen.getByRole("button", {
+      name: "Toggle track modes column",
+    });
+    fireEvent.click(modesBtn);
+    expect(modesBtn).toHaveAttribute("aria-pressed", "true");
+
+    const blendSelect = screen.getByLabelText("Blend mode for B-Cut");
+    fireEvent.change(blendSelect, { target: { value: "screen" } });
+    expect(
+      currentClips().find((c) => c.id === "clip-mode-1")?.blendMode
+    ).toBe("screen");
+  });
+
+  it("renders synchronized left-header keyframe rows when a clip keyframe lane is expanded", () => {
+    loadProject([
+      makeClip({
+        id: "clip-kf-sync",
+        trackId: "track-motion",
+        kind: "motion_gfx",
+        name: "Animated Title",
+        duration: 4,
+        keyframes: {
+          opacity: [{ id: "kf-a", time: 0, value: 0, easing: "linear" }],
+        },
+      }),
+    ]);
+    useEditorStore.getState().selectClip("clip-kf-sync");
+    render(<TimelinePanel />);
+
+    const headerRows = screen.getByTestId("track-keyframe-header-track-motion");
+    expect(headerRows).toBeInTheDocument();
+    expect(headerRows).toHaveTextContent("opacity");
+  });
 });

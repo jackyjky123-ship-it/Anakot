@@ -84,7 +84,7 @@ export function ChatActionCard({
       data-testid="chat-action-card"
       className="mt-2 space-y-1.5 rounded-[var(--radius-md)] border p-2"
       style={{
-        backgroundColor: "rgba(24, 24, 37, 0.72)",
+        backgroundColor: "var(--bg-header)",
         borderColor: "var(--border-subtle)",
       }}
     >

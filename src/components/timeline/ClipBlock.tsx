@@ -42,8 +42,8 @@ import {
 } from "./KeyframeLane";
 import { COLOR_TAG_META } from "./TimelineToolbar";
 
-export const CLIP_HEIGHT = 44;
-export const TRACK_LANE_PADDING = 8;
+export const CLIP_HEIGHT = 36;
+export const TRACK_LANE_PADDING = 3;
 const SNAP_PIXEL_THRESHOLD = 8;
 
 export const TRACK_COLOR_VAR: Record<TrackKind, string> = {
@@ -662,26 +662,29 @@ export function ClipBlock({
       }}
     >
       <div
-        className="relative flex flex-col justify-center overflow-hidden rounded-[6px] border pl-3 pr-1.5 backdrop-blur-sm"
+        className="relative flex flex-col justify-center overflow-hidden rounded-[3px] border pl-2.5 pr-1.5"
         style={{
           height: CLIP_HEIGHT,
           backgroundColor: appearance.backgroundColor,
           backgroundImage: appearance.backgroundImage,
           borderColor: selected
-            ? "var(--accent-crimson-hover)"
-            : `color-mix(in srgb, ${appearance.borderBase} 55%, rgba(205, 214, 244, 0.14))`,
-          borderWidth: selected ? 1.5 : 1,
+            ? "var(--accent-crimson)"
+            : `color-mix(in srgb, ${appearance.iconColor} 44%, #26262e)`,
+          borderWidth: 1,
           borderStyle: "solid",
           boxShadow: selected
-            ? "0 0 0 1px rgba(225, 29, 72, 0.55), 0 0 16px rgba(225, 29, 72, 0.35)"
-            : "inset 0 1px 0 rgba(255, 255, 255, 0.10)",
+            ? "inset 0 0 0 1px var(--accent-crimson)"
+            : "inset 0 1px 0 rgba(255, 255, 255, 0.06)",
         }}
       >
         <span
           aria-hidden="true"
-          className="absolute bottom-0 left-0 top-0 w-1"
+          className="absolute bottom-0 left-0 top-0 w-[3px]"
           style={{
-            backgroundColor: accentBarColor,
+            backgroundColor:
+              clip.colorTag && clip.colorTag !== "none"
+                ? accentBarColor
+                : appearance.iconColor,
           }}
         />
 
@@ -809,18 +812,18 @@ export function ClipBlock({
         </div>
 
         <div
-          className="relative z-10 mt-0.5 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] leading-tight"
-          style={{ color: "color-mix(in srgb, white 72%, transparent)" }}
+          className="relative z-10 flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap font-mono text-[10px] leading-tight tabular-nums"
+          style={{ color: "rgba(234, 234, 239, 0.68)" }}
         >
           {effectLabel ? (
             <span
               data-testid={`effect-label-${clip.id}`}
-              className="shrink-0 font-semibold"
+              className="shrink-0 font-sans font-medium"
             >
               {effectLabel}
             </span>
           ) : (
-            <span className="shrink-0 font-semibold">
+            <span className="shrink-0 font-sans font-medium">
               {STRIP_TYPE_LABELS[stripType]}
             </span>
           )}
@@ -832,10 +835,9 @@ export function ClipBlock({
           {effectInputsChip ? (
             <span
               data-testid={`effect-inputs-${clip.id}`}
-              className="truncate rounded-[3px] px-1 text-[11px]"
+              className="truncate rounded-[2px] px-1 text-[10px]"
               style={{
-                backgroundColor:
-                  "color-mix(in srgb, var(--bg-canvas) 55%, transparent)",
+                backgroundColor: "rgba(11, 11, 13, 0.55)",
                 color: "var(--text-primary)",
               }}
             >
@@ -846,7 +848,7 @@ export function ClipBlock({
           {sourceLabel && (
             <>
               <span className="shrink-0">·</span>
-              <span className="truncate">{sourceLabel}</span>
+              <span className="truncate font-sans">{sourceLabel}</span>
             </>
           )}
 
@@ -875,8 +877,12 @@ export function ClipBlock({
             onClick={(e) => e.stopPropagation()}
           >
             <span
-              className="h-6 w-1 rounded-full"
-              style={{ backgroundColor: "var(--accent-amber)" }}
+              className="h-5 w-[3px] rounded-[1px]"
+              style={{
+                backgroundColor: selected
+                  ? "var(--accent-crimson-hover)"
+                  : "var(--text-primary)",
+              }}
             />
           </div>
           <div
@@ -891,8 +897,12 @@ export function ClipBlock({
             onClick={(e) => e.stopPropagation()}
           >
             <span
-              className="h-6 w-1 rounded-full"
-              style={{ backgroundColor: "var(--accent-amber)" }}
+              className="h-5 w-[3px] rounded-[1px]"
+              style={{
+                backgroundColor: selected
+                  ? "var(--accent-crimson-hover)"
+                  : "var(--text-primary)",
+              }}
             />
           </div>
         </>

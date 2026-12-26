@@ -605,6 +605,64 @@ pub fn secrets_file_path() -> Result<PathBuf, String> {
     Ok(secrets_file_path_in(&config_dir()?))
 }
 
+/// Deduplicate a set of candidate `secrets.json` paths (also collapsing
+/// symlinks / redundant forms when paths exist on disk).
+pub fn known_secrets_file_paths_from(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut canonical_seen: Vec<PathBuf> = Vec::new();
+    for candidate in candidates {
+        if candidate.as_os_str().is_empty() {
+            continue;
+        }
+        let canonical = fs::canonicalize(&candidate).ok();
+        let already_seen = paths.contains(&candidate)
+            || canonical
+                .as_ref()
+                .is_some_and(|resolved| canonical_seen.contains(resolved));
+        if !already_seen {
+            if let Some(resolved) = canonical {
+                canonical_seen.push(resolved);
+            }
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+/// Return the deduplicated union of all candidate anakot `secrets.json` paths:
+/// 1. active `secrets_file_path()` (plus both `ANAKOT_CONFIG_DIR` and `CUTCODE_CONFIG_DIR` if set),
+/// 2. default OS config path (`dirs::config_dir()/anakot/secrets.json`),
+/// 3. home fallback (`dirs::home_dir()/.config/anakot/secrets.json`).
+///
+/// Using this union prevents env-var redirection (`ANAKOT_CONFIG_DIR`,
+/// `CUTCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME`) from bypassing the secrets-file
+/// block or secret scrubbing against the user's real `~/.config/anakot/secrets.json`.
+pub fn known_secrets_file_paths() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(active) = secrets_file_path() {
+        candidates.push(active);
+    }
+    for var in ["ANAKOT_CONFIG_DIR", "CUTCODE_CONFIG_DIR"] {
+        if let Ok(dir) = std::env::var(var) {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                candidates.push(secrets_file_path_in(Path::new(trimmed)));
+            }
+        }
+    }
+    if let Some(os_config_dir) = dirs::config_dir() {
+        candidates.push(secrets_file_path_in(&os_config_dir.join("anakot")));
+    }
+    if let Some(home_dir) = dirs::home_dir() {
+        candidates.push(secrets_file_path_in(
+            &home_dir.join(".config").join("anakot"),
+        ));
+    }
+    known_secrets_file_paths_from(candidates)
+}
+
 /// Mask an API key as `first4...last4`.
 pub fn mask_api_key(api_key: &str) -> Option<String> {
     let trimmed = api_key.trim();
@@ -668,34 +726,38 @@ pub fn is_api_key_configured() -> bool {
     resolve_api_key().ok().flatten().is_some()
 }
 
-/// Collect every configured Gemini API key (env and/or `secrets.json`) so
-/// defensive scrubbing redacts all known credentials even when both sources
-/// hold different values.
-pub fn all_configured_secrets_with(env_value: Option<&str>, secrets_path: &Path) -> Vec<String> {
+/// Collect every configured Gemini API key from an env candidate and any
+/// number of `secrets.json` candidate paths so defensive scrubbing and input
+/// validation cover all known credentials (even across env overrides).
+pub fn all_configured_secrets_from<'a>(
+    env_value: Option<&str>,
+    secrets_paths: impl IntoIterator<Item = &'a Path>,
+) -> Vec<String> {
     let mut secrets = Vec::new();
     if let Some(env_key) = env_value.map(str::trim).filter(|key| !key.is_empty()) {
         secrets.push(env_key.to_string());
     }
-    if let Some(file_key) = read_api_key_from_file(secrets_path) {
-        if !secrets.contains(&file_key) {
-            secrets.push(file_key);
+    for secrets_path in secrets_paths {
+        if let Some(file_key) = read_api_key_from_file(secrets_path) {
+            if !secrets.contains(&file_key) {
+                secrets.push(file_key);
+            }
         }
     }
     secrets
 }
 
-/// Collect all currently configured Gemini API secrets from env and `secrets.json`.
+/// Collect every configured Gemini API key (env and/or a single `secrets.json`).
+pub fn all_configured_secrets_with(env_value: Option<&str>, secrets_path: &Path) -> Vec<String> {
+    all_configured_secrets_from(env_value, [secrets_path])
+}
+
+/// Collect all currently configured Gemini API secrets from `GEMINI_API_KEY`
+/// and every path in [`known_secrets_file_paths`].
 pub fn all_configured_secrets() -> Vec<String> {
     let env_value = std::env::var(GEMINI_API_KEY_ENV).ok();
-    match secrets_file_path() {
-        Ok(path) => all_configured_secrets_with(env_value.as_deref(), &path),
-        Err(_) => env_value
-            .as_deref()
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-            .map(|key| vec![key.to_string()])
-            .unwrap_or_default(),
-    }
+    let paths = known_secrets_file_paths();
+    all_configured_secrets_from(env_value.as_deref(), paths.iter().map(PathBuf::as_path))
 }
 
 /// Build a [`TtsApiKeyStatus`] from an explicit env candidate + secrets file path.
@@ -1267,5 +1329,34 @@ mod tests {
         assert_eq!(scrubbed, "env=[REDACTED] file=[REDACTED]");
         assert!(!scrubbed.contains("AIzaSyENV_SECRET_2222"));
         assert!(!scrubbed.contains("AIzaSyFILE_SECRET_1111"));
+    }
+
+    #[test]
+    fn known_secrets_union_retains_default_secret_when_override_dir_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let override_dir = tmp.path().join("empty-override");
+        let default_dir = tmp.path().join("home-config-anakot");
+        fs::create_dir_all(&override_dir).unwrap();
+        fs::create_dir_all(&default_dir).unwrap();
+
+        let override_secrets = secrets_file_path_in(&override_dir);
+        let default_secrets = secrets_file_path_in(&default_dir);
+        let real_secret = "AIzaSyDEFAULT_HOME_SECRET_777888";
+        save_api_key_to_path(&default_secrets, real_secret).unwrap();
+
+        let union = known_secrets_file_paths_from([
+            override_secrets.clone(),
+            default_secrets.clone(),
+            default_secrets.clone(),
+        ]);
+        assert_eq!(union.len(), 2);
+        assert!(union.contains(&override_secrets));
+        assert!(union.contains(&default_secrets));
+
+        let secrets = all_configured_secrets_from(None, union.iter().map(PathBuf::as_path));
+        assert_eq!(secrets, vec![real_secret.to_string()]);
+        let scrubbed = scrub_secrets(&format!("leaked {real_secret}"), &secrets);
+        assert_eq!(scrubbed, "leaked [REDACTED]");
+        assert!(!scrubbed.contains(real_secret));
     }
 }

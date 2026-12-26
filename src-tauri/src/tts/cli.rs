@@ -16,7 +16,7 @@ use crate::models::tts::{
     TtsKeySource, TtsModelId, TtsSynthesizeRequest, TtsSynthesizeResponse, TtsVoiceName,
 };
 use crate::tts::gemini_client::{
-    all_configured_secrets, resolve_api_key, scrub_secrets, secrets_file_path,
+    all_configured_secrets, known_secrets_file_paths, resolve_api_key, scrub_secrets,
 };
 use serde::Serialize;
 use std::fs;
@@ -109,6 +109,34 @@ fn is_forbidden_key_flag(arg: &str) -> bool {
     ) || ((arg.starts_with("-k") || arg.starts_with("-K")) && !arg.starts_with("--"))
 }
 
+fn takes_separate_value(arg: &str) -> bool {
+    !arg.contains('=')
+        && matches!(
+            arg,
+            "--project-root" | "--text" | "--text-file" | "--voice" | "--model" | "--style"
+        )
+}
+
+/// Scan only flag-position arguments for forbidden API key flags so values
+/// consumed by value-taking flags (e.g. `--text "-kinda cool"`) are never
+/// misclassified as `-k`, while any forbidden key flag anywhere in flag
+/// position is rejected immediately without echoing the key.
+fn has_forbidden_key_flag_in_flag_position(args: &[String]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        if is_forbidden_key_flag(arg) {
+            return true;
+        }
+        if takes_separate_value(arg) {
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
 fn value_for_flag(
     flag: &str,
     inline: Option<&str>,
@@ -148,9 +176,10 @@ fn parse_model(value: &str) -> Result<TtsModelId, String> {
 
 /// Parse `--tts-cli` arguments (the slice after `--tts-cli`).
 pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
-    // Scan every argument first so key flags can never be confused for values
-    // or silently ignored. Never echo the argument (it may hold the key).
-    if args.iter().any(|arg| is_forbidden_key_flag(arg)) {
+    // Scan flag-position arguments first so key flags can never be silently
+    // ignored, while legitimate flag values like `--text "-kinda cool"` still
+    // parse cleanly. Never echo any argument (it may hold the key).
+    if has_forbidden_key_flag_in_flag_position(args) {
         return Err(SECURITY_API_KEY_ERROR.to_string());
     }
 
@@ -252,23 +281,38 @@ fn is_same_path_as_secrets_file(candidate: &Path, secrets_path: &Path) -> bool {
     if candidate == secrets_path {
         return true;
     }
-    match (fs::canonicalize(candidate), fs::canonicalize(secrets_path)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
+    if let (Ok(left), Ok(right)) = (fs::canonicalize(candidate), fs::canonicalize(secrets_path)) {
+        if left == right {
+            return true;
+        }
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(left), Ok(right)) = (fs::metadata(candidate), fs::metadata(secrets_path)) {
+            if left.dev() == right.dev() && left.ino() == right.ino() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
-fn read_text_source_with_secrets_path(
+fn is_secrets_file_path(candidate: &Path, known_secrets_paths: &[PathBuf]) -> bool {
+    known_secrets_paths
+        .iter()
+        .any(|secrets_path| is_same_path_as_secrets_file(candidate, secrets_path))
+}
+
+fn read_text_source_with_secrets_paths(
     source: TextSource,
-    secrets_path: Option<&Path>,
+    known_secrets_paths: &[PathBuf],
 ) -> Result<String, String> {
     match source {
         TextSource::Inline(text) => Ok(text),
         TextSource::File(path) => {
-            if let Some(secrets) = secrets_path {
-                if is_same_path_as_secrets_file(&path, secrets) {
-                    return Err(SECURITY_SECRETS_FILE_ERROR.to_string());
-                }
+            if is_secrets_file_path(&path, known_secrets_paths) {
+                return Err(SECURITY_SECRETS_FILE_ERROR.to_string());
             }
             let raw = fs::read_to_string(&path).map_err(|err| {
                 format!("Failed to read --text-file `{}`: {err}", path.display())
@@ -280,8 +324,8 @@ fn read_text_source_with_secrets_path(
 }
 
 fn read_text_source(source: TextSource) -> Result<String, String> {
-    let secrets = secrets_file_path().ok();
-    read_text_source_with_secrets_path(source, secrets.as_deref())
+    let secrets_paths = known_secrets_file_paths();
+    read_text_source_with_secrets_paths(source, &secrets_paths)
 }
 
 fn resolve_cli_project_root_from(project_root: &str, cwd: &Path) -> Result<String, String> {
@@ -711,9 +755,9 @@ mod tests {
         )
         .unwrap();
 
-        let err = read_text_source_with_secrets_path(
+        let err = read_text_source_with_secrets_paths(
             TextSource::File(secrets_path.clone()),
-            Some(&secrets_path),
+            std::slice::from_ref(&secrets_path),
         )
         .unwrap_err();
         assert!(err.contains("Security error"));
@@ -739,6 +783,134 @@ mod tests {
         assert!(!style_err.contains(secret));
 
         assert!(reject_secret_in_inputs("Normal narration", Some("warm"), &secrets).is_ok());
+    }
+
+    #[test]
+    fn env_override_cannot_bypass_default_secrets_file_block_or_scrubbing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_override_dir = tmp.path().join("override-empty");
+        let default_home_config_dir = tmp.path().join("home-dot-config-anakot");
+        fs::create_dir_all(&empty_override_dir).unwrap();
+        fs::create_dir_all(&default_home_config_dir).unwrap();
+
+        let override_secrets =
+            crate::tts::gemini_client::secrets_file_path_in(&empty_override_dir);
+        let default_secrets =
+            crate::tts::gemini_client::secrets_file_path_in(&default_home_config_dir);
+        let real_secret = "AIzaSyREAL_HOME_SECRET_EXFIL_555666777";
+        crate::tts::gemini_client::save_api_key_to_path(&default_secrets, real_secret).unwrap();
+
+        // Union contains both the overridden (empty) config dir and the default path.
+        let union = crate::tts::gemini_client::known_secrets_file_paths_from([
+            override_secrets,
+            default_secrets.clone(),
+        ]);
+
+        // Direct read of default secrets.json is blocked even though override dir is empty.
+        let err = read_text_source_with_secrets_paths(
+            TextSource::File(default_secrets.clone()),
+            &union,
+        )
+        .unwrap_err();
+        assert!(err.contains("Security error"));
+        assert!(!err.contains(real_secret));
+
+        // Symlink and hardlink to default secrets.json are also blocked.
+        #[cfg(unix)]
+        {
+            let symlink_path = tmp.path().join("innocent-symlink.txt");
+            std::os::unix::fs::symlink(&default_secrets, &symlink_path).unwrap();
+            let sym_err = read_text_source_with_secrets_paths(
+                TextSource::File(symlink_path),
+                &union,
+            )
+            .unwrap_err();
+            assert!(sym_err.contains("Security error"));
+            assert!(!sym_err.contains(real_secret));
+
+            let hardlink_path = tmp.path().join("innocent-hardlink.txt");
+            fs::hard_link(&default_secrets, &hardlink_path).unwrap();
+            let hard_err = read_text_source_with_secrets_paths(
+                TextSource::File(hardlink_path),
+                &union,
+            )
+            .unwrap_err();
+            assert!(hard_err.contains("Security error"));
+            assert!(!hard_err.contains(real_secret));
+        }
+
+        // Secret copied to an unrelated file is still rejected by input check
+        // and redacted by format_outcome using the union secrets list.
+        let secrets = crate::tts::gemini_client::all_configured_secrets_from(
+            Some("AIzaSyATTACKER_ENV_KEY_111111"),
+            union.iter().map(PathBuf::as_path),
+        );
+        assert!(secrets.contains(&real_secret.to_string()));
+
+        let copy_err = reject_secret_in_inputs(
+            &fs::read_to_string(&default_secrets).unwrap(),
+            None,
+            &secrets,
+        )
+        .unwrap_err();
+        assert!(copy_err.contains("Security error"));
+        assert!(!copy_err.contains(real_secret));
+
+        let outcome = format_outcome(
+            Err(format!("unexpected leak {real_secret}")),
+            &secrets,
+        );
+        assert_eq!(outcome.exit_code, 1);
+        assert!(!outcome.output.contains(real_secret));
+        assert!(outcome.output.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn allows_legitimate_text_and_style_values_starting_with_dash_k() {
+        let cmd = parse_args(&args(&[
+            "--text",
+            "-kinda cool narration",
+            "--style",
+            "-Keen and upbeat",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::Synthesize(CliSynthesisOptions {
+                project_root: ".".to_string(),
+                text_source: TextSource::Inline("-kinda cool narration".to_string()),
+                voice: TtsVoiceName::Kore,
+                model: TtsModelId::Gemini38FlashLiteTts,
+                style: Some("-Keen and upbeat".to_string()),
+            })
+        );
+
+        let eq_cmd = parse_args(&args(&["--text=-kinda cool", "--style=-Kinetic"])).unwrap();
+        assert_eq!(
+            eq_cmd,
+            CliCommand::Synthesize(CliSynthesisOptions {
+                project_root: ".".to_string(),
+                text_source: TextSource::Inline("-kinda cool".to_string()),
+                voice: TtsVoiceName::Kore,
+                model: TtsModelId::Gemini38FlashLiteTts,
+                style: Some("-Kinetic".to_string()),
+            })
+        );
+
+        // Forbidden flags in flag position AFTER `--text "-kinda cool"` are still rejected.
+        let secret = "AIzaSySTILL_BLOCKED_AFTER_DASH_K_TEXT";
+        let rejected = execute_from_args(&args(&[
+            "--text",
+            "-kinda cool",
+            "--api-key",
+            secret,
+        ]));
+        assert_eq!(rejected.exit_code, 1);
+        assert!(!rejected.output.contains(secret));
+        assert!(parse_json(&rejected)["error"]
+            .as_str()
+            .unwrap()
+            .contains("Security error"));
     }
 
     #[test]

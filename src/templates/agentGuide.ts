@@ -85,6 +85,40 @@ and load the relevant reference in
   actually renders.
 - \`troubleshooting.md\` — validation checklist and common error fixes.
 
+## Editorial craft
+
+- **Hook in the first 3 seconds** and cut dead air, filler, false starts, and
+  repeated takes. Keep speech rhythmic and intentional.
+- Use **J-cuts and L-cuts** (audio 0.2–0.5s ahead/behind the video cut) and
+  change the visual every 3–5s with B-roll, punch-ins, or graphics.
+- Keep titles, captions, and lower thirds inside **title-safe margins**
+  (1920×1080: ≥80px sides, ≥100px top/bottom) with high contrast and bold type.
+- Balance **voice and music**: dialogue is primary; duck/lower music under
+  speech (~0.15–0.30) with short audio fades.
+- Prefer clean hard cuts and a few motivated transitions over gimmicks; cut on
+  action and beats with varied pacing (fast hook, breathing room, clean ending).
+
+## Choosing a template
+
+1. Check \`## Available Templates\` in \`.ai-editor/CONTEXT.md\` for \`id\`,
+   \`category\`, \`tags\`, \`aspectRatios\`, \`defaultDuration\`, \`modulePath\`,
+   \`propSchema\`, and \`previewThumbnail\`.
+2. Pick the template matching the edit's **category/purpose**, **aspect ratio**,
+   and **duration**; insert a \`motion_gfx\` clip with \`motionModule\` and
+   \`props\` populated from \`propSchema\` defaults.
+3. If none fits, create \`motion/<id>.ts\` exporting \`render\` and register a
+   \`TemplateMeta\` entry in \`project.json.templates[]\`.
+
+## Reference video blueprint
+
+When \`.ai-editor/CONTEXT.md\` includes \`## Reference Video Blueprint\`, it lists
+the reference duration, fps, dimensions, storyboard frames under
+\`.ai-editor/reference_frames/\`, and an analysis checklist. Inspect the actual
+frames—never guess from the filename—and analyze shot timing/cut rhythm,
+pacing/energy, layout/framing, palette/lighting, typography/graphics, and audio
+vibe. Rebuild the style as editable timeline clips and \`motion/*.ts\` modules
+without copying watermarks, faces, logos, or brand assets.
+
 ## project.json rules
 
 - JSON is **camelCase** (\`rootDir\`, \`timelineStart\`, \`sourceIn\`, \`stripType\`,
@@ -144,7 +178,8 @@ and load the relevant reference in
   template values in \`clip.props\`.
 - Template metadata lives in \`project.json\`'s \`templates\` array using
   \`TemplateMeta\`: \`id\`, \`name\`, \`description\`, \`defaultDuration\`,
-  \`modulePath\`, \`propSchema\`, \`tags\`.
+  \`modulePath\`, \`propSchema\`, and optional \`category\`, \`tags\`,
+  \`aspectRatios\`, and \`previewThumbnail\`.
 
 ## Keyframes
 
@@ -198,6 +233,8 @@ Each template id maps to \`motion/<id>.ts\` and can be inserted on the
 
 ## Workflow tips
 
+- Read \`.ai-editor/CONTEXT.md\` first (timeline snapshot, playhead/selection,
+  \`## Available Templates\`, and any \`## Reference Video Blueprint\`).
 - Prefer small, targeted edits and keep the JSON valid after every save.
 - The studio writes atomically; if you write \`project.json\` yourself, write a
   temporary file and rename it over the original to avoid partial reads.
@@ -205,6 +242,8 @@ Each template id maps to \`motion/<id>.ts\` and can be inserted on the
   hot-reload poll) to refresh the preview.
 - Validate a module quickly by rendering it at \`progress = 0, 0.5, 1.0\`; a
   compile or runtime error will appear as a red "MOTION ERROR" diagnostic badge.
+- Report files changed, clip ids/timestamp ranges touched, template(s) selected,
+  and preview/export approximations.
 - Export limits: the extended sequencer pipeline exports channels, strip types
   (\`movie\`/\`image\`/\`color\`/\`text\`/\`adjustment\`/\`effect\`/\`motion\`/\`meta\`),
   blend modes, all 8 modifiers (approximate visual filters plus audio

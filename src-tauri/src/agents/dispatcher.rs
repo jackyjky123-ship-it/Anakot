@@ -1956,6 +1956,59 @@ mod tests {
         assert_eq!(stopped.provider_id, AiProviderId::Claude);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_nonzero_exit_emits_error_with_stderr_and_cleans_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("failing-claude");
+        make_executable_script(
+            &script,
+            "#!/bin/sh\necho 'boom: provider rejected the request' >&2\nexit 3\n",
+        );
+
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        let run_id = spawn_agent_run(request, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        assert_eq!(run_id, "run-test");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut failure = None;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(event) => {
+                    if event.kind == AgentChatEventKind::Error {
+                        failure = Some(event);
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let failure = failure.expect("expected an Error chat event for non-zero exit");
+        assert_eq!(failure.run_id, "run-test");
+        assert_eq!(failure.provider_id, AiProviderId::Claude);
+        assert!(failure
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("provider rejected the request"));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while registry.contains("run-test") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!registry.contains("run-test"));
+        assert_eq!(registry.active_count(), 0);
+    }
+
     #[test]
     fn ask_user_question_tool_maps_to_question_event_with_recommended_option() {
         let mut parser = NdjsonParser::new("run-q", AiProviderId::Claude);

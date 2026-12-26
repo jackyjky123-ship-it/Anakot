@@ -136,7 +136,8 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "the desktop studio watches the folder and updates its live preview).\n\n",
     "MANDATORY BEFORE EDITING:\n",
     "1. Read `.ai-editor/CONTEXT.md` for the live timeline snapshot, playhead/selection ",
-    "context, markers, template catalog, and any attached reference storyboard frames.\n",
+    "context, markers, `## Available Templates` catalog, and any `## Reference Video Blueprint` ",
+    "with storyboard frames under `.ai-editor/reference_frames/`.\n",
     "2. Read `.ai-editor/skills/cutcode-video-editor/SKILL.md`, then load the relevant ",
     "reference under `.ai-editor/skills/cutcode-video-editor/references/`: ",
     "`sequencer-and-effects.md` (channels, strip types, effects/transitions, blend modes, modifiers, markers), ",
@@ -145,6 +146,23 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "`keyframes.md` (transform/prop/volume animation), ",
     "`templates-and-export.md` (built-in/custom templates and what the MP4 export supports), ",
     "`troubleshooting.md` (validation checklist and errors).\n\n",
+    "EDITORIAL CRAFT:\n",
+    "- Hook in the first 3 seconds; cut dead air/filler and keep the point moving. ",
+    "Use J-cuts/L-cuts (audio 0.2–0.5s ahead/behind the video cut), B-roll rhythm every ",
+    "3–5 seconds, clean hard cuts over transition gimmicks, and cut on action/beats.\n",
+    "- Keep titles, captions, and lower thirds inside title-safe margins (1920x1080: >=80px ",
+    "sides, >=100px top/bottom), high contrast, bold, and legible. Balance voice vs music: ",
+    "dialogue is primary; duck/lower music under speech (~0.15–0.30) with short audio fades.\n",
+    "- Template selection: match each template's `category`, `tags`, `aspectRatios`, ",
+    "`defaultDuration`, and `propSchema` from `## Available Templates` to the edit; insert a ",
+    "`motion_gfx` clip using `motionModule` and props. If none fits, create `motion/<id>.ts` ",
+    "and register a `TemplateMeta` (id, name, description, defaultDuration, category, tags, ",
+    "aspectRatios, previewThumbnail, modulePath, propSchema) in `project.json.templates[]`.\n",
+    "- Reference video reverse-engineering: when `## Reference Video Blueprint` is present, ",
+    "inspect the actual `.ai-editor/reference_frames/*.jpg` frames; analyze shot timing/cut ",
+    "rhythm, pacing/energy, layout/framing, palette/lighting, typography/graphics, and audio ",
+    "vibe, then rebuild the style as editable timeline clips and `motion/*.ts` modules ",
+    "(never copy watermarks/faces/logos).\n\n",
     "KEY FACTS:\n",
     "- `project.json` is the camelCase timeline manifest. Tracks are 1-based sequencer channels ",
     "(higher `channel` composites on top) with kind `motion_gfx`, `b_cut`, `a_cut`, `voice`, or ",
@@ -232,6 +250,40 @@ mod tests {
         }
         for (path, content) in SKILL_FILES {
             assert!(!content.trim().is_empty(), "bundled skill file {path} is empty");
+        }
+    }
+
+    #[test]
+    fn bundled_skill_is_crisp_pro_manual_with_template_and_reference_guidance() {
+        let skill = SKILL_FILES
+            .iter()
+            .find(|(path, _)| *path == "SKILL.md")
+            .map(|(_, content)| *content)
+            .expect("SKILL.md is bundled");
+        let lines = skill.lines().count();
+        assert!(
+            (180..=220).contains(&lines),
+            "SKILL.md should stay a crisp manual (~180-220 lines), got {lines} lines"
+        );
+        for needle in [
+            "Editorial craft rules",
+            "Hook in the first 3 seconds",
+            "Cut dead air",
+            "J-cuts and L-cuts",
+            "0.2–0.5s",
+            "B-roll rhythm every 3–5s",
+            "title-safe margins",
+            "Balance voice and music",
+            "Tasteful cuts",
+            "Edit atomically",
+            "## Motion template selection",
+            "## Available Templates",
+            "aspectRatios",
+            "## Reference video reverse-engineering",
+            "## Reference Video Blueprint",
+            ".ai-editor/reference_frames/",
+        ] {
+            assert!(skill.contains(needle), "SKILL.md missing {needle}");
         }
     }
 
@@ -328,6 +380,13 @@ mod tests {
         assert!(prompt.contains("previewRange"));
         assert!(prompt.contains("colorManagement"));
         assert!(prompt.contains("Proxy/cache"));
+        assert!(prompt.contains("## Available Templates"));
+        assert!(prompt.contains("## Reference Video Blueprint"));
+        assert!(prompt.contains(".ai-editor/reference_frames/"));
+        assert!(prompt.contains("Hook in the first 3 seconds"));
+        assert!(prompt.contains("J-cuts/L-cuts"));
+        assert!(prompt.contains("title-safe"));
+        assert!(prompt.contains("TemplateMeta"));
         assert!(prompt.contains("User request:\nCut the intro at 3.2s and add a caption"));
         assert!(!prompt.contains("  Cut the intro at 3.2s"));
     }

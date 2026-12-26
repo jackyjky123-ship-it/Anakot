@@ -506,6 +506,12 @@ pub struct TemplateMeta {
     pub prop_schema: Vec<PropSchemaField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
+    /// Recommended aspect ratios for this template, e.g. `["16:9", "9:16"]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratios: Option<Vec<String>>,
+    /// Optional preview thumbnail path (relative to the project or data URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_thumbnail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1229,6 +1235,8 @@ mod tests {
                     keyframable: Some(false),
                 }],
                 tags: Some(vec!["lower-third".to_string()]),
+                aspect_ratios: Some(vec!["16:9".to_string(), "9:16".to_string()]),
+                preview_thumbnail: Some("templates/kinetic-lower-third.png".to_string()),
             }],
             markers: None,
             start_frame: None,
@@ -1251,6 +1259,11 @@ mod tests {
         assert_eq!(
             json_val["templates"][0]["propSchema"][0]["defaultValue"],
             "Speaker Name"
+        );
+        assert_eq!(json_val["templates"][0]["aspectRatios"][0], "16:9");
+        assert_eq!(
+            json_val["templates"][0]["previewThumbnail"],
+            "templates/kinetic-lower-third.png"
         );
 
         let serialized = serde_json::to_string(&manifest).unwrap();
@@ -1707,5 +1720,49 @@ mod tests {
         let serialized = serde_json::to_string(&manifest).unwrap();
         let round_tripped: ProjectManifest = serde_json::from_str(&serialized).unwrap();
         assert_eq!(manifest, round_tripped);
+    }
+
+    #[test]
+    fn template_meta_new_optional_fields_are_backward_compatible() {
+        let legacy: TemplateMeta = serde_json::from_str(
+            r#"{
+                "id": "legacy-card",
+                "name": "Legacy Card",
+                "description": "Template without new metadata",
+                "category": "Titles",
+                "defaultDuration": 3,
+                "propSchema": [],
+                "tags": ["legacy"]
+            }"#,
+        )
+        .unwrap();
+        assert!(legacy.aspect_ratios.is_none());
+        assert!(legacy.preview_thumbnail.is_none());
+
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_value.get("aspectRatios").is_none());
+        assert!(legacy_value.get("previewThumbnail").is_none());
+
+        let rich = TemplateMeta {
+            id: "vertical-lower-third".to_string(),
+            name: "Vertical Lower Third".to_string(),
+            description: "Lower third tuned for vertical video".to_string(),
+            category: Some("Lower Thirds".to_string()),
+            default_duration: 3.5,
+            module_path: Some("motion/vertical-lower-third.ts".to_string()),
+            source: None,
+            prop_schema: Vec::new(),
+            tags: Some(vec!["lower-third".to_string(), "vertical".to_string()]),
+            aspect_ratios: Some(vec!["9:16".to_string(), "4:5".to_string()]),
+            preview_thumbnail: Some("templates/vertical-lower-third.jpg".to_string()),
+        };
+        let value = serde_json::to_value(&rich).unwrap();
+        assert_eq!(value["aspectRatios"][1], "4:5");
+        assert_eq!(
+            value["previewThumbnail"],
+            "templates/vertical-lower-third.jpg"
+        );
+        let round_tripped: TemplateMeta = serde_json::from_value(value).unwrap();
+        assert_eq!(round_tripped, rich);
     }
 }

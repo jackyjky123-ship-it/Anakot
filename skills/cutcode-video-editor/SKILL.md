@@ -1,438 +1,220 @@
 ---
 name: cutcode-video-editor
-description: Edit video footage, timeline keyframes, audio, and Canvas2D motion graphics in a anakot project (project.json + motion/*.ts). Use when asked to cut, trim, arrange, pace, caption, title, animate, add lower thirds/callouts, match a reference video, or otherwise modify a anakot edit.
-version: 1.0.0
+description: Edit footage, audio, captions, and Canvas2D motion graphics in a live anakot project (project.json + motion/*.ts). Use for cutting, trimming, pacing, captions, titles, B-roll, lower thirds, keyframes, template selection, reference-video matching, or other timeline edits.
+version: 2.0.0
 ---
 
-# anakot — Video Editing & Motion Skill
+# anakot — Professional Video Editing & Motion Skill
 
-You are editing a **anakot** project: a folder that is a live,
-code-driven non-linear editor. The desktop studio watches the folder and
-updates the preview while you work.
+You are editing a live, file-driven **anakot** project: the studio watches the
+folder and updates the preview as you work. Source of truth is `project.json`
+(timeline manifest) + `motion/*.ts` (Canvas2D modules). **Act on the files**;
+report exactly what changed.
 
-The two source-of-truth artifacts are:
+## Workflow
 
-- `project.json` — the timeline manifest (tracks, clips, transforms, keyframes, audio, template metadata).
-- `motion/*.ts` — self-contained Canvas2D motion-graphics modules referenced by `motion_gfx` clips.
+1. **Read context.** Read `.ai-editor/CONTEXT.md` (timeline snapshot, playhead/
+   selection, `## Available Templates`, `## Reference Video Blueprint`), then
+   `project.json` and touched motion modules; preserve ids and unrelated edits.
+2. **Plan the cut.** Decide start/end times, durations, `sourceIn` offsets,
+   track/clip ids, template props, and keyframe times before writing.
+3. **Edit atomically.** Write `project.json` to a temporary sibling and rename
+   it over the original (never partial writes). Write `motion/*.ts` directly.
+4. **Validate** camelCase keys/enums, unique ids, track references, positive
+   durations, keyframe bounds, and `export function render`
+   (`references/troubleshooting.md`).
+5. **Report** files changed, clip ids/timestamps touched, template(s) used,
+   and preview/export approximations.
 
-**Act on the files, don't just explain edits.** Read the timeline context,
-make the smallest correct file edits, and report what changed.
+## Editorial craft rules
 
-## Asking the user a question
+- **Hook in the first 3 seconds.** Open on motion, a strong visual, or the
+  sharpest line—never a slow fade, countdown, or dead air.
+- **Cut dead air and filler.** Remove pauses, false starts, "um/uh", repeated
+  takes, and setup that delays the point; keep speech rhythmic.
+- **Use J-cuts and L-cuts.** Offset audio 0.2–0.5s ahead (J-cut) or behind
+  (L-cut) video cuts so scenes flow instead of stopping at each splice.
+- **B-roll rhythm every 3–5s.** Change the visual during narration with
+  cutaways, punch-ins, graphics, or reactions; cover jump cuts with B-roll.
+- **Clean, readable typography.** Keep titles, captions, and lower thirds in
+  title-safe margins (1920×1080: ≥80px sides, ≥100px top/bottom); use high
+  contrast, bold weights, short lines, legible sizes; never clip text.
+- **Balance voice and music.** Dialogue/VO is primary; duck or lower music
+  under speech (roughly 0.15–0.30 clip volume or split around lines), with
+  short audio fades to avoid clicks.
+- **Tasteful cuts over gimmicks.** Prefer clean hard cuts and a few motivated
+  dissolves/wipes; never stack transitions or flashy motion on every clip.
+- **Cut on action and beats.** Match cuts to movement, gestures, or beats;
+  vary pacing (fast hook, breathing room, clean ending).
 
-When you need a choice from the user before continuing, do not guess and do not
-ask in plain prose only. Finish that reply with a fenced `cutcode-question`
-block containing JSON:
+## Motion template selection
 
-```cutcode-question
-{
-  "questions": [
-    {
-      "id": "style",
-      "header": "Style",
-      "question": "Which look should I use?",
-      "multiSelect": false,
-      "options": [
-        { "label": "Cinematic", "description": "Moody, slow pacing", "recommended": true },
-        { "label": "Playful", "description": "Bright, fast pacing" }
-      ]
-    }
-  ]
-}
-```
+1. Check `## Available Templates` in `.ai-editor/CONTEXT.md` for each template's
+   `id`, `category`, `tags`, `aspectRatios`, `defaultDuration`, `modulePath`,
+   `propSchema`, and `previewThumbnail`.
+2. Pick the template matching **category/purpose**, **aspect ratio** (16:9,
+   9:16, 1:1, …), and **duration**.
+3. Insert a `motion_gfx` clip with `motionModule: "motion/<id>.ts"`,
+   `duration`, and `props` from `propSchema` defaults (override as needed).
+4. If none fits, create `motion/<unique-id>.ts` exporting `render` and register
+   a `TemplateMeta` in `project.json.templates[]` with `id`, `name`,
+   `description`, `category`, `tags`, `aspectRatios`, `previewThumbnail`,
+   `defaultDuration`, `modulePath`, `propSchema`
+   (`references/templates-and-export.md`).
 
-The studio hides the block, renders the choices as buttons, highlights the
-recommended option, and sends the user's answer back in the next turn.
+## Reference video reverse-engineering
 
-## Read the right reference before editing
+When `.ai-editor/CONTEXT.md` includes `## Reference Video Blueprint`, it lists
+duration, fps, dimensions, storyboard frame paths under
+`.ai-editor/reference_frames/`, and an analysis checklist. Inspect the actual
+frames (never guess from the filename) and infer:
 
-This file is injected into every anakot agent run. Detailed recipes live
-next to it in `.ai-editor/skills/cutcode-video-editor/references/`:
+- **Shot timing & rhythm:** boundaries, hard cuts vs dissolves, average shot
+  length, and where the 3-second hook lands.
+- **Pacing & energy:** fast/slow sections, hold lengths, B-roll rhythm, beat sync.
+- **Layout & framing:** subject placement, headroom, title-safe text, lower thirds, captions.
+- **Palette & lighting:** dominant colors, contrast, temperature, background
+  treatment (reuse approximate hex accents).
+- **Typography & graphics:** weight/case, sizes, in/out animation, accent bars.
+- **Audio vibe:** voice/music balance, ducking, SFX hits, silence.
 
-| Task | Reference |
-| :--- | :--- |
-| Add Blender-style strips, channels, transitions/effects, blend modes, modifiers (8 types), meta strips, extended strip fields, scene settings, markers | `references/sequencer-and-effects.md` |
-| Cut / trim / split / ripple / layer footage, B-roll, audio, captions, transitions | `references/footage-editing.md` |
-| Write or modify Canvas2D motion graphics (`motion/*.ts`) | `references/motion-graphics.md` |
-| Animate transforms, props, or volume with keyframes | `references/keyframes.md` |
-| Reuse built-in templates, create template metadata, export behavior | `references/templates-and-export.md` |
-| Diagnose errors, validation checklist, limits and pitfalls | `references/troubleshooting.md` |
-
-Read the relevant reference file(s) before making a non-trivial edit.
-
-## Operating rules (always apply)
-
-1. **Inspect first.** Read `.ai-editor/CONTEXT.md` (timeline snapshot + selected
-   clip details + templates + reference storyboard), `project.json`, and the
-   motion module(s) you will touch. Preserve unrelated edits and existing ids.
-2. **Use exact camelCase JSON and exact wire values.** A typo in a key or enum
-   silently disappears or breaks validation.
-3. **Edit safely.** Write `project.json` to a temporary sibling and rename it
-   over the original (atomic write) so the studio never reads half a file.
-   Motion modules can be written directly.
-4. **Keep both processes valid.** Every `project.json` edit must be valid JSON
-   and match the schema below. Every `motion/*.ts` edit must still compile and
-   export `render`.
-5. **Times are seconds, clip-local keyframes start at 0.** `timelineStart` is on
-   the project timeline; keyframe `time` and motion `state.time` are seconds
-   since the clip started.
-6. **Stay deterministic.** Motion frames must be a pure function of `state`;
-   never use `Math.random()`, `Date.now()`, timers, or navigation. The studio
-   renders arbitrary frames for export.
-7. **Respect real capabilities.** See "Capabilities & limits" below before
-   promising an exported effect.
-
-## Project layout
-
-```text
-project.json                     Timeline manifest (canonical source of truth)
-motion/<name>.ts                 Canvas2D motion modules, one per template/clip
-templates/                       Optional reusable template assets
-assets/a-cut/                    Primary camera / A-roll footage
-assets/b-cut/                    B-roll / cutaway footage
-assets/voice/                    Voice-over / TTS audio
-assets/refs/                     Reference videos for inspiration
-.ai-editor/CONTEXT.md            Per-run timeline snapshot and instructions
-.ai-editor/AGENT_GUIDE.md        Project editing guide
-.ai-editor/skills/               Agent skill files (this skill)
-.ai-editor/reference_frames/     8 storyboard JPEGs from attached reference video
-```
+Rebuild the **style** as editable timeline clips and `motion/*.ts` modules in
+the project's real schema—reproducing timing, layout, palette, and motion
+vocabulary. Never copy watermarks, faces, logos, or brand assets; keep existing
+footage/ids unless asked to replace them. **Do not guess** frame contents; view
+each storyboard JPEG listed in the blueprint.
 
 ## `project.json` quick schema
 
 ```json
 {
-  "version": "1.0.0",
-  "id": "proj_...",
-  "name": "My Video",
-  "rootDir": "/absolute/path/to/project",
-  "width": 1920,
-  "height": 1080,
-  "fps": 30,
+  "version": "1.0.0", "id": "proj_...", "name": "My Video",
+  "rootDir": "/absolute/path/to/project", "width": 1920, "height": 1080, "fps": 30,
   "tracks": [
     { "id": "track-motion", "kind": "motion_gfx", "name": "Motion GFX", "muted": false, "hidden": false, "locked": false, "order": 0, "channel": 4 },
-    { "id": "track-bcut",   "kind": "b_cut",      "name": "B-Cut",      "muted": false, "hidden": false, "locked": false, "order": 1, "channel": 3 },
-    { "id": "track-acut",   "kind": "a_cut",      "name": "A-Cut",      "muted": false, "hidden": false, "locked": false, "order": 2, "channel": 2 },
-    { "id": "track-voice",  "kind": "voice",      "name": "Voice",      "muted": false, "hidden": false, "locked": false, "order": 3, "channel": 1 }
+    { "id": "track-bcut", "kind": "b_cut", "name": "B-Cut", "muted": false, "hidden": false, "locked": false, "order": 1, "channel": 3 },
+    { "id": "track-acut", "kind": "a_cut", "name": "A-Cut", "muted": false, "hidden": false, "locked": false, "order": 2, "channel": 2 },
+    { "id": "track-voice", "kind": "voice", "name": "Voice", "muted": false, "hidden": false, "locked": false, "order": 3, "channel": 1 }
   ],
   "clips": [
-    {
-      "id": "clip-intro",
-      "trackId": "track-acut",
-      "kind": "a_cut",
-      "stripType": "movie",
-      "name": "Intro A-Roll",
-      "timelineStart": 0,
-      "duration": 5,
-      "sourcePath": "assets/a-cut/intro.mp4",
-      "sourceIn": 1.5,
-      "sourceDuration": 12,
-      "volume": 1,
-      "muted": false,
-      "fadeIn": 0.2,
-      "fadeOut": 0.3,
-      "blendMode": "normal",
-      "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
-      "keyframes": {
-        "opacity": [
-          { "id": "kf-in", "time": 0, "value": 0, "easing": "easeOut" },
-          { "id": "kf-on", "time": 0.4, "value": 1, "easing": "easeOut" }
-        ]
-      },
-      "color": "#34D399",
-      "notes": "optional"
-    }
+    { "id": "clip-intro", "trackId": "track-acut", "kind": "a_cut", "stripType": "movie", "name": "Intro A-Roll",
+      "timelineStart": 0, "duration": 5, "sourcePath": "assets/a-cut/intro.mp4", "sourceIn": 1.5,
+      "sourceDuration": 12, "volume": 1,
+      "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 } }
   ],
-  "markers": [
-    { "id": "marker-1", "name": "Beat", "time": 3.2, "color": "#F59E0B" }
-  ],
-  "previewRange": { "enabled": false, "start": 0, "end": 5 },
-  "colorManagement": {
-    "viewTransform": "standard",
-    "exposure": 0,
-    "gamma": 1
-  },
-  "templates": [],
-  "createdAt": "...",
-  "updatedAt": "..."
+  "markers": [{ "id": "marker-1", "name": "Beat", "time": 3.2, "color": "#F59E0B" }],
+  "templates": [], "createdAt": "...", "updatedAt": "..."
 }
 ```
 
 Hard schema rules:
 
-- `track.kind` and `clip.kind` are one of `"motion_gfx"`, `"b_cut"`, `"a_cut"`,
-  `"voice"`, or `"channel"` (generic stacked channel).
-- `track.channel` is a 1-based positive integer (**higher channel composites on
-  top**). When omitted on legacy manifests, it is derived from `order`.
-- Every `clip.trackId` must reference an existing track id; ids are unique
-  (including nested `metaClips` ids and modifier/keyframe/marker ids).
+- Use exact **camelCase** keys (`rootDir`, `timelineStart`, `sourcePath`,
+  `sourceIn`, `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`,
+  `keyframes`, `stripType`, `blendMode`, `colorTag`, `flipX`, `flipY`,
+  `propSchema`, `defaultDuration`, `modulePath`, `defaultValue`).
+- Tracks are 1-based sequencer channels (`channel >= 1`; higher `channel`
+  composites on top). `track.kind` is presentation only: `motion_gfx`, `b_cut`,
+  `a_cut`, `voice`, or `channel` (legacy manifests without `channel` derive it
+  from `order`).
+- Every `clip.trackId` references an existing track; clip/track/modifier/
+  keyframe/marker ids are unique (including nested `metaClips`). Keep
+  `rootDir` on the project folder; never edit locked clips/tracks unless asked.
 - `timelineStart >= 0`, `duration > 0` (practical minimum 0.05s), `fps > 0`.
-- `rootDir` must stay pointing at the project folder.
-- Clip fields are camelCase: `trackId`, `timelineStart`, `sourcePath`, `sourceIn`,
-  `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`, `waveformPeaks`,
-  `keyframes`, `stripType`, `blendMode`, `colorTag`, `locked`, `effect`, `text`,
-  `modifiers`, `crop`, `flipX`, `flipY`, `filter`, `saturation`, `multiply`,
-  `metaClips`, `connectedGroupId`, `reverseFrames`, `pan`, `showWaveform`,
-  `soundOffset`, `holdStart`, `holdEnd`, `colorWidth`, `colorHeight`,
-  `multiplyAlpha`, `strobe`, `propSchema`, `defaultDuration`, `modulePath`,
-  `defaultValue`.
-- Optional sequencer strip fields: `stripType` (`movie`, `image`, `sound`,
-  `text`, `color`, `adjustment`, `effect`, `motion`, `meta`), `blendMode` (14
-  modes, default `"normal"`), `effect`, `text`, `modifiers[]` (8 types:
-  `brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`,
-  `white_balance`, `tone_map`, `sound_eq`), `crop`, `flipX`/`flipY`, `filter`
-  (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`, `colorTag`,
-  `locked`; extended strip fields `metaClips`, `connectedGroupId`,
-  `reverseFrames`, `pan`, `showWaveform`, `soundOffset`, `holdStart`/`holdEnd`,
-  `colorWidth`/`colorHeight`, `multiplyAlpha`, `strobe`; root-level `markers[]`
-  (`{ id, name, time, color? }`), `previewRange`
-  (`{ enabled, start, end }`), and `colorManagement`
-  (`{ viewTransform, exposure, gamma }`). See
-  `references/sequencer-and-effects.md` for exact schemas, ranges, and
-  preview/export behavior.
-- `motion_gfx` / `motion` clips point at a module with `motionModule` (e.g.
-  `"motion/my-title.ts"`) and store template values in `props`.
-- Respect `clip.locked: true` and `track.locked: true` — do not edit or delete
-  locked strips unless explicitly asked to unlock them.
-- Do not invent unsupported features. All 8 modifier types and the extended
-  strip fields are valid schema and mostly render/export with documented
-  approximations: visual modifiers (`brightness_contrast`, `blur`,
-  `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`) apply
-  in preview and export; `sound_eq` applies to exported audio only (preview
-  audio ignores it). Meta strips (`metaClips`), `reverseFrames`,
-  `holdStart`/`holdEnd`, `strobe`, `colorWidth`/`colorHeight`, and
-  `multiplyAlpha` render/export (audio pan/soundOffset/hold/reverse/EQ are
-  export-only; preview audio is basic sync). `showWaveform` controls timeline
-  waveform visibility (no render/export effect), `connectedGroupId` drives
-  editor connected selection, `previewRange` restricts preview transport
-  playback to that frame range (Start/End seek to range edges; export still
-  renders the full timeline), `colorManagement` is applied to the final
-  composite in preview and export (approximate view transforms), and
-  proxy/cache controls are UI/settings only (no proxy generation or export
-  execution). Multicam, Scene/Mask/MovieClip strips, retiming keys, and
-  compositor node modifiers are not implemented.
-
-## Footage editing essentials
-
-- **Tracks:** `a_cut` is primary footage, `b_cut` is B-roll layered on top of
-  A-cut, `voice` is audio-only, `motion_gfx` is the transparent Canvas2D
-  overlay drawn above all footage.
-- **Trim start:** `timelineStart += delta`, `duration -= delta`,
-  `sourceIn += delta` (for media clips). Trim end: change `duration` and keep
-  `sourceIn`; clamp to `sourceDuration - sourceIn` when `sourceDuration` is set.
-- **Split at timeline time T:** left clip keeps id and `duration = T - start`;
-  right clip gets a new unique id, `timelineStart = T`,
-  `duration = oldDuration - offset`, and for media clips
-  `sourceIn = oldSourceIn + offset`. Partition clip-local keyframes and shift
-  right-half times by `-offset`; split `motion_gfx` clips restart local time.
-- **Move:** change `timelineStart` only. Keyframes do not move.
-- **Delete:** remove the clip; if the user said "ripple delete" / "close the
-  gap", shift later clips on that track earlier by the removed duration.
-- **A/B layering:** B-cut draws on top of A-cut. For a preview portrait/crossfade,
-  overlap the two clips' timeline ranges and keyframe their `opacity`
-  down/up (preview-only — see capabilities below).
-- **Footage transform:** `x`/`y` are pixel offsets from frame center (positive
-  right/down), `scale` is a multiplier (`1` = full frame, `.35` = picture-in-
-  picture), `rotation` is degrees clockwise around center, `opacity` is 0..1.
-- **Audio:** use `volume` (0..1), `muted`, `fadeIn`, `fadeOut` on media and
-  voice clips. For dialogue/VO on top of music, lower the music clip's
-  `volume` or split it around speech and add `fadeIn`/`fadeOut`.
-- **Cuts should be motivated:** tighten dead air, put B-roll over spoken
-  sections, keep A-cut and Voice mentally synchronized.
-
-See `references/footage-editing.md` for complete cut/split/transition/caption
-recipes and JSON examples.
+  Times are seconds; keyframe `time` and motion `state.time` are clip-local
+  (0 = clip start), while `timelineStart` is on the project timeline.
+- Clip fields: `sourcePath`/`sourceIn`/`sourceDuration`, `motionModule`/
+  `props`, `volume`/`muted`/`fadeIn`/`fadeOut`, `transform`, `keyframes`,
+  optional `stripType`, `blendMode`, `effect`, `text`, `modifiers`, `crop`,
+  `flipX`/`flipY`, `filter`, `saturation`, `multiply`, `color`, `colorTag`,
+  `locked`, `notes`, plus extended fields `metaClips`, `connectedGroupId`,
+  `reverseFrames`, `pan`, `showWaveform`, `soundOffset`, `holdStart`/
+  `holdEnd`, `colorWidth`/`colorHeight`, `multiplyAlpha`, `strobe`.
+- Root supports `markers[]`, `previewRange` (`{ enabled, start, end }`), and
+  `colorManagement` (`{ viewTransform, exposure, gamma }`). Exact wire values
+  and recipes: `references/sequencer-and-effects.md`.
 
 ## Motion graphics essentials
 
-Every `motion_gfx` clip points at a TypeScript module that draws one frame in
-the project coordinate space (`0..width`, `0..height`):
-
 ```ts
-type Props = Record<string, string | number | boolean>;
-
-export function render(
-  ctx: CanvasRenderingContext2D,
-  state: {
-    width: number;
-    height: number;
-    time: number;       // seconds since the clip started
-    duration: number;   // clip duration in seconds
-    progress: number;   // clamped 0..1 across the clip
-    props: Props;       // clip.props with keyframed prop values resolved
-  }
-): void {
-  const w = Number(state.width) || 1920;
-  const h = Number(state.height) || 1080;
-  const u = Math.min(w / 1920, h / 1080);
-  const p = Math.max(0, Math.min(1, Number(state.progress) || 0));
-  const title = typeof state.props.title === "string" ? state.props.title : "Title";
-
-  ctx.save();
-  // ... deterministic Canvas2D drawing based on p / state.time ...
+export function render(ctx: CanvasRenderingContext2D, state: {
+  width: number; height: number; time: number; duration: number;
+  progress: number; props: Record<string, string | number | boolean>;
+}): void {
+  ctx.save(); // deterministic Canvas2D from state.progress/time/props
   ctx.restore();
 }
 ```
 
-Rules:
-
-- Must be a **named `render` export** (`export function render(ctx, state) { ... }`).
-  A missing export or thrown error shows a red `MOTION ERROR` badge in preview
-  instead of crashing.
-- Modules are transpiled with Sucrase: **no imports**, no `require`, no React,
-  no DOM/HTML, no async work, no external libraries. Only standard Canvas2D
-  methods and plain JavaScript/TypeScript.
-- The runner already saves/restores and applies the clip's transform (including
-  keyframed transform/opacity) before calling `render`. Draw in the full
-  `width x height` space, not in a pre-transformed corner.
-- Drive animation from `state.progress` for scenes that should fill the clip,
-  or from `state.time` (seconds) for fixed-speed loops. Clamp with
-  `Math.min`/`Math.max`; use an ease helper.
-- Use `ctx.measureText` + manual word wrapping for text; prefer fonts
-  `"Inter", system-ui, sans-serif`. Keep key text inside safe areas:
-  at 1920×1080 keep important text ≥ 80px from left/right edges and ≥ 100px from
-  top/bottom; main headlines ~84px+, supporting text ~44px+.
-- Always restore `ctx` state (`save()` / `restore()`) and avoid leaking
-  `globalAlpha`, `shadowBlur`, `textAlign`, `lineDash`, or clip regions.
-- Read `state.props` with safe fallbacks so the template never renders
-  `"undefined"` when a prop is missing.
-
-See `references/motion-graphics.md` for easing/spring helpers, safe text
-wrapping, lower thirds, counters, callouts, captions, wipes, and visual effects.
+- Export a **named `render`** function; a missing export or thrown error shows
+  a red `MOTION ERROR` badge instead of crashing.
+- No imports, `require`, React, DOM, network, `Math.random()`, or `Date.now`;
+  animate from `state.progress`/`state.time` so preview and export match.
+- The runner applies the clip transform before `render`; draw in full project
+  coordinates (`0..width`, `0..height`), restore `ctx`, and read every prop
+  with safe fallbacks so missing values never render `"undefined"`.
+- Keep titles/captions readable inside title-safe margins.
 
 ## Keyframes essentials
 
-Keyframes live under `clip.keyframes` keyed by property:
+Keyframes live under `clip.keyframes`, keyed by `"x"`, `"y"`, `"scale"`,
+`"rotation"`, `"opacity"`, `"volume"`, or `"prop.<key>"` (numeric props).
+Each maps to an array sorted by clip-local `time`, e.g.
+`{ "id": "kf-1", "time": 0.4, "value": 1, "easing": "easeOut" }`. Easings:
+`linear`, `easeIn`, `easeOut`, `easeInOut`, `spring` (the easing on a keyframe
+controls the segment starting at it). Values hold before the first/after the
+last keyframe; keyframe tracks override static values. Shift/clamp times when
+splitting or trimming; see `references/keyframes.md`.
 
-- Built-in transform: `"x"`, `"y"`, `"scale"`, `"rotation"`, `"opacity"`.
-- Built-in audio: `"volume"`.
-- Template props: `"prop.<key>"` (numeric only; resolves into `state.props[key]`).
+## Reference library
 
-Each property maps to an array sorted by `time` (clip-local seconds):
-
-```json
-"keyframes": {
-  "opacity": [
-    { "id": "kf-1", "time": 0,    "value": 0, "easing": "easeOut" },
-    { "id": "kf-2", "time": 0.35, "value": 1, "easing": "easeOut" },
-    { "id": "kf-3", "time": 3.6,  "value": 1, "easing": "easeIn" },
-    { "id": "kf-4", "time": 4.0,  "value": 0, "easing": "easeIn" }
-  ],
-  "prop.targetValue": [
-    { "id": "kf-5", "time": 0,   "value": 0,   "easing": "easeOut" },
-    { "id": "kf-6", "time": 1.2, "value": 128, "easing": "easeOut" }
-  ]
-}
-```
-
-- `easing` is one of `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`,
-  `"spring"`. The easing on a keyframe controls the segment **starting** at it.
-- Values are held before the first and after the last keyframe. With 2–3
-  keyframes, use `spring` only for entrances with a little overshoot; use
-  `easeOut`/`easeInOut` for smooth opacity/position.
-- Keyframe tracks override the static `transform`/`volume`/`props` value
-  while present.
-- Old keyframes are clip-local; when you split or trim a clip manually, shift
-  or clamp keyframe times so the animation stays aligned.
-
-See `references/keyframes.md` for timing patterns and split/trim formulas.
-
-## Reference video workflow
-
-When `.ai-editor/CONTEXT.md` includes a `## Reference Video` section, the
-storyboard frames listed under it were extracted at 8 evenly spaced midpoints
-(`.ai-editor/reference_frames/*.jpg`). Use them to infer:
-
-- pacing / cut rhythm (shot length, hard cuts vs dissolves, energy),
-- composition / framing / text placement / color mood,
-- motion vocabulary (kinetic type, slide-ins, zooms, wipes, emphasis beats).
-
-Then reproduce the **style** with the project's real schema — timing on the
-timeline, motion in `motion/*.ts` — rather than copying watermarks, faces, or
-brand assets. Keep the user's existing footage and ids unless asked to replace
-them.
+| Task | Reference |
+| :--- | :--- |
+| Channels, strip types, effects/transitions, blend modes, all 8 modifiers, meta strips, extended strip fields, scene settings, markers | `references/sequencer-and-effects.md` |
+| Cut/trim/split/ripple/layer footage, J/L cuts, B-roll, audio, captions, transitions, reference matching | `references/footage-editing.md` |
+| Canvas2D motion modules, helpers, lower thirds, counters, callouts | `references/motion-graphics.md` |
+| Transform/prop/volume keyframes, easings, timing patterns, split/trim remapping | `references/keyframes.md` |
+| Built-in/custom templates, `TemplateMeta`, export behavior and approximations | `references/templates-and-export.md` |
+| Validation checklist, errors, limits, pitfalls | `references/troubleshooting.md` |
 
 ## Capabilities & limits (be accurate)
 
-- **Exported MP4** goes through FFmpeg in the Rust backend:
-  - **Extended sequencer pipeline** (used automatically whenever the manifest
-    uses `channel` tracks, custom channel ordering, explicit non-inferred
-    `stripType`, `blendMode`, `effect`, `text`, `modifiers`, `crop`,
-    `flipX`/`flipY`, non-`bilinear` `filter`, `saturation`/`multiply !== 1`,
-    `meta`/`metaClips`, non-empty `connectedGroupId`, `reverseFrames`, non-zero
-    `pan`/`soundOffset`, `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`,
-    `multiplyAlpha`, `strobe > 1`, or `colorManagement`): composites channels
-    bottom → top and exports `movie`, `image`, `color`, `text`, `adjustment`,
-    all 12 `effect` types (`crossfade`, `gamma_cross`, `wipe`, `add`,
-    `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`, `glow`,
-    `gaussian_blur`, `speed`), all 14 `blendMode`s, all 8 `modifiers`
-    (approximate FFmpeg filters), static `transform` (`x/y/scale/rotation/
-    opacity`), `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply`,
-    `multiplyAlpha`, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
-    `colorWidth`/`colorHeight`, flattened `meta` strips, rendered `motion` PNG
-    overlays, final-composite `colorManagement` curves, and audio from any
-    `sound`/`movie` strip (including `speed` `atempo`, `pan`, `soundOffset`,
-    `holdStart`/`holdEnd`, `reverseFrames`/`areverse`, and `sound_eq` peaking
-    equalizers).
-  - **Legacy fast path** (manifests using only legacy A-cut/B-cut/Voice/Motion
-    without sequencer extensions): A/B footage is trimmed and scaled/padded
-    full-frame without A/B transforms, followed by the `motion_gfx` PNG overlay
-    pass.
-  - Audio uses static `clip.volume`, `fadeIn`, `fadeOut`, `muted`, and track
-    mute state, plus the export-only audio fields above.
-  - **Modifier behavior:** all 8 modifier types (`brightness_contrast`, `blur`,
-    `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`,
-    `sound_eq`) are valid and editable; preview applies the 7 visual types as
-    CSS/Canvas filters (`sound_eq` is audio-only), while export applies all 8
-    (visual types via approximate FFmpeg filters; `sound_eq` via peaking
-    equalizer bands on exported audio). Preview and export are approximations,
-    not pixel-identical Blender implementations.
-  - **Preview vs export gaps today:** animated `transform`/`opacity` keyframes
-    on non-motion strips and `volume` keyframes animate the live preview, while
-    FFmpeg export uses static strip values (only `motion` strip keyframes are
-    baked into the overlay PNG pass). Preview audio is basic HTMLAudioElement
-    sync for sound strips and does not apply `pan`, `soundOffset`, audio
-    `holdStart`/`holdEnd`, `reverseFrames`, or `sound_eq`; those are applied to
-    exported audio. `previewRange` restricts preview transport playback to the
-    configured frame range (`frame / fps` seconds, with Start/End seeking to
-    its edges and looping inside it when loop is enabled); export still renders
-    the full timeline. `colorManagement` applies to the final composite in
-    preview and export (approximate `agx`/`filmic`/exposure/gamma curves;
-    `standard` + exposure 0 + gamma 1 is identity). `showWaveform` controls
-    timeline waveform visibility (hidden when false or the global Show
-    Waveforms overlay is off); `connectedGroupId` drives editor connected
-    selection. Proxy/cache controls are UI/settings only — no proxy media is
-    generated or used by preview/export. For exact exported transitions prefer a native
-    `effect` strip (`crossfade`, `gamma_cross`, `wipe`) on a higher channel or a
-    short `motion_gfx` overlay. See `references/sequencer-and-effects.md` and
-    `references/templates-and-export.md` for known approximations.
-- **No imports/assets in motion modules** — modules are pure Canvas2D code.
-  They cannot `fetch`, load images, or use external packages.
-- **Not implemented in preview/export yet:** Multicam, Scene/Mask/MovieClip
-  strips, retiming keys, compositor node modifiers, and audio effects beyond
-  the `sound_eq` equalizer modifier.
-- **No export command needed** unless the user explicitly asks for an MP4;
-  the studio's Export button handles preview overlay rendering + FFmpeg.
+- **Preview:** applies the 7 visual modifiers (`brightness_contrast`, `blur`,
+  `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`) as
+  approximate CSS/Canvas filters, plus static transforms, crops/flips,
+  `metaClips`, `reverseFrames`, holds, `strobe`, `colorWidth`/`colorHeight`,
+  `multiplyAlpha`, and approximate `colorManagement`. Preview audio is basic
+  sync and ignores `sound_eq` and extended audio fields.
+- **Export (FFmpeg):** composites channels, strip types (`movie`/`image`/`color`/
+  `text`/`adjustment`/`effect`/`motion`/`meta`), 14 blend modes, 12 effect types,
+  all 8 modifiers (visual filters + audio `sound_eq` with `maskInfluence`),
+  static transforms/crop/flip, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
+  `colorWidth`/`colorHeight`, `multiplyAlpha`, recursive meta flattening,
+  `motion` overlays, and approximate `colorManagement` curves. Exported audio
+  applies `volume`/`fadeIn`/`fadeOut`, `pan`, `soundOffset`, holds,
+  `reverseFrames`, `sound_eq`, and `speed` `atempo`.
+- **Preview-only gaps:** animated non-motion keyframes (transform/`opacity`/
+  `volume`) animate preview only (`motion` keyframes export via overlay PNGs).
+  `previewRange` restricts preview playback only (export renders the full
+  timeline); `showWaveform` toggles timeline display; `connectedGroupId` selects groups.
+- **Proxy/cache** controls are local UI state only—not persisted; no proxy media is generated or used.
+- Prefer native `effect` strips (`crossfade`, `gamma_cross`, `wipe`) or a short
+  `motion_gfx` overlay for exported transitions. Not implemented: Multicam,
+  Scene/Mask/MovieClip strips, retiming keys, compositor node modifiers, audio
+  effects beyond `sound_eq`. Do not invent unsupported fields or run export
+  unless the user asks (the Export button handles overlays + FFmpeg).
 
-## Workflow
+## Asking the user a question
 
-1. **Classify the request:** timeline/footage edit, motion-graphics change,
-   keyframe/animation, audio/TTS, template, or reference-style match.
-2. **Inspect:** read `.ai-editor/CONTEXT.md` and the relevant files. Note
-   project `width`, `height`, `fps`, track ids, clip ids, and current timing.
-3. **Plan exact times and values** (start/end seconds, durations, sourceIn,
-   props, keyframe times). Keep edits local unless the user asked for a broad
-   restructure.
-4. **Edit files atomically**; keep `project.json` valid camelCase JSON. If
-   adding a template, add `motion/<id>.ts` plus template metadata and clip.
-5. **Validate mentally + with tools if available** (see
-   `references/troubleshooting.md`):
-   - JSON parses; unique clip/track/marker/modifier/keyframe ids (including
-     nested `metaClips`); every `trackId` exists; valid
-     `kind`/`stripType`/`blendMode`/`effect.type`/`modifiers[].type`; no
-     negative starts or non-positive durations; `rootDir` untouched; locked
-     clips/tracks left untouched; keyframes sorted and within `[0, duration]`.
-   - Motion module has `export function render`, no imports, restores context,
-     reads props safely, uses no randomness/time.
-6. **Reply concisely:** list files changed, time ranges/clip ids touched, and
-   any preview-vs-export approximations or limits the user should know.
+When you need a decision before continuing, finish that reply with a fenced
+`cutcode-question` block containing JSON:
+
+```cutcode-question
+{ "questions": [{ "id": "style", "header": "Style", "multiSelect": false,
+  "question": "Which look should I use?", "options": [
+    { "label": "Cinematic", "description": "Moody pacing", "recommended": true },
+    { "label": "Playful", "description": "Bright pacing" } ] }] }
+```
+
+The studio renders the options as buttons, highlights the recommended choice,
+and sends the user's answer back in the next turn.

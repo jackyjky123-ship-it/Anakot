@@ -71,26 +71,41 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
     }
 
     if let Some(reference) = &request.reference_video {
-        writeln!(out, "## Reference Video").unwrap();
+        writeln!(out, "## Reference Video Blueprint").unwrap();
         writeln!(out, "- File: {}", reference.file_name).unwrap();
         writeln!(out, "- Source Path: {}", reference.source_path).unwrap();
+        writeln!(out, "- Duration: {}s", format_number(reference.duration)).unwrap();
+        writeln!(out, "- Frame Rate: {} fps", format_number(reference.fps)).unwrap();
         writeln!(
             out,
-            "- Metadata: {}x{} @ {} fps, {}s ({} storyboard frames)",
-            reference.width,
-            reference.height,
-            reference.fps,
-            format_number(reference.duration),
+            "- Dimensions: {}x{}",
+            reference.width, reference.height
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "- Storyboard Frames ({}):",
             reference.frame_paths.len()
         )
         .unwrap();
-        writeln!(out, "- Storyboard Frames:").unwrap();
         if reference.frame_paths.is_empty() {
             writeln!(out, "  - (no storyboard frames)").unwrap();
         } else {
             for frame_path in &reference.frame_paths {
                 writeln!(out, "  - `{}`", frame_path).unwrap();
             }
+        }
+        writeln!(out, "- Analysis Checklist:").unwrap();
+        for item in [
+            "Shot timing & cut rhythm: map each shot's start/end and hard cuts vs dissolves",
+            "Pacing & hook: describe the first 3 seconds and average shot length (B-roll every 3-5s)",
+            "Layout & framing: subject placement, headroom, title-safe margins, caption/lower-third zones",
+            "Palette & lighting: dominant colors, contrast, temperature, background treatment",
+            "Typography & graphics: font weight/case, sizes, colors, in/out animation, accent shapes",
+            "Audio: voice/music balance, ducking, SFX hits, silence, and beat alignment",
+            "Rebuild plan: map each beat to editable timeline clips and pick matching templates",
+        ] {
+            writeln!(out, "  - [ ] {}", item).unwrap();
         }
         writeln!(out).unwrap();
     }
@@ -1087,12 +1102,22 @@ fn write_selected_clips(out: &mut String, manifest: &ProjectManifest, selected_i
 }
 
 fn write_templates(out: &mut String, templates: &[TemplateMeta]) {
-    writeln!(out, "## Templates").unwrap();
+    writeln!(out, "## Available Templates").unwrap();
     if templates.is_empty() {
         writeln!(out, "- (no templates available)").unwrap();
+        writeln!(
+            out,
+            "  - To add one, create `motion/<id>.ts` and register a `TemplateMeta` entry in `project.json.templates[]`."
+        )
+        .unwrap();
         writeln!(out).unwrap();
         return;
     }
+    writeln!(
+        out,
+        "Select a template by matching its category, tags, aspect ratios, and props to the edit; then insert a `motion_gfx` clip with `motionModule` pointing at its module and populate `props`."
+    )
+    .unwrap();
     for template in templates {
         write!(out, "- `{}` — **{}**", template.id, template.name).unwrap();
         if let Some(category) = &template.category {
@@ -1115,6 +1140,14 @@ fn write_templates(out: &mut String, templates: &[TemplateMeta]) {
             if !tags.is_empty() {
                 writeln!(out, "  - Tags: {}", tags.join(", ")).unwrap();
             }
+        }
+        if let Some(aspect_ratios) = &template.aspect_ratios {
+            if !aspect_ratios.is_empty() {
+                writeln!(out, "  - Aspect Ratios: {}", aspect_ratios.join(", ")).unwrap();
+            }
+        }
+        if let Some(thumbnail) = &template.preview_thumbnail {
+            writeln!(out, "  - Preview Thumbnail: {}", thumbnail).unwrap();
         }
         if !template.prop_schema.is_empty() {
             writeln!(out, "  - Props:").unwrap();
@@ -1331,6 +1364,8 @@ mod tests {
                     keyframable: Some(false),
                 }],
                 tags: Some(vec!["lower-third".to_string()]),
+                aspect_ratios: Some(vec!["16:9".to_string(), "9:16".to_string()]),
+                preview_thumbnail: Some("templates/kinetic-lower-third.png".to_string()),
             }],
             markers: None,
             start_frame: None,
@@ -1405,13 +1440,22 @@ mod tests {
         assert!(md.contains("opacity"));
         assert!(md.contains("#38BDF8"));
 
-        assert!(md.contains("## Templates"));
+        assert!(md.contains("## Available Templates"));
         assert!(md.contains("Kinetic Lower Third"));
         assert!(md.contains("kinetic-lower-third"));
         assert!(md.contains("Animated bar and title"));
+        assert!(md.contains("Aspect Ratios: 16:9, 9:16"));
+        assert!(md.contains("Preview Thumbnail: templates/kinetic-lower-third.png"));
+        assert!(md.contains("Select a template by matching"));
 
-        assert!(md.contains("## Reference Video"));
+        assert!(md.contains("## Reference Video Blueprint"));
         assert!(md.contains("reference.mp4"));
+        assert!(md.contains("- Duration: 6s"));
+        assert!(md.contains("- Frame Rate: 60 fps"));
+        assert!(md.contains("- Dimensions: 1920x1080"));
+        assert!(md.contains("Analysis Checklist"));
+        assert!(md.contains("Shot timing & cut rhythm"));
+        assert!(md.contains("Rebuild plan"));
         assert!(md.contains(".ai-editor/reference_frames/ref_1_01.jpg"));
         assert!(md.contains(".ai-editor/reference_frames/ref_1_02.jpg"));
 
@@ -1431,14 +1475,14 @@ mod tests {
 
         assert!(!md.contains("## Playhead"));
         assert!(!md.contains("## Selected Clip Details"));
-        assert!(!md.contains("## Templates"));
+        assert!(!md.contains("## Available Templates"));
         assert!(!md.contains("Keep the title readable"));
         assert!(!md.contains("Kinetic Lower Third"));
 
         // Timeline snapshot and reference storyboard frames are still present.
         assert!(md.contains("## Timeline Snapshot"));
         assert!(md.contains("Lower Third"));
-        assert!(md.contains("## Reference Video"));
+        assert!(md.contains("## Reference Video Blueprint"));
         assert!(md.contains(".ai-editor/reference_frames/ref_1_01.jpg"));
     }
 
@@ -1447,7 +1491,37 @@ mod tests {
         let mut request = sample_request();
         request.reference_video = None;
         let md = build_context_markdown(&request);
-        assert!(!md.contains("## Reference Video"));
+        assert!(!md.contains("## Reference Video Blueprint"));
+        assert!(!md.contains("Analysis Checklist"));
+    }
+
+    #[test]
+    fn context_markdown_blueprint_and_template_hooks_cover_future_pipelines() {
+        let mut request = sample_request();
+        request.manifest.templates.clear();
+        let md = build_context_markdown(&request);
+
+        assert!(md.contains("## Available Templates"));
+        assert!(md.contains("(no templates available)"));
+        assert!(md.contains("TemplateMeta"));
+        assert!(md.contains("motion/<id>.ts"));
+
+        assert!(md.contains("## Reference Video Blueprint"));
+        for field in [
+            "- Duration: 6s",
+            "- Frame Rate: 60 fps",
+            "- Dimensions: 1920x1080",
+            "Storyboard Frames (2):",
+            "Pacing & hook",
+            "Layout & framing",
+            "Palette & lighting",
+            "Typography & graphics",
+            "Audio:",
+        ] {
+            assert!(md.contains(field), "blueprint missing {field}");
+        }
+        assert!(md.contains("- Source Path: /tmp/reference.mp4"));
+        assert!(md.contains(".ai-editor/reference_frames/ref_1_02.jpg"));
     }
 
     #[test]

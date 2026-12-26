@@ -358,7 +358,8 @@ export async function detectAiProviders(
 
 export async function listAiModels(
   providerId: AiProviderId,
-  customBinaryPath?: string
+  customBinaryPath?: string,
+  forceRefresh?: boolean
 ): Promise<AiModelInfo[]> {
   if (!isTauriRuntime()) {
     return AI_MODEL_OPTIONS[providerId]
@@ -374,6 +375,7 @@ export async function listAiModels(
   return tauriInvoke<AiModelInfo[]>(IPC_COMMANDS.LIST_AI_MODELS, {
     providerId,
     customBinaryPath: trimmedPath ? trimmedPath : null,
+    forceRefresh: forceRefresh === true ? true : null,
   });
 }
 

@@ -82,10 +82,12 @@ pub fn detect_ai_providers(
 pub fn list_ai_models(
     provider_id: AiProviderId,
     custom_binary_path: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<AiModelInfo>, String> {
-    Ok(providers::list_models(
+    Ok(providers::list_models_with_refresh(
         provider_id,
         custom_binary_path.as_deref(),
+        force_refresh.unwrap_or(false),
     ))
 }
 

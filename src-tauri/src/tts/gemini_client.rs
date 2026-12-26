@@ -32,8 +32,61 @@ pub const SECRETS_KEY_FIELD: &str = "gemini_api_key";
 pub const DEFAULT_RETRY_AFTER_SEC: u64 = 60;
 /// Request timeout for a single chunk synthesis call.
 pub const REQUEST_TIMEOUT_SEC: u64 = 120;
+/// Replacement text used whenever a credential substring is scrubbed.
+const REDACTED_SECRET: &str = "[REDACTED]";
 
 static SECRET_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Remove every occurrence of `secret` from `text`.
+///
+/// Used defensively on CLI output and all network/API error messages so a
+/// resolved Gemini API key can never leak through diagnostics, even if a
+/// server echoes it back or an HTTP client includes request context.
+pub fn scrub_secret(text: &str, secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    let mut scrubbed = if secret == trimmed {
+        text.to_string()
+    } else {
+        text.replace(secret, REDACTED_SECRET)
+    };
+    scrubbed = scrubbed.replace(trimmed, REDACTED_SECRET);
+    scrubbed
+}
+
+/// Remove every occurrence of any secret in `secrets` from `text`.
+pub fn scrub_secrets(text: &str, secrets: &[String]) -> String {
+    let mut scrubbed = text.to_string();
+    for secret in secrets {
+        scrubbed = scrub_secret(&scrubbed, secret);
+    }
+    scrubbed
+}
+
+fn scrub_gemini_error(error: GeminiError, secret: &str) -> GeminiError {
+    match error {
+        GeminiError::RateLimited {
+            retry_after_sec,
+            message,
+        } => GeminiError::RateLimited {
+            retry_after_sec,
+            message: scrub_secret(&message, secret),
+        },
+        GeminiError::Api { status, message } => GeminiError::Api {
+            status,
+            message: scrub_secret(&message, secret),
+        },
+        GeminiError::InvalidResponse(message) => {
+            GeminiError::InvalidResponse(scrub_secret(&message, secret))
+        }
+        GeminiError::Network(message) => {
+            GeminiError::Network(scrub_secret(&message, secret))
+        }
+        GeminiError::MissingApiKey => GeminiError::MissingApiKey,
+    }
+}
 
 /// Wire model identifier for the Interactions API.
 pub fn model_wire_id(model: TtsModelId) -> &'static str {
@@ -493,7 +546,7 @@ pub async fn synthesize_chunk_at(
         .json(&body)
         .send()
         .await
-        .map_err(|err| GeminiError::Network(err.to_string()))?;
+        .map_err(|err| GeminiError::Network(scrub_secret(&err.to_string(), key)))?;
 
     let status = response.status().as_u16();
     let retry_header = response
@@ -504,19 +557,23 @@ pub async fn synthesize_chunk_at(
     let response_body = response
         .text()
         .await
-        .map_err(|err| GeminiError::Network(err.to_string()))?;
+        .map_err(|err| GeminiError::Network(scrub_secret(&err.to_string(), key)))?;
 
     if status == 429 {
-        return Err(parse_rate_limited_error(
-            retry_header.as_deref(),
-            &response_body,
+        return Err(scrub_gemini_error(
+            parse_rate_limited_error(retry_header.as_deref(), &response_body),
+            key,
         ));
     }
     if !(200..300).contains(&status) {
-        return Err(parse_api_error(status, &response_body));
+        return Err(scrub_gemini_error(
+            parse_api_error(status, &response_body),
+            key,
+        ));
     }
 
-    parse_interactions_response(&response_body).map_err(GeminiError::InvalidResponse)
+    parse_interactions_response(&response_body)
+        .map_err(|message| GeminiError::InvalidResponse(scrub_secret(&message, key)))
 }
 
 // --- API key storage -------------------------------------------------------
@@ -593,6 +650,52 @@ pub fn resolve_api_key() -> Result<Option<(String, TtsKeySource)>, String> {
     let path = secrets_file_path()?;
     let env_value = std::env::var(GEMINI_API_KEY_ENV).ok();
     Ok(resolve_api_key_with(env_value.as_deref(), &path))
+}
+
+/// True when the saved `secrets.json` file contains a configured Gemini key.
+pub fn saved_api_key_configured() -> bool {
+    secrets_file_path()
+        .ok()
+        .and_then(|path| read_api_key_from_file(&path))
+        .is_some()
+}
+
+/// True when any Gemini API key is configured (either `GEMINI_API_KEY` or `secrets.json`).
+///
+/// Returns only a boolean so callers such as `CONTEXT.md` generation never touch
+/// raw or masked key characters.
+pub fn is_api_key_configured() -> bool {
+    resolve_api_key().ok().flatten().is_some()
+}
+
+/// Collect every configured Gemini API key (env and/or `secrets.json`) so
+/// defensive scrubbing redacts all known credentials even when both sources
+/// hold different values.
+pub fn all_configured_secrets_with(env_value: Option<&str>, secrets_path: &Path) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if let Some(env_key) = env_value.map(str::trim).filter(|key| !key.is_empty()) {
+        secrets.push(env_key.to_string());
+    }
+    if let Some(file_key) = read_api_key_from_file(secrets_path) {
+        if !secrets.contains(&file_key) {
+            secrets.push(file_key);
+        }
+    }
+    secrets
+}
+
+/// Collect all currently configured Gemini API secrets from env and `secrets.json`.
+pub fn all_configured_secrets() -> Vec<String> {
+    let env_value = std::env::var(GEMINI_API_KEY_ENV).ok();
+    match secrets_file_path() {
+        Ok(path) => all_configured_secrets_with(env_value.as_deref(), &path),
+        Err(_) => env_value
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(|key| vec![key.to_string()])
+            .unwrap_or_default(),
+    }
 }
 
 /// Build a [`TtsApiKeyStatus`] from an explicit env candidate + secrets file path.
@@ -1004,5 +1107,165 @@ mod tests {
         assert!(!cleared.configured);
         assert_eq!(cleared.source, TtsKeySource::None);
         assert!(read_api_key_from_file(&path).is_none());
+    }
+
+    #[test]
+    fn scrub_secret_removes_all_occurrences_and_handles_blank_secret() {
+        let secret = "AIzaSySECRET_KEY_1234567890";
+        let text = format!("before {secret} middle {secret} after");
+        let scrubbed = scrub_secret(&text, secret);
+        assert_eq!(
+            scrubbed,
+            "before [REDACTED] middle [REDACTED] after"
+        );
+        assert!(!scrubbed.contains(secret));
+
+        // Surrounding whitespace on the secret should not defeat scrubbing.
+        let spaced = format!("value={secret}");
+        assert!(!scrub_secret(&spaced, &format!("  {secret}  ")).contains(secret));
+
+        // Empty/whitespace secrets must not corrupt ordinary text.
+        let plain = "ordinary message with spaces";
+        assert_eq!(scrub_secret(plain, ""), plain);
+        assert_eq!(scrub_secret(plain, "   "), plain);
+    }
+
+    #[test]
+    fn scrub_gemini_error_redacts_every_error_variant() {
+        let secret = "AIzaSyLEAK_ME_123456789";
+        let errors = [
+            GeminiError::RateLimited {
+                retry_after_sec: 12,
+                message: format!("limited key {secret}"),
+            },
+            GeminiError::Api {
+                status: 401,
+                message: format!("bad key {secret}"),
+            },
+            GeminiError::InvalidResponse(format!("echoed {secret}")),
+            GeminiError::Network(format!("connect failed for {secret}")),
+        ];
+        for error in errors {
+            let rendered = scrub_gemini_error(error, secret).to_string();
+            assert!(!rendered.contains(secret), "secret leaked in {rendered}");
+            assert!(rendered.contains("[REDACTED]"), "missing redaction: {rendered}");
+        }
+        assert_eq!(
+            scrub_gemini_error(GeminiError::MissingApiKey, secret).to_string(),
+            GeminiError::MissingApiKey.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn synthesize_chunk_scrubs_key_from_api_error_response() {
+        let secret = "AIzaSyHTTP_ERROR_SECRET_987654321";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = format!(
+            "{{\"error\":{{\"code\":400,\"message\":\"invalid key {secret}\"}}}}"
+        );
+        let server_body = body.clone();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request_buf = [0u8; 4096];
+            let _ = stream.read(&mut request_buf);
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let client = build_http_client().unwrap();
+        let endpoint = format!("http://{addr}/v1beta/interactions");
+        let err = synthesize_chunk_at(
+            &client,
+            &endpoint,
+            secret,
+            TtsModelId::Gemini38FlashLiteTts,
+            TtsVoiceName::Kore,
+            "Hello",
+            None,
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        let rendered = err.to_string();
+        assert!(rendered.starts_with("GEMINI_API_ERROR:400:"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
+    }
+
+    #[tokio::test]
+    async fn synthesize_chunk_scrubs_key_from_rate_limit_response() {
+        let secret = "AIzaSyRATE_LIMIT_SECRET_555666777";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_body = format!(
+            "{{\"error\":{{\"code\":429,\"message\":\"quota exhausted for {secret}\"}}}}"
+        );
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request_buf = [0u8; 4096];
+            let _ = stream.read(&mut request_buf);
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 15\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let client = build_http_client().unwrap();
+        let endpoint = format!("http://{addr}/v1beta/interactions");
+        let err = synthesize_chunk_at(
+            &client,
+            &endpoint,
+            secret,
+            TtsModelId::Gemini38FlashLiteTts,
+            TtsVoiceName::Kore,
+            "Hello",
+            None,
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        let rendered = err.to_string();
+        assert!(rendered.starts_with("RATE_LIMITED:15:"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
+    }
+
+    #[test]
+    fn all_configured_secrets_and_scrub_secrets_redact_both_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = secrets_file_path_in(tmp.path());
+        save_api_key_to_path(&path, "AIzaSyFILE_SECRET_1111").unwrap();
+
+        let secrets = all_configured_secrets_with(Some("AIzaSyENV_SECRET_2222"), &path);
+        assert_eq!(
+            secrets,
+            vec![
+                "AIzaSyENV_SECRET_2222".to_string(),
+                "AIzaSyFILE_SECRET_1111".to_string(),
+            ]
+        );
+        let deduped = all_configured_secrets_with(Some("AIzaSyFILE_SECRET_1111"), &path);
+        assert_eq!(deduped, vec!["AIzaSyFILE_SECRET_1111".to_string()]);
+
+        let scrubbed = scrub_secrets(
+            "env=AIzaSyENV_SECRET_2222 file=AIzaSyFILE_SECRET_1111",
+            &secrets,
+        );
+        assert_eq!(scrubbed, "env=[REDACTED] file=[REDACTED]");
+        assert!(!scrubbed.contains("AIzaSyENV_SECRET_2222"));
+        assert!(!scrubbed.contains("AIzaSyFILE_SECRET_1111"));
     }
 }

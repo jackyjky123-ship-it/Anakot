@@ -80,6 +80,9 @@ and load the relevant reference in
   remapping.
 - `templates-and-export.md` — built-in/custom templates and what the MP4 export
   actually renders.
+- `voiceover-tts.md` — zero-leak Gemini 3.8 TTS voiceover CLI
+  (`"$ANAKOT_CLI_BIN" --tts-cli`), script cleanup, Khmer/vocal tags, and
+  placing generated speech onto the voice track.
 - `troubleshooting.md` — validation checklist and common error fixes.
 
 ## Editorial craft
@@ -115,6 +118,22 @@ frames—never guess from the filename—and analyze shot timing/cut rhythm,
 pacing/energy, layout/framing, palette/lighting, typography/graphics, and audio
 vibe. Rebuild the style as editable timeline clips and `motion/*.ts` modules
 without copying watermarks, faces, logos, or brand assets.
+
+## Voiceover generation (zero-leak Gemini TTS)
+
+- **Zero-leak rule:** NEVER read `~/.config/anakot/secrets.json`, inspect
+  `GEMINI_API_KEY`, or pass `--api-key`. Keys stay isolated inside the
+  desktop binary.
+- Check `## Voiceover / Gemini TTS` in `.ai-editor/CONTEXT.md`
+  (`Configured: yes/no`) or run `"$ANAKOT_CLI_BIN" --tts-cli --status`. When
+  unconfigured, guide the user to open Voice → Speech settings and save their
+  Gemini API key.
+- Generate narration via `"$ANAKOT_CLI_BIN" --tts-cli --project-root .`
+  (`--text` for short lines or UTF-8 `--text-file` for long/Khmer scripts),
+  then place the returned `relativePath`, `durationSec`, and
+  `waveformPeaks` onto an unlocked `voice` track (`stripType: "sound"`,
+  subtle `fadeIn`/`fadeOut`) and sync captions/B-roll to actual spoken
+  duration. See `references/voiceover-tts.md`.
 
 ## project.json rules
 
@@ -943,6 +962,13 @@ mod tests {
             "Hook in the first 3 seconds",
             "## Choosing a template",
             "## Reference video blueprint",
+            "## Voiceover generation (zero-leak Gemini TTS)",
+            "voiceover-tts.md",
+            "ANAKOT_CLI_BIN",
+            "--tts-cli",
+            "secrets.json",
+            "GEMINI_API_KEY",
+            "--api-key",
             "## Available Templates",
             "## Reference Video Blueprint",
             ".ai-editor/reference_frames/",

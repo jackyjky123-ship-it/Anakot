@@ -50,6 +50,10 @@ pub const SKILL_FILES: &[(&str, &str)] = &[
         include_str!("../../../skills/cutcode-video-editor/references/templates-and-export.md"),
     ),
     (
+        "references/voiceover-tts.md",
+        include_str!("../../../skills/cutcode-video-editor/references/voiceover-tts.md"),
+    ),
+    (
         "references/troubleshooting.md",
         include_str!("../../../skills/cutcode-video-editor/references/troubleshooting.md"),
     ),
@@ -136,8 +140,8 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "the desktop studio watches the folder and updates its live preview).\n\n",
     "MANDATORY BEFORE EDITING:\n",
     "1. Read `.ai-editor/CONTEXT.md` for the live timeline snapshot, playhead/selection ",
-    "context, markers, `## Available Templates` catalog, and any `## Reference Video Blueprint` ",
-    "with storyboard frames under `.ai-editor/reference_frames/`.\n",
+    "context, markers, `## Available Templates` catalog, any `## Reference Video Blueprint` ",
+    "with storyboard frames under `.ai-editor/reference_frames/`, and `## Voiceover / Gemini TTS`.\n",
     "2. Read `.ai-editor/skills/cutcode-video-editor/SKILL.md`, then load the relevant ",
     "reference under `.ai-editor/skills/cutcode-video-editor/references/`: ",
     "`sequencer-and-effects.md` (channels, strip types, effects/transitions, blend modes, modifiers, markers), ",
@@ -145,6 +149,7 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "`motion-graphics.md` (Canvas2D module recipes and runtime contract), ",
     "`keyframes.md` (transform/prop/volume animation), ",
     "`templates-and-export.md` (built-in/custom templates and what the MP4 export supports), ",
+    "`voiceover-tts.md` (zero-leak Gemini 3.8 TTS voiceover CLI, script prep, Khmer/vocal tags, voice track placement), ",
     "`troubleshooting.md` (validation checklist and errors).\n\n",
     "EDITORIAL CRAFT:\n",
     "- Hook in the first 3 seconds; cut dead air/filler and keep the point moving. ",
@@ -162,7 +167,12 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "inspect the actual `.ai-editor/reference_frames/*.jpg` frames; analyze shot timing/cut ",
     "rhythm, pacing/energy, layout/framing, palette/lighting, typography/graphics, and audio ",
     "vibe, then rebuild the style as editable timeline clips and `motion/*.ts` modules ",
-    "(never copy watermarks/faces/logos).\n\n",
+    "(never copy watermarks/faces/logos).\n",
+    "- Zero-leak AI voiceovers: NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, ",
+    "or pass `--api-key`. Generate voiceovers via `\"$ANAKOT_CLI_BIN\" --tts-cli` (check `--status` ",
+    "or `## Voiceover / Gemini TTS` in `CONTEXT.md`; use UTF-8 `--text-file` for long or Khmer ",
+    "scripts), then place `relativePath`, `durationSec`, and `waveformPeaks` onto an unlocked ",
+    "`voice` track (`stripType: \"sound\"`) and sync captions/B-roll to the actual `durationSec`.\n\n",
     "KEY FACTS:\n",
     "- `project.json` is the camelCase timeline manifest. Tracks are 1-based sequencer channels ",
     "(higher `channel` composites on top) with kind `motion_gfx`, `b_cut`, `a_cut`, `voice`, or ",
@@ -223,7 +233,7 @@ mod tests {
 
     #[test]
     fn bundled_skill_files_are_present_and_complete() {
-        assert_eq!(SKILL_FILES.len(), 7);
+        assert_eq!(SKILL_FILES.len(), 8);
         let skill = SKILL_FILES
             .iter()
             .find(|(path, _)| *path == "SKILL.md")
@@ -238,6 +248,7 @@ mod tests {
             "motion-graphics.md",
             "keyframes.md",
             "templates-and-export.md",
+            "voiceover-tts.md",
             "troubleshooting.md",
         ] {
             assert!(skill.contains(reference), "SKILL.md should link {reference}");
@@ -250,6 +261,65 @@ mod tests {
         }
         for (path, content) in SKILL_FILES {
             assert!(!content.trim().is_empty(), "bundled skill file {path} is empty");
+            assert!(
+                !content.contains("AIzaSy"),
+                "bundled skill file {path} must never contain an API key"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_voiceover_skill_enforces_zero_leak_and_covers_workflow() {
+        let skill = SKILL_FILES
+            .iter()
+            .find(|(path, _)| *path == "SKILL.md")
+            .map(|(_, content)| *content)
+            .expect("SKILL.md is bundled");
+        let voiceover = SKILL_FILES
+            .iter()
+            .find(|(path, _)| *path == "references/voiceover-tts.md")
+            .map(|(_, content)| *content)
+            .expect("references/voiceover-tts.md is bundled");
+
+        for needle in [
+            "## Voiceover generation",
+            "voiceover-tts.md",
+            "ANAKOT_CLI_BIN",
+            "--tts-cli",
+            "secrets.json",
+            "GEMINI_API_KEY",
+            "--api-key",
+            "durationSec",
+        ] {
+            assert!(skill.contains(needle), "SKILL.md missing voiceover {needle}");
+        }
+
+        for needle in [
+            "NEVER",
+            "secrets.json",
+            "GEMINI_API_KEY",
+            "--api-key",
+            "ANAKOT_CLI_BIN",
+            "--tts-cli",
+            "--status",
+            "--text-file",
+            "--style",
+            "gemini-3.8-flash-lite-tts",
+            "gemini-3.8-flash-tts",
+            "Khmer",
+            "។",
+            "៕",
+            "<short pause>",
+            "stripType",
+            "waveformPeaks",
+            "fadeIn",
+            "fadeOut",
+            "Speech",
+        ] {
+            assert!(
+                voiceover.contains(needle),
+                "references/voiceover-tts.md missing {needle}"
+            );
         }
     }
 
@@ -373,6 +443,13 @@ mod tests {
         assert!(prompt.contains("sequencer-and-effects.md"));
         assert!(prompt.contains("motion-graphics.md"));
         assert!(prompt.contains("footage-editing.md"));
+        assert!(prompt.contains("voiceover-tts.md"));
+        assert!(prompt.contains("## Voiceover / Gemini TTS"));
+        assert!(prompt.contains("ANAKOT_CLI_BIN"));
+        assert!(prompt.contains("--tts-cli"));
+        assert!(prompt.contains("secrets.json"));
+        assert!(prompt.contains("GEMINI_API_KEY"));
+        assert!(prompt.contains("--api-key"));
         assert!(prompt.contains("export function render"));
         assert!(prompt.contains("brightness_contrast"));
         assert!(prompt.contains("sound_eq"));

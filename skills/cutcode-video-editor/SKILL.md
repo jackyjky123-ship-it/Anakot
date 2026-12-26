@@ -1,7 +1,7 @@
 ---
 name: cutcode-video-editor
-description: Edit footage, audio, captions, and Canvas2D motion graphics in a live anakot project (project.json + motion/*.ts). Use for cutting, trimming, pacing, captions, titles, B-roll, lower thirds, keyframes, template selection, reference-video matching, or other timeline edits.
-version: 2.0.0
+description: Edit footage, audio, voiceovers (zero-leak Gemini TTS), captions, and Canvas2D motion graphics in a live anakot project (project.json + motion/*.ts). Use for cutting, trimming, pacing, AI voiceovers, captions, titles, B-roll, lower thirds, keyframes, template selection, reference-video matching, or other timeline edits.
+version: 2.1.0
 ---
 
 # anakot — Professional Video Editing & Motion Skill
@@ -14,38 +14,33 @@ report exactly what changed.
 ## Workflow
 
 1. **Read context.** Read `.ai-editor/CONTEXT.md` (timeline snapshot, playhead/
-   selection, `## Available Templates`, `## Reference Video Blueprint`), then
-   `project.json` and touched motion modules; preserve ids and unrelated edits.
+   selection, `## Available Templates`, `## Reference Video Blueprint`,
+   `## Voiceover / Gemini TTS`), then `project.json` and touched motion modules;
+   preserve ids and unrelated edits.
 2. **Plan the cut.** Decide start/end times, durations, `sourceIn` offsets,
    track/clip ids, template props, and keyframe times before writing.
 3. **Edit atomically.** Write `project.json` to a temporary sibling and rename
    it over the original (never partial writes). Write `motion/*.ts` directly.
 4. **Validate** camelCase keys/enums, unique ids, track references, positive
-   durations, keyframe bounds, and `export function render`
-   (`references/troubleshooting.md`).
-5. **Report** files changed, clip ids/timestamps touched, template(s) used,
-   and preview/export approximations.
+   durations, keyframe bounds, and `export function render` (`references/troubleshooting.md`).
+5. **Report** files changed, clip ids/timestamps touched, template(s) used, and preview/export approximations.
 
 ## Editorial craft rules
 
-- **Hook in the first 3 seconds.** Open on motion, a strong visual, or the
-  sharpest line—never a slow fade, countdown, or dead air.
-- **Cut dead air and filler.** Remove pauses, false starts, "um/uh", repeated
-  takes, and setup that delays the point; keep speech rhythmic.
-- **Use J-cuts and L-cuts.** Offset audio 0.2–0.5s ahead (J-cut) or behind
-  (L-cut) video cuts so scenes flow instead of stopping at each splice.
-- **B-roll rhythm every 3–5s.** Change the visual during narration with
-  cutaways, punch-ins, graphics, or reactions; cover jump cuts with B-roll.
-- **Clean, readable typography.** Keep titles, captions, and lower thirds in
-  title-safe margins (1920×1080: ≥80px sides, ≥100px top/bottom); use high
-  contrast, bold weights, short lines, legible sizes; never clip text.
-- **Balance voice and music.** Dialogue/VO is primary; duck or lower music
-  under speech (roughly 0.15–0.30 clip volume or split around lines), with
-  short audio fades to avoid clicks.
-- **Tasteful cuts over gimmicks.** Prefer clean hard cuts and a few motivated
-  dissolves/wipes; never stack transitions or flashy motion on every clip.
-- **Cut on action and beats.** Match cuts to movement, gestures, or beats;
-  vary pacing (fast hook, breathing room, clean ending).
+- **Hook in the first 3 seconds.** Open on motion, a strong visual, or the sharpest line—never a slow fade, countdown, or dead air.
+- **Cut dead air and filler.** Remove pauses, false starts, "um/uh", repeated takes, and setup that delays the point; keep speech rhythmic.
+- **Use J-cuts and L-cuts.** Offset audio 0.2–0.5s ahead (J-cut) or behind (L-cut) video cuts so scenes flow instead of stopping at each splice.
+- **B-roll rhythm every 3–5s.** Change the visual during narration with cutaways, punch-ins, graphics, or reactions; cover jump cuts with B-roll.
+- **Clean, readable typography.** Keep titles, captions, and lower thirds in title-safe margins (1920×1080: ≥80px sides, ≥100px top/bottom); use high contrast, bold weights, short lines, legible sizes; never clip text.
+- **Balance voice and music.** Dialogue/VO is primary; duck or lower music under speech (roughly 0.15–0.30 clip volume or split around lines), with short audio fades to avoid clicks.
+- **Tasteful cuts over gimmicks.** Prefer clean hard cuts and a few motivated dissolves/wipes; never stack transitions or flashy motion on every clip.
+- **Cut on action and beats.** Match cuts to movement, gestures, or beats; vary pacing (fast hook, breathing room, clean ending).
+
+## Voiceover generation (zero-leak Gemini TTS)
+
+- **Zero-leak rule:** NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, or pass `--api-key`. Keys stay isolated inside the binary.
+- Check `Configured: yes/no` in `CONTEXT.md` (or run `"$ANAKOT_CLI_BIN" --tts-cli --status`). If unconfigured, ask the user to save their Gemini API key in Voice → Speech settings and retry.
+- Clean narration text (strip Markdown/stage directions), use `--text-file` (UTF-8) for long or Khmer scripts, run `"$ANAKOT_CLI_BIN" --tts-cli --project-root .`, then place `relativePath`, `durationSec`, and `waveformPeaks` on an unlocked `voice` track (`stripType: "sound"`, subtle `fadeIn`/`fadeOut`). Synthesize first so captions/B-roll align to real `durationSec` (`references/voiceover-tts.md`).
 
 ## Motion template selection
 
@@ -175,6 +170,7 @@ splitting or trimming; see `references/keyframes.md`.
 | Canvas2D motion modules, helpers, lower thirds, counters, callouts | `references/motion-graphics.md` |
 | Transform/prop/volume keyframes, easings, timing patterns, split/trim remapping | `references/keyframes.md` |
 | Built-in/custom templates, `TemplateMeta`, export behavior and approximations | `references/templates-and-export.md` |
+| Zero-leak Gemini 3.8 TTS voiceover CLI, script cleanup, Khmer/vocal tags, voice track placement | `references/voiceover-tts.md` |
 | Validation checklist, errors, limits, pitfalls | `references/troubleshooting.md` |
 
 ## Capabilities & limits (be accurate)

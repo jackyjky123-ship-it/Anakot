@@ -224,3 +224,97 @@ Transform **Anakot** from its current cluttered, Blender-VSE-style prototype int
    - `npx tauri build --debug --no-bundle`
 3. Have **Near** run a final end-to-end verification pass on merged `main` (including live app launch & provider test).
 4. Report final summary to user: Done, Not Done, and Next Step (Motion Template Library + Reverse-Engineer-Anything-Video).
+
+---
+
+## 5. Phase 2 — Zero-Leak AI Voiceover Generation Skill (Gemini 3.8 TTS)
+
+### Goal
+Allow Anakot's embedded AI Assistant (`agy`, `opencode`, `claude`, `codex`) to generate professional voiceovers using the user's already-configured Gemini API key (`~/.config/anakot/secrets.json` or `GEMINI_API_KEY`) with **strict zero-leak credential isolation** — the AI agent can synthesize speech and place clips onto the timeline, while NEVER seeing, printing, logging, or writing the API key anywhere.
+
+### Security Invariants (Non-Negotiable)
+1. **No raw key in argv, env dumps, prompts, `CONTEXT.md`, `SKILL.md`, `project.json`, or logs.**
+2. `anakot --tts-cli` resolves the key internally in Rust memory (`GEMINI_API_KEY` or `~/.config/anakot/secrets.json` `0600`), **rejects any `--api-key` flag**, and **scrubs any resolved key substring from all stdout/stderr/error messages** before output.
+3. `--status` and `CONTEXT.md` expose **only** boolean configured status (`configured: true/false`, `source: "secrets_file" | "env" | "none"`) — **not even the masked key**.
+4. When a key is saved in `secrets.json`, `dispatcher.rs` removes `GEMINI_API_KEY` from the child AI agent process environment so the agent cannot inspect it via `env`.
+5. `SKILL.md` and `references/voiceover-tts.md` explicitly forbid reading `~/.config/anakot/secrets.json` or inspecting `GEMINI_API_KEY`.
+
+### Task 5 — Light (Architect): Zero-Leak `anakot --tts-cli` + Context + Voiceover Skill
+
+**Branch / Worktree:** `feat/ai-tts-skill-backend` (`../AiVideoEditor-light`)
+
+**Owned Files (ONLY Light edits these):**
+- `src-tauri/src/main.rs`
+- `src-tauri/src/tts/cli.rs` (NEW)
+- `src-tauri/src/tts/mod.rs`
+- `src-tauri/src/tts/gemini_client.rs`
+- `src-tauri/src/agents/dispatcher.rs`
+- `src-tauri/src/agents/context_builder.rs`
+- `src-tauri/src/agents/skill.rs`
+- `src-tauri/src/project/workspace.rs`
+- `skills/cutcode-video-editor/SKILL.md`
+- `skills/cutcode-video-editor/references/voiceover-tts.md` (NEW)
+- `src/templates/agentGuide.ts`
+
+**Scope:**
+1. **Zero-Leak CLI Subcommand (`src-tauri/src/tts/cli.rs`, `main.rs`, `tts/mod.rs`, `gemini_client.rs`):**
+   - Early CLI intercept in `main.rs`: if `args[1] == "--tts-cli"`, run `anakot_lib::tts::cli::run_from_args(&args[2..])` and exit without launching the Tauri GUI.
+   - Supported flags:
+     - `--status` → prints `{"configured":bool,"source":"secrets_file"|"env"|"none"}` (ZERO key characters, not even masked!).
+     - `--project-root <dir>` (defaults to `.`)
+     - `--text <string>` OR `--text-file <path>` (UTF-8 file input for long multi-line / Khmer scripts)
+     - `--voice <Kore|Puck|Charon|Fenrir|Aoede|Leda|Orus|Zephyr>` (default `Kore`, case-insensitive)
+     - `--model <gemini-3.8-flash-lite-tts|gemini-3.8-flash-tts>` (default `gemini-3.8-flash-lite-tts`)
+     - `--style <string>` (optional `speech_metadata.style`)
+     - Explicitly reject `--api-key` / `-k` with a clear security error.
+   - Reuses the exact existing `tts::tts_synthesize` pipeline (SHA-256 cache, sentence chunking incl. Khmer `។`/`៕`, v1beta `response_format: { "type": "audio" }`, WAV stitching, 200 waveform peaks, shared daily quota tracking).
+   - Add a `scrub_secret(text, secret)` helper applied to all CLI error outputs and `gemini_client.rs` network/API error paths so an API key can never leak even in HTTP/reqwest diagnostics.
+   - Output clean single-line JSON on stdout: `{"ok":true,"audioPath":...,"relativePath":...,"durationSec":...,"waveformPeaks":[...],"cached":...,"chunksCount":...,"model":...,"voice":...}` or `{"ok":false,"error":...}` with non-zero exit code on failure.
+2. **Dispatcher & Context Integration (`dispatcher.rs`, `context_builder.rs`):**
+   - Pass `ANAKOT_CLI_BIN=<std::env::current_exe()>` into child agent runs in `dispatcher.rs`.
+   - When `secrets.json` holds a configured key, remove `GEMINI_API_KEY` from the child agent environment (`command.env_remove("GEMINI_API_KEY")`).
+   - Add a `## Voiceover / Gemini TTS` section to `.ai-editor/CONTEXT.md` reporting `Configured: yes/no` (never the key or masked key) and the exact `"$ANAKOT_CLI_BIN" --tts-cli` usage recipe.
+3. **Bundled Editing Skill (`skills/cutcode-video-editor/`, `skill.rs`, `agentGuide.ts`, `workspace.rs`):**
+   - Create `skills/cutcode-video-editor/references/voiceover-tts.md` covering: zero-leak rule (never read `secrets.json` or `GEMINI_API_KEY`), cleaning narration text (strip Markdown `#` headings, code fences, stage directions), Khmer & multilingual guidance, inline vocal tags, `--style`, `--text-file` for long scripts, placing the returned `.wav` onto an unlocked `voice` track (`stripType: "sound"`, `kind: "voice"`, `sourcePath: relativePath`, `duration: durationSec`, `waveformPeaks`, subtle `fadeIn`/`fadeOut`), syncing captions/B-roll to actual spoken duration, and guiding the user to Speech settings when unconfigured.
+   - Link `references/voiceover-tts.md` in `SKILL.md`, bundle it in `skill.rs` (`SKILL_FILES` now 8 files + `SKILL_PROMPT_PREAMBLE` + tests), and sync `agentGuide.ts` + `workspace.rs`.
+
+**Definition of Done (Task 5):**
+- `cargo test` passes 100% (including new unit tests in `tts::cli`, `gemini_client` secret scrubbing, `context_builder`, `skill`).
+- `cargo clippy --all-targets -- -D warnings` clean.
+- Live CLI test of `target/debug/anakot --tts-cli --status` and `--api-key` rejection verified.
+- Zero raw or masked key material in stdout/stderr/CONTEXT.md/SKILL.md.
+- Committed cleanly on `feat/ai-tts-skill-backend`.
+
+---
+
+### Task 6 — Misa (Frontend Developer): AI Voiceover UX & Prompt Hooks
+
+**Branch / Worktree:** `feat/ai-tts-skill-ui` (`../AiVideoEditor-misa`)
+
+**Owned Files (ONLY Misa edits these):**
+- `src/components/media/VoiceTab.tsx`
+- `src/components/media/__tests__/LeftAssetsRail.test.tsx`
+- `src/components/tts/SpeechModal.tsx`
+- `src/components/chat/ChatMessageList.tsx`
+- `src/components/chat/__tests__/AiChatPane.test.tsx`
+
+**Scope:**
+1. **`VoiceTab.tsx`:**
+   - Show live Gemini TTS key status (`ttsGetApiKeyStatus()`) — display a clean status badge ("Gemini TTS Ready — shared with AI Assistant · key stays private" when configured, or "Add Gemini API Key to enable Speech & AI Voiceover" when not). Never display the raw key.
+   - Add an **"Ask AI to Generate Voiceover"** button that prefills & focuses AI Chat (`requestAiPrompt`) with a clean prompt (e.g., *"Generate a natural voiceover using Charon for my script and place it on the Voice track"*).
+2. **`SpeechModal.tsx`:**
+   - Add a crisp one-line security note under the API key section noting that the saved key works for both manual Speech generation and the AI Assistant without ever being exposed to AI prompts or project files.
+3. **`ChatMessageList.tsx`:**
+   - Include a Voiceover starter prompt chip in the empty-state starter suggestions so users immediately discover AI voiceover generation.
+4. Update/add Vitest coverage in `LeftAssetsRail.test.tsx` and `AiChatPane.test.tsx`.
+
+**Definition of Done (Task 6):**
+- `npx tsc --noEmit`, `npx vitest run`, and `npm run build` all pass cleanly.
+- Committed cleanly on `feat/ai-tts-skill-ui`.
+
+---
+
+### Task 7 — Near (Tester & Reviewer): Zero-Leak Security & End-to-End Audit
+
+Audit both `feat/ai-tts-skill-backend` and `feat/ai-tts-skill-ui` specifically for **API key leakage** (argv, stdout, stderr, error messages, `CONTEXT.md`, `SKILL.md`, `project.json`, child env, frontend DOM) plus end-to-end functional correctness of `anakot --tts-cli` (status, cache hit, `--text-file` with Khmer UTF-8, error paths, key scrubbing). Write verdict to `REVIEW.md`.
+

@@ -350,6 +350,10 @@ export interface TemplateMeta {
   source?: string;
   propSchema: PropSchemaField[];
   tags?: string[];
+  /** Recommended aspect ratios for this template, e.g. `["16:9", "9:16"]`. */
+  aspectRatios?: string[];
+  /** Optional preview thumbnail path (relative to the project or a data URL). */
+  previewThumbnail?: string;
 }
 
 export interface Clip {

@@ -1,12 +1,15 @@
 //! AI coding agent provider metadata, CLI adapters and binary auto-detection.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::models::agent::{AiModelInfo, AiProviderId, AiProviderInfo};
+
+use super::pty_manager;
 
 /// Stable provider order used by detection results and the UI.
 pub const PROVIDER_ORDER: [AiProviderId; 4] = [
@@ -16,9 +19,13 @@ pub const PROVIDER_ORDER: [AiProviderId; 4] = [
     AiProviderId::OpenCode,
 ];
 
-const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(600);
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
 const AUTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-const MODEL_LIST_TIMEOUT: Duration = Duration::from_millis(5000);
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_millis(20_000);
+/// Maximum captured bytes per probe pipe (model catalogs can exceed 4 KB).
+const MAX_PIPE_BYTES: usize = 64 * 1024;
+/// Live model-catalog results are cached in-memory for five minutes.
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 pub fn provider_ids() -> [AiProviderId; 4] {
     PROVIDER_ORDER
@@ -185,35 +192,52 @@ fn static_models(id: AiProviderId) -> Vec<AiModelInfo> {
             model(
                 "sonnet",
                 "Claude Sonnet",
-                "Balanced speed and quality",
+                "Latest Claude Sonnet alias",
                 true,
             ),
-            model("opus", "Claude Opus", "Most capable for complex edits", false),
-            model("haiku", "Claude Haiku", "Fastest for quick tweaks", false),
+            model("opus", "Claude Opus", "Latest Claude Opus alias", false),
+            model("fable", "Claude Fable", "Latest Claude Fable alias", false),
+            model("haiku", "Claude Haiku", "Fastest Claude Haiku alias", false),
         ],
         AiProviderId::Codex => vec![
             model(
-                "gpt-5-codex",
-                "GPT-5 Codex",
-                "Codex-optimized GPT-5",
+                "gpt-5.3-codex",
+                "GPT-5.3 Codex",
+                "Codex-optimized GPT-5.3",
                 true,
             ),
-            model("gpt-5", "GPT-5", "OpenAI GPT-5", false),
-            model("o3", "o3", "OpenAI o3 reasoning", false),
-            model("o4-mini", "o4-mini", "Fast OpenAI o4-mini", false),
+            model(
+                "gpt-5.3-codex-spark",
+                "GPT-5.3 Codex Spark",
+                "Fast Codex-optimized GPT-5.3",
+                false,
+            ),
+            model("gpt-5.4", "GPT-5.4", "OpenAI GPT-5.4", false),
+            model("gpt-5.4-pro", "GPT-5.4 Pro", "OpenAI GPT-5.4 Pro", false),
         ],
         AiProviderId::Agy => vec![
             model(
-                "gemini-3-pro",
-                "Gemini 3 Pro",
-                "Google Gemini 3 Pro",
+                "gemini-4-neon-high",
+                "Gemini 4 Neon (High)",
+                "Google Gemini 4 Neon (High)",
                 true,
             ),
-            model("gemini-3-flash", "Gemini 3 Flash", "Fast Google Gemini 3 Flash", false),
             model(
-                "claude-sonnet-4-5",
-                "Claude Sonnet 4.5",
-                "Anthropic Claude Sonnet 4.5",
+                "gemini-helium-high",
+                "Gemini Helium (High)",
+                "Google Gemini Helium (High)",
+                false,
+            ),
+            model(
+                "claude-sonnet-5-5-high",
+                "Claude Sonnet 5.5 (High)",
+                "Anthropic Claude Sonnet 5.5 (High)",
+                false,
+            ),
+            model(
+                "claude-opus-5-5-high",
+                "Claude Opus 5.5 (High)",
+                "Anthropic Claude Opus 5.5 (High)",
                 false,
             ),
         ],
@@ -252,6 +276,7 @@ fn mark_first_recommended(models: &mut [AiModelInfo]) {
 
 fn parse_agy_models(stdout: &str) -> Vec<AiModelInfo> {
     let mut models = Vec::new();
+    let mut seen = HashSet::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || !trimmed.contains('\t') {
@@ -261,7 +286,7 @@ fn parse_agy_models(stdout: &str) -> Vec<AiModelInfo> {
             continue;
         };
         let id = id.trim();
-        if id.is_empty() {
+        if id.is_empty() || !seen.insert(id.to_string()) {
             continue;
         }
         let label = label.trim();
@@ -282,6 +307,7 @@ fn parse_agy_models(stdout: &str) -> Vec<AiModelInfo> {
 
 fn parse_opencode_models(stdout: &str) -> Vec<AiModelInfo> {
     let mut models = Vec::new();
+    let mut seen = HashSet::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty()
@@ -290,14 +316,40 @@ fn parse_opencode_models(stdout: &str) -> Vec<AiModelInfo> {
         {
             continue;
         }
-        let (provider, model_name) = trimmed.split_once('/').unwrap_or(("opencode", trimmed));
-        if model_name.is_empty() {
+        // Require a non-empty `provider/model[#variant]` id. Single tokens and
+        // absolute/leading-slash paths are log noise, not model catalog rows.
+        let Some((provider, model_part)) = trimmed.split_once('/') else {
+            continue;
+        };
+        if provider.is_empty() || model_part.is_empty() || model_part.starts_with('/') {
             continue;
         }
+        let (base_name, variant) = match model_part.split_once('#') {
+            Some((base, variant)) => {
+                if base.is_empty() || variant.is_empty() || variant.contains('#') {
+                    continue;
+                }
+                (base, variant)
+            }
+            None => (model_part, ""),
+        };
+        if base_name.is_empty() || base_name.ends_with('#') || !seen.insert(trimmed.to_string()) {
+            continue;
+        }
+        let label = if variant.is_empty() {
+            base_name.to_string()
+        } else {
+            format!("{base_name} ({variant})")
+        };
+        let hint = if variant.is_empty() {
+            format!("{provider} via OpenCode")
+        } else {
+            format!("{provider} via OpenCode · variant {variant}")
+        };
         models.push(AiModelInfo {
             id: trimmed.to_string(),
-            label: model_name.to_string(),
-            hint: Some(format!("{provider} via OpenCode")),
+            label,
+            hint: Some(hint),
             recommended: false,
         });
     }
@@ -305,13 +357,98 @@ fn parse_opencode_models(stdout: &str) -> Vec<AiModelInfo> {
     models
 }
 
-/// List models offered by a provider. Providers with a model-listing command
-/// (`agy models`, `opencode models`) are queried live; the rest use the
-/// curated catalog. Always returns at least the static catalog on failure.
-pub fn list_models(id: AiProviderId, custom_binary_path: Option<&str>) -> Vec<AiModelInfo> {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ModelCacheKey {
+    id: AiProviderId,
+    binary: String,
+}
+
+struct ModelCacheEntry {
+    fetched_at: Instant,
+    models: Vec<AiModelInfo>,
+}
+
+struct ModelCatalogCache {
+    ttl: Duration,
+    entries: HashMap<ModelCacheKey, ModelCacheEntry>,
+}
+
+impl ModelCatalogCache {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn get(&self, key: &ModelCacheKey, now: Instant) -> Option<Vec<AiModelInfo>> {
+        let entry = self.entries.get(key)?;
+        if now.saturating_duration_since(entry.fetched_at) < self.ttl {
+            Some(entry.models.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert(&mut self, key: ModelCacheKey, models: Vec<AiModelInfo>, now: Instant) {
+        self.entries.retain(|_, entry| {
+            now.saturating_duration_since(entry.fetched_at) < self.ttl
+        });
+        self.entries.insert(
+            key,
+            ModelCacheEntry {
+                fetched_at: now,
+                models,
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+static MODEL_CACHE: OnceLock<Mutex<ModelCatalogCache>> = OnceLock::new();
+
+fn model_cache() -> &'static Mutex<ModelCatalogCache> {
+    MODEL_CACHE.get_or_init(|| Mutex::new(ModelCatalogCache::new(MODEL_CACHE_TTL)))
+}
+
+fn lock_cache(
+    cache: &Mutex<ModelCatalogCache>,
+) -> std::sync::MutexGuard<'_, ModelCatalogCache> {
+    cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn model_cache_key(id: AiProviderId, custom_binary_path: Option<&str>) -> ModelCacheKey {
+    let binary = custom_binary_path
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("custom:{value}"))
+        .or_else(|| {
+            resolve_binary(id, None)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| format!("missing:{}", binary_name(id)));
+    ModelCacheKey { id, binary }
+}
+
+struct FetchedModels {
+    models: Vec<AiModelInfo>,
+    /// True only when the models came from a successful, non-empty live CLI probe.
+    live: bool,
+}
+
+fn fetch_models(id: AiProviderId, custom_binary_path: Option<&str>) -> FetchedModels {
     let binary = match resolve_binary(id, custom_binary_path) {
         Ok(path) => path,
-        Err(_) => return static_models(id),
+        Err(_) => {
+            return FetchedModels {
+                models: static_models(id),
+                live: false,
+            };
+        }
     };
     let dynamic = match id {
         AiProviderId::Agy => run_probe(&binary, &["models"], MODEL_LIST_TIMEOUT)
@@ -325,10 +462,62 @@ pub fn list_models(id: AiProviderId, custom_binary_path: Option<&str>) -> Vec<Ai
         AiProviderId::Claude | AiProviderId::Codex => Vec::new(),
     };
     if dynamic.is_empty() {
-        static_models(id)
+        FetchedModels {
+            models: static_models(id),
+            live: false,
+        }
     } else {
-        dynamic
+        FetchedModels {
+            models: dynamic,
+            live: true,
+        }
     }
+}
+
+fn list_models_with_cache(
+    cache: &Mutex<ModelCatalogCache>,
+    id: AiProviderId,
+    custom_binary_path: Option<&str>,
+    force_refresh: bool,
+) -> Vec<AiModelInfo> {
+    let key = model_cache_key(id, custom_binary_path);
+    if !force_refresh {
+        let guard = lock_cache(cache);
+        if let Some(models) = guard.get(&key, Instant::now()) {
+            return models;
+        }
+    }
+    let fetched = fetch_models(id, custom_binary_path);
+    // Only cache successful live catalogs. Failed/empty probes and static
+    // fallbacks must recover as soon as auth/network/binary state changes.
+    if fetched.live && !fetched.models.is_empty() {
+        let mut guard = lock_cache(cache);
+        guard.insert(key, fetched.models.clone(), Instant::now());
+    }
+    fetched.models
+}
+
+/// Clear the in-memory model catalog cache (e.g. after an account change).
+pub fn clear_model_cache() {
+    let mut guard = lock_cache(model_cache());
+    guard.clear();
+}
+
+/// List models offered by a provider. Providers with a model-listing command
+/// (`agy models`, `opencode models`) are queried live and cached for five
+/// minutes; the rest use the curated catalog. Always returns at least the
+/// static catalog on failure.
+pub fn list_models(id: AiProviderId, custom_binary_path: Option<&str>) -> Vec<AiModelInfo> {
+    list_models_with_cache(model_cache(), id, custom_binary_path, false)
+}
+
+/// Same as [`list_models`], optionally bypassing the five-minute TTL cache.
+pub fn list_models_with_refresh(
+    id: AiProviderId,
+    custom_binary_path: Option<&str>,
+    force_refresh: bool,
+) -> Vec<AiModelInfo> {
+    list_models_with_cache(model_cache(), id, custom_binary_path, force_refresh)
 }
 
 fn resolve_custom_path(custom: &str) -> Option<PathBuf> {
@@ -371,12 +560,39 @@ pub fn resolve_binary(id: AiProviderId, custom_binary_path: Option<&str>) -> Res
     }
 }
 
-/// Detect all providers in stable order without ever panicking on missing binaries.
+/// Detect all providers concurrently in stable order without ever panicking on
+/// missing binaries. Each provider is probed on its own thread so detection is
+/// bounded by the slowest single CLI (not the sum of all four).
 pub fn detect_providers(custom_paths: Option<&HashMap<String, String>>) -> Vec<AiProviderInfo> {
-    PROVIDER_ORDER
-        .iter()
-        .map(|&id| detect_provider(id, custom_paths))
-        .collect()
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = PROVIDER_ORDER
+            .iter()
+            .map(|&id| scope.spawn(move || detect_provider(id, custom_paths)))
+            .collect();
+        handles
+            .into_iter()
+            .enumerate()
+            .map(|(index, handle)| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| unavailable_provider(PROVIDER_ORDER[index]))
+            })
+            .collect()
+    })
+}
+
+fn unavailable_provider(id: AiProviderId) -> AiProviderInfo {
+    AiProviderInfo {
+        id,
+        display_name: display_name(id).to_string(),
+        binary_name: binary_name(id).to_string(),
+        resolved_path: None,
+        available: false,
+        version: None,
+        install_hint: Some(install_hint(id).to_string()),
+        authenticated: None,
+        auth_hint: None,
+    }
 }
 
 fn custom_path_for(
@@ -451,13 +667,17 @@ struct ProbeOutput {
 }
 
 fn run_probe(path: &Path, args: &[&str], timeout: Duration) -> Option<ProbeOutput> {
-    let mut child = Command::new(path)
+    let mut command = Command::new(path);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped());
+    // Own process group so timeout/exit cleanup also kills grandchildren
+    // that would otherwise hold stdout/stderr pipes open forever.
+    pty_manager::configure_new_process_group(&mut command);
+    let mut child = command.spawn().ok()?;
+    let pid = child.id();
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -474,14 +694,20 @@ fn run_probe(path: &Path, args: &[&str], timeout: Duration) -> Option<ProbeOutpu
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => break,
         }
+    }
+
+    // Terminate every descendant in the probe's process group (both on timeout
+    // and after the leader exits) before joining the pipe reader threads.
+    pty_manager::terminate_process_group(pid);
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     let stdout = stdout_thread.join().unwrap_or_default();
@@ -519,16 +745,33 @@ fn read_pipe(pipe: Option<impl Read>) -> String {
         return String::new();
     };
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 512];
+    let mut chunk = [0u8; 4096];
+    let mut truncated = false;
     loop {
         match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => {
-                if buf.len() < 4096 {
-                    let remaining = 4096 - buf.len();
-                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                let remaining = MAX_PIPE_BYTES.saturating_sub(buf.len());
+                if remaining > 0 {
+                    let take = n.min(remaining);
+                    buf.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
                 }
             }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if truncated {
+        // Drop the incomplete trailing line so a mid-line/mid-UTF-8 cut can
+        // never be parsed into a bogus model id.
+        match buf.iter().rposition(|&byte| byte == b'\n') {
+            Some(last_newline) => buf.truncate(last_newline + 1),
+            None => buf.clear(),
         }
     }
     String::from_utf8_lossy(&buf).into_owned()
@@ -746,14 +989,14 @@ mod tests {
             vec!["exec", "--json", "--model", "gpt-5-codex", "edit"]
         );
         assert_eq!(
-            build_prompt_args_with_model(AiProviderId::Agy, "edit", Some("gemini-3-pro")),
+            build_prompt_args_with_model(AiProviderId::Agy, "edit", Some("gemini-4-neon-high")),
             vec![
                 "--output-format",
                 "stream-json",
                 "--mode",
                 "accept-edits",
                 "--model",
-                "gemini-3-pro",
+                "gemini-4-neon-high",
                 "--print=edit",
             ]
         );
@@ -973,6 +1216,378 @@ mod tests {
         assert!(fallback.len() >= 3);
         assert_eq!(fallback[0].id, "sonnet");
         assert!(fallback[0].recommended);
+    }
+
+    #[test]
+    fn opencode_variants_and_static_fallbacks_are_understood() {
+        let variants = parse_opencode_models(
+            "Fetching models...\nopencode/deepseek-v4.1-flash-free#max\nopencode/deepseek-v4.1-flash-free#high\nopencode/deepseek-v4.1-flash-free#max\nhttps://example.com/model\n",
+        );
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].id, "opencode/deepseek-v4.1-flash-free#max");
+        assert_eq!(variants[0].label, "deepseek-v4.1-flash-free (max)");
+        assert!(variants[0]
+            .hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("variant max"));
+        assert!(variants[0].recommended);
+        assert_eq!(variants[1].id, "opencode/deepseek-v4.1-flash-free#high");
+
+        assert_eq!(
+            build_prompt_args_with_model(
+                AiProviderId::OpenCode,
+                "edit",
+                Some("opencode/deepseek-v4.1-flash-free#high"),
+            ),
+            vec![
+                "run",
+                "--format",
+                "json",
+                "--auto",
+                "--model",
+                "opencode/deepseek-v4.1-flash-free#high",
+                "edit",
+            ]
+        );
+
+        let claude = static_models(AiProviderId::Claude);
+        let claude_ids: Vec<&str> = claude.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(claude_ids[0], "sonnet");
+        assert!(claude_ids.contains(&"fable"));
+        assert!(claude[0].recommended);
+
+        let codex = static_models(AiProviderId::Codex);
+        assert!(codex
+            .iter()
+            .any(|m| m.id == "gpt-5.3-codex" && m.recommended));
+        assert!(codex.iter().any(|m| m.id == "gpt-5.4"));
+
+        let agy = static_models(AiProviderId::Agy);
+        let agy_ids: Vec<&str> = agy.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(agy_ids[0], "gemini-4-neon-high");
+        assert!(agy[0].recommended);
+        assert!(agy_ids.contains(&"gemini-helium-high"));
+        assert!(agy_ids.contains(&"claude-sonnet-5-5-high"));
+        assert!(!agy_ids.iter().any(|id| id.starts_with("gemini-3")));
+    }
+
+    #[test]
+    fn model_parsers_reject_noise_and_deduplicate_ids() {
+        let opencode = parse_opencode_models(
+            "Loading...\n\
+             /home/user/.config/opencode/config.json\n\
+             opencode/model#\n\
+             opencode/model\n\
+             opencode/model\n\
+             opencode/model#max\n\
+             opencode/model#max\n\
+             opencode//bad\n\
+             opencode/model#max#extra\n\
+             openremote/anthropic/claude-sonnet-4-5\n\
+             openremote/anthropic/claude-sonnet-4-5\n",
+        );
+        let ids: Vec<&str> = opencode.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "opencode/model",
+                "opencode/model#max",
+                "openremote/anthropic/claude-sonnet-4-5",
+            ]
+        );
+        assert!(opencode[0].recommended);
+        assert_eq!(opencode[0].hint.as_deref(), Some("opencode via OpenCode"));
+        assert_eq!(
+            opencode[1].label,
+            "model (max)"
+        );
+
+        let agy = parse_agy_models(
+            "Fetching available models...\n\
+             gemini-4-neon-high\tGemini Neon (High)\n\
+             gemini-4-neon-high\tDuplicate Label\n\
+             gemini-helium-high\tGemini Helium (High)\n\
+             gemini-helium-high\tAgain\n",
+        );
+        let ids: Vec<&str> = agy.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["gemini-4-neon-high", "gemini-helium-high"]);
+        assert_eq!(agy[0].label, "Gemini Neon (High)");
+        assert!(agy[0].recommended);
+    }
+
+    #[test]
+    fn read_pipe_reads_large_model_catalogs_up_to_64kb() {
+        let catalog = "model-line\n".repeat(2500); // ~27.5 KB
+        let read = read_pipe(Some(catalog.as_bytes()));
+        assert_eq!(read.len(), catalog.len());
+    }
+
+    #[test]
+    fn read_pipe_drops_incomplete_trailing_line_when_capped() {
+        let line = "opencode/model-long-enough-to-fill-the-pipe\n";
+        let mut oversized = String::new();
+        while oversized.len() <= MAX_PIPE_BYTES + line.len() {
+            oversized.push_str(line);
+        }
+        let capped = read_pipe(Some(oversized.as_bytes()));
+        assert!(capped.len() <= MAX_PIPE_BYTES);
+        assert!(capped.ends_with('\n'));
+        assert!(capped.lines().all(|row| row == line.trim_end()));
+        let parsed = parse_opencode_models(&capped);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "opencode/model-long-enough-to-fill-the-pipe");
+
+        // A multi-byte character split across the byte cap never leaks a
+        // replacement char or partial line into the parsed catalog.
+        let mut unicode_overflow = String::new();
+        let unit = "opencode/model\n";
+        while unicode_overflow.len() + unit.len() < MAX_PIPE_BYTES - 8 {
+            unicode_overflow.push_str(unit);
+        }
+        while unicode_overflow.len() < MAX_PIPE_BYTES - 1 {
+            unicode_overflow.push('a');
+        }
+        unicode_overflow.push('—');
+        unicode_overflow.push_str("\nopencode/after\n");
+        let capped = read_pipe(Some(unicode_overflow.as_bytes()));
+        assert!(capped.len() <= MAX_PIPE_BYTES);
+        assert!(!capped.contains('\u{FFFD}'));
+        assert!(capped.ends_with("opencode/model\n"));
+        assert!(parse_opencode_models(&capped)
+            .iter()
+            .all(|model| model.id == "opencode/model"));
+
+        let no_newline = "x".repeat(MAX_PIPE_BYTES + 4096);
+        assert_eq!(read_pipe(Some(no_newline.as_bytes())), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_cache_never_caches_static_or_failed_fetches() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let counter = temp.path().join("calls.txt");
+        let fail_flag = temp.path().join("fail.flag");
+        std::fs::write(&fail_flag, "1").unwrap();
+        let script = temp.path().join("fake-opencode");
+        let body = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo x >> '{}'; if [ -f '{}' ]; then exit 1; fi; echo 'opencode/live-model'; exit 0; fi\nexit 0\n",
+            counter.display(),
+            fail_flag.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let path = script.to_string_lossy().into_owned();
+        let calls = || {
+            std::fs::read_to_string(&counter)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        let cache = Mutex::new(ModelCatalogCache::new(Duration::from_secs(300)));
+        let failed = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert!(!failed.iter().any(|model| model.id == "opencode/live-model"));
+        assert_eq!(calls(), 1);
+        assert!(cache.lock().unwrap().entries.is_empty());
+
+        let failed_again = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(failed_again, failed);
+        assert_eq!(calls(), 2, "failed probe must not be cached");
+        assert!(cache.lock().unwrap().entries.is_empty());
+
+        std::fs::remove_file(&fail_flag).unwrap();
+        let live = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "opencode/live-model");
+        assert_eq!(calls(), 3);
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
+
+        let cached = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(cached, live);
+        assert_eq!(calls(), 3);
+
+        // Missing binaries also yield uncached static fallbacks.
+        let missing_cache = Mutex::new(ModelCatalogCache::new(Duration::from_secs(300)));
+        let first = list_models_with_cache(
+            &missing_cache,
+            AiProviderId::Agy,
+            Some("/definitely/missing/agy"),
+            false,
+        );
+        let second = list_models_with_cache(
+            &missing_cache,
+            AiProviderId::Agy,
+            Some("/definitely/missing/agy"),
+            false,
+        );
+        assert_eq!(first, second);
+        assert_eq!(first[0].id, "gemini-4-neon-high");
+        assert!(missing_cache.lock().unwrap().entries.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_probe_kills_process_group_and_never_hangs_on_grandchildren() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let make_script = |name: &str, body: &str| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+            path
+        };
+
+        // Timeout path: foreground + background grandchildren hold pipes open.
+        let hanging = make_script(
+            "hanging-wrapper",
+            "#!/bin/sh\nsleep 30 &\nsleep 30\n",
+        );
+        let started = Instant::now();
+        let result = run_probe(&hanging, &["--version"], Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        assert!(result.is_none());
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "run_probe hung for {elapsed:?} on orphaned pipe holders"
+        );
+
+        // Normal-exit path: a background grandchild must not hold joins open.
+        let lingering = make_script(
+            "lingering-wrapper",
+            "#!/bin/sh\nsleep 30 &\nexit 0\n",
+        );
+        let started = Instant::now();
+        let result = run_probe(&lingering, &["--version"], Duration::from_secs(5));
+        let elapsed = started.elapsed();
+        assert!(
+            result.is_some_and(|output| output.success),
+            "wrapper should finish successfully"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "run_probe hung for {elapsed:?} waiting on orphaned pipes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_cache_respects_ttl_and_force_refresh() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let counter = temp.path().join("calls.txt");
+        let script = temp.path().join("fake-opencode");
+        let body = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo x >> '{}'; echo 'opencode/model-a'; echo 'opencode/model-b#high'; exit 0; fi\nexit 0\n",
+            counter.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let path = script.to_string_lossy().into_owned();
+
+        let cache = Mutex::new(ModelCatalogCache::new(Duration::from_millis(60)));
+        let first = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[1].id, "opencode/model-b#high");
+        let calls = || std::fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(calls(), 1);
+
+        let cached = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(cached, first);
+        assert_eq!(calls(), 1);
+
+        let forced = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            true,
+        );
+        assert_eq!(forced, first);
+        assert_eq!(calls(), 2);
+
+        std::thread::sleep(Duration::from_millis(90));
+        let refreshed = list_models_with_cache(
+            &cache,
+            AiProviderId::OpenCode,
+            Some(path.as_str()),
+            false,
+        );
+        assert_eq!(refreshed, first);
+        assert_eq!(calls(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_providers_probes_all_clis_in_parallel() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut custom = HashMap::new();
+        for id in PROVIDER_ORDER {
+            let script = temp.path().join(format!("fake-{}", provider_key(id)));
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nsleep 0.3\nif [ \"$1\" = \"--version\" ]; then echo 'fake 1.0.0'; exit 0; fi\nif [ \"$2\" = \"status\" ]; then echo '{\"loggedIn\":true}'; exit 0; fi\nexit 0\n",
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+            custom.insert(
+                provider_key(id).to_string(),
+                script.to_string_lossy().into_owned(),
+            );
+        }
+
+        let started = Instant::now();
+        let providers = detect_providers(Some(&custom));
+        let elapsed = started.elapsed();
+        assert_eq!(providers.len(), 4);
+        assert!(providers.iter().all(|provider| provider.available));
+        // Sequential probing would take ~2.4s (4 providers x 2 probes x 0.3s).
+        assert!(
+            elapsed < Duration::from_millis(1800),
+            "parallel detection took {elapsed:?}"
+        );
     }
 
     #[test]

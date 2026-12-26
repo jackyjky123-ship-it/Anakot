@@ -44,6 +44,7 @@ import {
   type TtsSynthesizeResponse,
 } from "../tts";
 import { tauriBridge, isTauriRuntime } from "../../lib/tauriBridge";
+import { generateAgentGuide } from "../../templates/agentGuide";
 
 describe("Canonical Data Contracts", () => {
   it("pins exact track kinds, easings, AI providers, and Gemini 3.8 TTS constants", () => {
@@ -342,9 +343,13 @@ describe("Canonical Data Contracts", () => {
           id: "kinetic-lower-third",
           name: "Kinetic Lower Third",
           description: "Title + subtitle lower third",
+          category: "Lower Thirds",
           defaultDuration: 4,
           modulePath: "motion/kinetic-lower-third.ts",
           propSchema: [propField],
+          tags: ["lower-third", "title"],
+          aspectRatios: ["16:9", "9:16"],
+          previewThumbnail: "templates/kinetic-lower-third.png",
         },
       ],
       createdAt: "2026-12-14T00:00:00Z",
@@ -354,6 +359,31 @@ describe("Canonical Data Contracts", () => {
     const parsed = JSON.parse(JSON.stringify(manifest)) as ProjectManifest;
     expect(parsed).toEqual(manifest);
     expect(parsed.clips[0].keyframes?.opacity?.[1].easing).toBe("spring");
+    expect(parsed.templates[0].category).toBe("Lower Thirds");
+    expect(parsed.templates[0].aspectRatios).toEqual(["16:9", "9:16"]);
+    expect(parsed.templates[0].previewThumbnail).toBe(
+      "templates/kinetic-lower-third.png",
+    );
+  });
+
+  it("syncs the agent guide with the editorial skill, templates, and reference blueprint", () => {
+    const guide = generateAgentGuide("Skill Sync Project");
+    for (const needle of [
+      "## Editorial craft",
+      "Hook in the first 3 seconds",
+      "J-cuts and L-cuts",
+      "B-roll",
+      "title-safe margins",
+      "## Choosing a template",
+      "aspectRatios",
+      "previewThumbnail",
+      "## Reference video blueprint",
+      ".ai-editor/reference_frames/",
+      "## Available Templates",
+      "## Reference Video Blueprint",
+    ]) {
+      expect(guide).toContain(needle);
+    }
   });
 
   it("validates agent and TTS contracts plus non-Tauri browser/jsdom safe bridge fallbacks", async () => {
@@ -404,6 +434,30 @@ describe("Canonical Data Contracts", () => {
     const models = await tauriBridge.listAiModels("claude");
     expect(models.length).toBeGreaterThan(0);
     expect(models[0]).toMatchObject({ id: "sonnet", recommended: true });
+    expect(models.some((model) => model.id === "fable")).toBe(true);
+    const forcedModels = await tauriBridge.listAiModels("codex", undefined, true);
+    expect(forcedModels[0]).toMatchObject({
+      id: "gpt-5.3-codex",
+      recommended: true,
+    });
+    expect(forcedModels.some((model) => model.id === "gpt-5.4")).toBe(true);
+    const agyModels = await tauriBridge.listAiModels("agy");
+    expect(agyModels[0]).toMatchObject({
+      id: "gemini-4-neon-high",
+      recommended: true,
+    });
+    expect(agyModels.some((model) => model.id === "claude-sonnet-5-5-high")).toBe(
+      true
+    );
+    expect(agyModels.some((model) => model.id.startsWith("gemini-3"))).toBe(
+      false
+    );
+    await expect(
+      tauriBridge.startProviderLogin({
+        sessionId: "login-1",
+        providerId: "claude",
+      }),
+    ).resolves.toBeUndefined();
 
     const ttsRes: TtsSynthesizeResponse = await tauriBridge.ttsSynthesize(ttsReq);
     expect(ttsRes.model).toBe("gemini-3.8-flash-lite-tts");

@@ -23,22 +23,44 @@ export interface AiModelOption {
 export const AI_MODEL_OPTIONS: Record<AiProviderId, readonly AiModelOption[]> = {
   claude: [
     { id: "", label: "CLI default", hint: "Use Claude Code's configured default" },
-    { id: "sonnet", label: "Claude Sonnet", hint: "Claude Code sonnet alias" },
-    { id: "opus", label: "Claude Opus", hint: "Claude Code opus alias" },
-    { id: "haiku", label: "Claude Haiku", hint: "Claude Code haiku alias" },
+    { id: "sonnet", label: "Claude Sonnet", hint: "Latest Claude Sonnet alias" },
+    { id: "opus", label: "Claude Opus", hint: "Latest Claude Opus alias" },
+    { id: "fable", label: "Claude Fable", hint: "Latest Claude Fable alias" },
+    { id: "haiku", label: "Claude Haiku", hint: "Fastest Claude Haiku alias" },
   ],
   codex: [
     { id: "", label: "CLI default", hint: "Use Codex's configured default" },
-    { id: "gpt-5-codex", label: "GPT-5 Codex", hint: "Codex-optimized GPT-5" },
-    { id: "gpt-5", label: "GPT-5", hint: "OpenAI GPT-5" },
-    { id: "o3", label: "o3", hint: "OpenAI o3" },
-    { id: "o4-mini", label: "o4-mini", hint: "OpenAI o4-mini" },
+    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex", hint: "Codex-optimized GPT-5.3" },
+    {
+      id: "gpt-5.3-codex-spark",
+      label: "GPT-5.3 Codex Spark",
+      hint: "Fast Codex-optimized GPT-5.3",
+    },
+    { id: "gpt-5.4", label: "GPT-5.4", hint: "OpenAI GPT-5.4" },
+    { id: "gpt-5.4-pro", label: "GPT-5.4 Pro", hint: "OpenAI GPT-5.4 Pro" },
   ],
   agy: [
     { id: "", label: "CLI default", hint: "Use Antigravity's configured default" },
-    { id: "gemini-3-pro", label: "Gemini 3 Pro", hint: "Google Gemini 3 Pro" },
-    { id: "gemini-3-flash", label: "Gemini 3 Flash", hint: "Google Gemini 3 Flash" },
-    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", hint: "Anthropic Claude Sonnet 4.5" },
+    {
+      id: "gemini-4-neon-high",
+      label: "Gemini 4 Neon (High)",
+      hint: "Google Gemini 4 Neon (High)",
+    },
+    {
+      id: "gemini-helium-high",
+      label: "Gemini Helium (High)",
+      hint: "Google Gemini Helium (High)",
+    },
+    {
+      id: "claude-sonnet-5-5-high",
+      label: "Claude Sonnet 5.5 (High)",
+      hint: "Anthropic Claude Sonnet 5.5 (High)",
+    },
+    {
+      id: "claude-opus-5-5-high",
+      label: "Claude Opus 5.5 (High)",
+      hint: "Anthropic Claude Opus 5.5 (High)",
+    },
   ],
   opencode: [
     { id: "", label: "CLI default", hint: "Use OpenCode's configured default" },

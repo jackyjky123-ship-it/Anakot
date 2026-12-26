@@ -125,15 +125,22 @@ To use a built-in template in a project:
       "options": ["left", "center", "right"]
     }
   ],
-  "tags": ["stat", "counter", "custom"]
+  "tags": ["stat", "counter", "custom"],
+  "aspectRatios": ["16:9", "9:16", "1:1"],
+  "previewThumbnail": "templates/custom-stat-card.png"
 }
 ```
 
 Fields:
 
 - `id`, `name`, `description`, `defaultDuration` (seconds) are required.
-- `category`, `modulePath`, `source`, `tags` are optional; `propSchema` defaults
-  to `[]`.
+- `category`, `modulePath`, `source`, `tags`, `aspectRatios` (e.g.
+  `["16:9", "9:16"]`), and `previewThumbnail` (project-relative path or data
+  URL) are optional; `propSchema` defaults to `[]`. All new metadata fields are
+  additive and legacy templates without them stay valid.
+- Each template in `project.json.templates[]` is listed in
+  `.ai-editor/CONTEXT.md` under `## Available Templates` with its category,
+  tags, aspect ratios, preview thumbnail, module path, and prop schema.
 - `PropSchemaField`: `key`, `label`, `type` (`"text" | "color" | "number" |
   "boolean" | "select"`), `defaultValue` (string/number/boolean), optional
   `min`, `max`, `step`, `options` (for `select`), `keyframable` (boolean).

@@ -70,23 +70,33 @@ fn default_shell_program() -> String {
 }
 
 #[tauri::command]
-pub fn detect_ai_providers(
+pub async fn detect_ai_providers(
     custom_paths: Option<HashMap<String, String>>,
 ) -> Result<Vec<AiProviderInfo>, String> {
-    Ok(providers::detect_providers(custom_paths.as_ref()))
+    tokio::task::spawn_blocking(move || {
+        Ok(providers::detect_providers(custom_paths.as_ref()))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Models offered by a provider account. Queries the live CLI catalog when the
 /// provider supports it and falls back to the curated catalog otherwise.
 #[tauri::command]
-pub fn list_ai_models(
+pub async fn list_ai_models(
     provider_id: AiProviderId,
     custom_binary_path: Option<String>,
+    force_refresh: Option<bool>,
 ) -> Result<Vec<AiModelInfo>, String> {
-    Ok(providers::list_models(
-        provider_id,
-        custom_binary_path.as_deref(),
-    ))
+    tokio::task::spawn_blocking(move || {
+        Ok(providers::list_models_with_refresh(
+            provider_id,
+            custom_binary_path.as_deref(),
+            force_refresh.unwrap_or(false),
+        ))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Start the provider's guided account sign-in inside a hidden PTY. The UI
@@ -125,6 +135,7 @@ pub fn agent_provider_login(
             let _ = output_app.emit(EVENT_AGENT_PTY_OUTPUT, event);
         },
         move |event| {
+            providers::clear_model_cache();
             let _ = exit_app.emit(EVENT_AGENT_PTY_EXIT, event);
         },
     )

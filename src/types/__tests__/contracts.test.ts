@@ -441,6 +441,17 @@ describe("Canonical Data Contracts", () => {
       recommended: true,
     });
     expect(forcedModels.some((model) => model.id === "gpt-5.4")).toBe(true);
+    const agyModels = await tauriBridge.listAiModels("agy");
+    expect(agyModels[0]).toMatchObject({
+      id: "gemini-4-neon-high",
+      recommended: true,
+    });
+    expect(agyModels.some((model) => model.id === "claude-sonnet-5-5-high")).toBe(
+      true
+    );
+    expect(agyModels.some((model) => model.id.startsWith("gemini-3"))).toBe(
+      false
+    );
     await expect(
       tauriBridge.startProviderLogin({
         sessionId: "login-1",

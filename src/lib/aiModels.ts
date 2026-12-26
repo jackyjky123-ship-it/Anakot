@@ -41,9 +41,26 @@ export const AI_MODEL_OPTIONS: Record<AiProviderId, readonly AiModelOption[]> = 
   ],
   agy: [
     { id: "", label: "CLI default", hint: "Use Antigravity's configured default" },
-    { id: "gemini-3-pro", label: "Gemini 3 Pro", hint: "Google Gemini 3 Pro" },
-    { id: "gemini-3-flash", label: "Gemini 3 Flash", hint: "Google Gemini 3 Flash" },
-    { id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", hint: "Anthropic Claude Sonnet 4.5" },
+    {
+      id: "gemini-4-neon-high",
+      label: "Gemini 4 Neon (High)",
+      hint: "Google Gemini 4 Neon (High)",
+    },
+    {
+      id: "gemini-helium-high",
+      label: "Gemini Helium (High)",
+      hint: "Google Gemini Helium (High)",
+    },
+    {
+      id: "claude-sonnet-5-5-high",
+      label: "Claude Sonnet 5.5 (High)",
+      hint: "Anthropic Claude Sonnet 5.5 (High)",
+    },
+    {
+      id: "claude-opus-5-5-high",
+      label: "Claude Opus 5.5 (High)",
+      hint: "Anthropic Claude Opus 5.5 (High)",
+    },
   ],
   opencode: [
     { id: "", label: "CLI default", hint: "Use OpenCode's configured default" },

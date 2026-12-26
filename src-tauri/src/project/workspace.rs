@@ -71,7 +71,8 @@ and load the relevant reference in
 `.ai-editor/skills/cutcode-video-editor/references/`:
 
 - `sequencer-and-effects.md` — Blender-style channels, strip types, effect
-  strips, blend modes, modifiers, crops/flips/filters, and timeline markers.
+  strips, blend modes, all 8 modifier types, meta strips, extended strip fields,
+  crops/flips/filters, scene settings, and timeline markers.
 - `footage-editing.md` — cut/trim/split/layer footage, audio, captions, and
   matching a reference storyboard.
 - `motion-graphics.md` — Canvas2D motion-graphics contract, helpers, and recipes.
@@ -80,6 +81,40 @@ and load the relevant reference in
 - `templates-and-export.md` — built-in/custom templates and what the MP4 export
   actually renders.
 - `troubleshooting.md` — validation checklist and common error fixes.
+
+## Editorial craft
+
+- **Hook in the first 3 seconds** and cut dead air, filler, false starts, and
+  repeated takes. Keep speech rhythmic and intentional.
+- Use **J-cuts and L-cuts** (audio 0.2–0.5s ahead/behind the video cut) and
+  change the visual every 3–5s with B-roll, punch-ins, or graphics.
+- Keep titles, captions, and lower thirds inside **title-safe margins**
+  (1920×1080: ≥80px sides, ≥100px top/bottom) with high contrast and bold type.
+- Balance **voice and music**: dialogue is primary; duck/lower music under
+  speech (~0.15–0.30) with short audio fades.
+- Prefer clean hard cuts and a few motivated transitions over gimmicks; cut on
+  action and beats with varied pacing (fast hook, breathing room, clean ending).
+
+## Choosing a template
+
+1. Check `## Available Templates` in `.ai-editor/CONTEXT.md` for `id`,
+   `category`, `tags`, `aspectRatios`, `defaultDuration`, `modulePath`,
+   `propSchema`, and `previewThumbnail`.
+2. Pick the template matching the edit's **category/purpose**, **aspect ratio**,
+   and **duration**; insert a `motion_gfx` clip with `motionModule` and
+   `props` populated from `propSchema` defaults.
+3. If none fits, create `motion/<id>.ts` exporting `render` and register a
+   `TemplateMeta` entry in `project.json.templates[]`.
+
+## Reference video blueprint
+
+When `.ai-editor/CONTEXT.md` includes `## Reference Video Blueprint`, it lists
+the reference duration, fps, dimensions, storyboard frames under
+`.ai-editor/reference_frames/`, and an analysis checklist. Inspect the actual
+frames—never guess from the filename—and analyze shot timing/cut rhythm,
+pacing/energy, layout/framing, palette/lighting, typography/graphics, and audio
+vibe. Rebuild the style as editable timeline clips and `motion/*.ts` modules
+without copying watermarks, faces, logos, or brand assets.
 
 ## project.json rules
 
@@ -91,18 +126,44 @@ and load the relevant reference in
   manifests without `channel` derive it from `order`.
 - Clips are **strips**. `clip.trackId` must reference an existing track.
   Optional `stripType` is one of `"movie"`, `"image"`, `"sound"`, `"text"`,
-  `"color"`, `"adjustment"`, `"effect"`, `"motion"` (inferred from `kind` /
-  `sourcePath` when absent).
+  `"color"`, `"adjustment"`, `"effect"`, `"motion"`, `"meta"` (inferred from
+  `kind` / `sourcePath` when absent).
 - Optional sequencer fields on clips: `blendMode` (14 modes, default
   `"normal"`), `effect` (12 effect types: `crossfade`, `gamma_cross`, `wipe`,
   `add`, `subtract`, `multiply`, `alpha_over`, `alpha_under`, `color_mix`,
-  `glow`, `gaussian_blur`, `speed`), `text`, `modifiers[]`
-  (`brightness_contrast`, `blur`), `crop`, `flipX`/`flipY`, `filter`
-  (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`, `color` (fill
-  color for `color` strips), `colorTag`, `locked`, `muted`. See
-  `references/sequencer-and-effects.md` for exact wire values and examples.
-- Top-level `markers[]` stores timeline markers:
-  `{ "id", "name", "time", "color?" }`.
+  `glow`, `gaussian_blur`, `speed`), `text`, `modifiers[]` (all 8 types:
+  `brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`,
+  `white_balance`, `tone_map`, `sound_eq`), `crop`, `flipX`/`flipY`,
+  `filter` (`nearest`/`bilinear`/`bicubic`), `saturation`, `multiply`,
+  `color` (fill color for `color` strips), `colorTag`, `locked`, `muted`.
+  Extended fields: `metaClips` (nested strips for `"meta"` containers),
+  `connectedGroupId`, `reverseFrames`, `pan`, `showWaveform`, `soundOffset`,
+  `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`, `multiplyAlpha`, `strobe`.
+  See `references/sequencer-and-effects.md` for exact wire values, ranges,
+  defaults, and examples.
+- Root-level `markers[]` stores timeline markers:
+  `{ "id", "name", "time", "color?" }`. Optional scene settings:
+  `previewRange` (`{ "enabled", "start", "end" }`) and `colorManagement`
+  (`{ "viewTransform": "standard"|"agx"|"filmic", "exposure": -10..10,
+  "gamma": 0.1..5 }`).
+- Capability limits: preview applies all 7 visual modifiers
+  (`brightness_contrast`, `blur`, `color_balance`, `curves`, `hue_correct`,
+  `white_balance`, `tone_map`) as approximate CSS/Canvas filters and ignores
+  `sound_eq`; export applies all 8 modifiers approximately (visual filters plus
+  `sound_eq` peaking equalizers on exported audio), with `maskInfluence`
+  scaling effects in both paths. Meta strips (`stripType: "meta"` +
+  `metaClips`), `reverseFrames`, `holdStart`/`holdEnd`, `strobe`,
+  `colorWidth`/`colorHeight`, and `multiplyAlpha` render/export with
+  documented approximations. Exported audio also applies `pan`,
+  `soundOffset`, audio holds, `reverseFrames`, and `sound_eq`; preview audio
+  is basic sync and ignores those. `colorManagement` applies approximate
+  final-composite curves in preview and export; `previewRange` restricts
+  preview transport playback to the frame range (frames map to seconds via
+  `frame / fps`; Start/End seek to range edges; export still renders the full
+  timeline); `showWaveform` toggles that strip's timeline waveform visibility
+  (no render/export effect); `connectedGroupId` drives editor connected
+  selection. Proxy/cache controls are local UI state only — not persisted, no
+  proxy media is generated or consumed by preview/export.
 - Keep `rootDir` pointing at this folder, keep existing ids stable, and do not
   edit or delete locked clips (`clip.locked: true`) or tracks
   (`track.locked: true`) unless asked.
@@ -114,7 +175,8 @@ and load the relevant reference in
   template values in `clip.props`.
 - Template metadata lives in `project.json`'s `templates` array using
   `TemplateMeta`: `id`, `name`, `description`, `defaultDuration`,
-  `modulePath`, `propSchema`, `tags`.
+  `modulePath`, `propSchema`, and optional `category`, `tags`,
+  `aspectRatios`, and `previewThumbnail`.
 
 ## Keyframes
 
@@ -156,8 +218,27 @@ export function render(ctx: CanvasRenderingContext2D, state: MotionRenderState):
   template's `propSchema` defaults.
 - Use standard Canvas2D drawing calls; keep each module self-contained.
 
+## Built-in templates
+
+<!-- TEMPLATES:START -->
+| Template id | Name | Category | Duration | Module path | Props |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `kinetic-lower-third` | Kinetic Lower Third | Lower Thirds | 4s | `motion/kinetic-lower-third.ts` | `title` (text), `subtitle` (text), `label` (text), `accentColor` (color) |
+| `caption-pop` | Caption Pop | Captions | 3s | `motion/caption-pop.ts` | `text` (text), `emphasis` (text), `accentColor` (color), `backgroundColor` (color), `textColor` (color) |
+| `metric-counter` | Metric Counter | Data & KPIs | 4s | `motion/metric-counter.ts` | `label` (text), `targetValue` (number), `prefix` (text), `suffix` (text), `trend` (number), `trendLabel` (text), `decimals` (number), `accentColor` (color) |
+| `title-reveal` | Title Reveal | Titles | 5s | `motion/title-reveal.ts` | `title` (text), `subtitle` (text), `accentColor` (color) |
+| `callout-badge` | Callout Badge | Callouts | 3.5s | `motion/callout-badge.ts` | `label` (text), `value` (text), `accentColor` (color), `corner` (select) |
+| `broll-frame` | B-Roll Frame | Frames | 5s | `motion/broll-frame.ts` | `label` (text), `accentColor` (color), `position` (select) |
+<!-- TEMPLATES:END -->
+
+Each template id maps to `motion/<id>.ts` and can be inserted on the
+`motion_gfx` track via `clip.motionModule`. Copy a template's source into a new
+`motion/*.ts` file and adjust `clip.props` to customise it.
+
 ## Workflow tips
 
+- Read `.ai-editor/CONTEXT.md` first (timeline snapshot, playhead/selection,
+  `## Available Templates`, and any `## Reference Video Blueprint`).
 - Prefer small, targeted edits and keep the JSON valid after every save.
 - The studio writes atomically; if you write `project.json` yourself, write a
   temporary file and rename it over the original to avoid partial reads.
@@ -165,14 +246,25 @@ export function render(ctx: CanvasRenderingContext2D, state: MotionRenderState):
   hot-reload poll) to refresh the preview.
 - Validate a module quickly by rendering it at `progress = 0, 0.5, 1.0`; a
   compile or runtime error will appear as a red "MOTION ERROR" diagnostic badge.
+- Report files changed, clip ids/timestamp ranges touched, template(s) selected,
+  and preview/export approximations.
 - Export limits: the extended sequencer pipeline exports channels, strip types
-  (`movie`/`image`/`color`/`text`/`adjustment`/`effect`/`motion`), blend
-  modes, modifiers, static transforms/crop/flip, and static audio
-  (`volume`/`fadeIn`/`fadeOut` + `speed` `atempo`); animated non-motion
-  keyframes (transform/opacity/volume) are preview-only (`motion` keyframes
-  export via the overlay PNG pass). Use native `effect` strips
-  (`crossfade`/`gamma_cross`/`wipe`) or a short `motion_gfx` overlay for
-  exported transitions.
+  (`movie`/`image`/`color`/`text`/`adjustment`/`effect`/`motion`/`meta`),
+  blend modes, all 8 modifiers (approximate visual filters plus audio
+  `sound_eq`), static transforms/crop/flip, `reverseFrames`,
+  `holdStart`/`holdEnd`, `strobe`, `colorWidth`/`colorHeight`,
+  `multiplyAlpha`, recursive meta flattening, and approximate `colorManagement`
+  curves; audio applies static `volume`/`fadeIn`/`fadeOut`, `pan`,
+  `soundOffset`, holds, `reverseFrames`, `sound_eq`, and `speed`
+  `atempo`. Animated non-motion keyframes (transform/opacity/volume) are
+  preview-only (`motion` keyframes export via the overlay PNG pass).
+  `previewRange` restricts preview transport playback only (export always
+  renders the full timeline), proxy/cache controls are local UI state only and
+  do not alter export, and preview audio ignores extended audio fields and
+  `sound_eq`. Use
+  native `effect` strips (`crossfade`/`gamma_cross`/`wipe`) or a short
+  `motion_gfx` overlay for exported transitions.
+
 "#;
 
 #[derive(Debug, Error)]
@@ -846,6 +938,21 @@ mod tests {
         assert!(guide.contains("stripType"));
         assert!(guide.contains("modifiers"));
         assert!(guide.contains("markers"));
+        for needle in [
+            "## Editorial craft",
+            "Hook in the first 3 seconds",
+            "## Choosing a template",
+            "## Reference video blueprint",
+            "## Available Templates",
+            "## Reference Video Blueprint",
+            ".ai-editor/reference_frames/",
+            "aspectRatios",
+            "previewThumbnail",
+            "kinetic-lower-third",
+            "motion/kinetic-lower-third.ts",
+        ] {
+            assert!(guide.contains(needle), "agent guide missing {needle}");
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Structured prompt dispatch and provider NDJSON stream parsing.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,9 +166,11 @@ impl NdjsonParser {
     }
 
     fn completed_event(&self, text: Option<String>) -> Vec<AgentChatEvent> {
+        let text = text
+            .filter(|value| !value.trim().is_empty() && !is_machine_finish_reason(value));
         vec![self.event(
             AgentChatEventKind::Completed,
-            text.or_else(|| Some("Completed".to_string())),
+            Some(text.unwrap_or_else(|| "Completed".to_string())),
             None,
             None,
         )]
@@ -285,21 +287,24 @@ impl NdjsonParser {
                 });
             return self.completed_event(text);
         }
+        if top_type == "step_finish" {
+            return self.handle_step_finish(obj);
+        }
         if matches!(
             top_type,
             "turn.completed"
-                | "step_finish"
                 | "completed"
                 | "done"
                 | "finish"
                 | "message.completed"
                 | "response.completed"
         ) {
+            // Never surface machine finish reasons (e.g. "stop") as message text.
             let text = first_string_in(obj, &["result", "response", "text", "message", "summary"])
                 .or_else(|| {
                     obj.get("part")
                         .and_then(Value::as_object)
-                        .and_then(|part| first_string_in(part, &["reason", "text"]))
+                        .and_then(|part| first_string_in(part, &["text"]))
                 });
             return self.completed_event(text);
         }
@@ -369,6 +374,51 @@ impl NdjsonParser {
         }
     }
 
+    /// OpenCode emits `step_finish` at every step boundary. Only a terminal
+    /// reason (or process exit) completes the run; `tool-calls` means another
+    /// step follows, and machine reasons are never shown as assistant text.
+    fn handle_step_finish(&mut self, obj: &Map<String, Value>) -> Vec<AgentChatEvent> {
+        let part = obj.get("part").and_then(Value::as_object);
+        let reason = part
+            .and_then(|part| part.get("reason"))
+            .or_else(|| obj.get("reason"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let normalized = reason.to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "tool-calls"
+                | "tool_calls"
+                | "toolcalls"
+                | "tool"
+                | "tools"
+                | "tool-use"
+                | "tool_use"
+                | "continue"
+                | "continuing"
+        ) {
+            return Vec::new();
+        }
+        if matches!(
+            normalized.as_str(),
+            "error" | "failed" | "failure" | "cancelled" | "canceled"
+        ) {
+            return self.error_event(Some(extract_error_text(obj)));
+        }
+        let text = part
+            .and_then(|part| first_string_in(part, &["text", "message"]))
+            .or_else(|| {
+                part.and_then(|part| {
+                    part.get("state")
+                        .and_then(Value::as_object)
+                        .and_then(|state| first_string_in(state, &["text", "message"]))
+                })
+            })
+            .or_else(|| first_string_in(obj, &["result", "response", "text", "message", "summary"]));
+        self.completed_event(text)
+    }
+
     fn handle_agy_step_update(&mut self, obj: &Map<String, Value>) -> Vec<AgentChatEvent> {
         let update = obj
             .get("step_update")
@@ -385,8 +435,22 @@ impl NdjsonParser {
             .unwrap_or("")
             .to_ascii_lowercase();
 
+        if state == "error" {
+            let source = update
+                .get("error")
+                .and_then(Value::as_object)
+                .unwrap_or(update);
+            return self.error_event(Some(extract_error_text(source)));
+        }
+
         if step_type.contains("tool") {
-            let tool_name = first_string_in(update, &["tool_name", "tool_name", "tool"])
+            let tool_info = update.get("tool_info").cloned().unwrap_or(Value::Null);
+            let tool_name = first_string_in(update, &["tool_name", "tool"])
+                .or_else(|| {
+                    tool_info
+                        .as_object()
+                        .and_then(|info| first_string_in(info, &["name", "tool_name", "tool"]))
+                })
                 .unwrap_or_else(|| "tool".to_string());
             let conversation = update
                 .get("conversation_id")
@@ -398,7 +462,6 @@ impl NdjsonParser {
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             let base_key = format!("agy:{conversation}:{step_index}:{tool_name}");
-            let tool_info = update.get("tool_info").cloned().unwrap_or(Value::Null);
             let params = tool_info
                 .get("parameters")
                 .or_else(|| tool_info.get("arguments"))
@@ -448,14 +511,6 @@ impl NdjsonParser {
                 }
             }
             return events;
-        }
-
-        if state == "error" {
-            let source = update
-                .get("error")
-                .and_then(Value::as_object)
-                .unwrap_or(update);
-            return self.error_event(Some(extract_error_text(source)));
         }
 
         if step_type.contains("agent_response")
@@ -798,6 +853,14 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.is_empty())
 }
 
+/// Provider step/result machine reasons that must never become chat prose.
+fn is_machine_finish_reason(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "tool-calls" | "tool_calls" | "toolcalls" | "stop" | "end_turn" | "end-turn"
+    )
+}
+
 fn is_question_tool(name: &str) -> bool {
     let normalized: String = name
         .chars()
@@ -858,6 +921,8 @@ fn parse_question_list(items: &[Value]) -> Vec<AgentQuestion> {
         let multi_select = obj
             .get("multiSelect")
             .or_else(|| obj.get("multi_select"))
+            .or_else(|| obj.get("is_multi_select"))
+            .or_else(|| obj.get("isMultiSelect"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let id = first_string_in(obj, &["id"])
@@ -1077,8 +1142,17 @@ fn paths_from_changes(value: &Value) -> Vec<String> {
 
 fn is_modifying_tool(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    const MODIFYING: [&str; 9] = [
-        "write", "edit", "create", "patch", "replace", "apply", "move", "delete", "remove",
+    const MODIFYING: [&str; 10] = [
+        "write",
+        "edit",
+        "create",
+        "patch",
+        "replace",
+        "apply",
+        "move",
+        "delete",
+        "remove",
+        "sed_file",
     ];
     MODIFYING.iter().any(|needle| lower.contains(needle))
 }
@@ -1341,13 +1415,14 @@ where
     let stdout_run_id = run_id.clone();
     let stdout_handle = std::thread::spawn(move || {
         let mut parser = NdjsonParser::new(stdout_run_id, provider_id);
-        let mut reader = stdout;
-        let mut buffer = [0u8; 4096];
+        let mut reader = BufReader::new(stdout);
+        let mut frame = Vec::new();
         loop {
-            match reader.read(&mut buffer) {
+            frame.clear();
+            match reader.read_until(b'\n', &mut frame) {
                 Ok(0) => break,
-                Ok(n) => {
-                    let chunk = String::from_utf8_lossy(&buffer[..n]);
+                Ok(_) => {
+                    let chunk = String::from_utf8_lossy(&frame);
                     for event in parser.push_chunk(chunk.as_ref()) {
                         stdout_emit(event);
                     }
@@ -1365,18 +1440,22 @@ where
     let stderr_handle = {
         let stderr_buffer = Arc::clone(&stderr_buffer);
         std::thread::spawn(move || {
-            let Some(mut reader) = stderr else {
+            let Some(stderr) = stderr else {
                 return;
             };
-            let mut buffer = [0u8; 1024];
+            let mut reader = BufReader::new(stderr);
+            let mut frame = Vec::new();
             loop {
-                match reader.read(&mut buffer) {
+                frame.clear();
+                match reader.read_until(b'\n', &mut frame) {
                     Ok(0) => break,
-                    Ok(n) => {
+                    Ok(_) => {
                         let mut guard = lock(&stderr_buffer);
-                        if guard.len() < 4096 {
-                            let chunk = String::from_utf8_lossy(&buffer[..n]);
-                            guard.push_str(chunk.as_ref());
+                        let captured = guard.chars().count();
+                        if captured < 4096 {
+                            let remaining = 4096 - captured;
+                            let chunk = String::from_utf8_lossy(&frame);
+                            guard.extend(chunk.chars().take(remaining));
                         }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1681,6 +1760,39 @@ mod tests {
     }
 
     #[test]
+    fn agy_step_update_handles_tool_errors_tool_info_names_questions_and_sed() {
+        let mut parser = NdjsonParser::new("run-agy-edges", AiProviderId::Agy);
+        let error_events = parser.push_chunk(
+            "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":3,\"state\":\"ERROR\",\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"error\":\"permission denied\"}}\n",
+        );
+        assert_eq!(kinds(&error_events), vec![AgentChatEventKind::Error]);
+        assert!(error_events[0]
+            .text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("permission denied"));
+
+        let tool_events = parser.push_chunk(
+            "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":4,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_info\":{\"name\":\"sed_file\",\"parameters\":{\"Path\":\"motion/title.ts\"}}}}\n",
+        );
+        assert_eq!(
+            kinds(&tool_events),
+            vec![AgentChatEventKind::ToolUse, AgentChatEventKind::FileChanged]
+        );
+        assert_eq!(tool_events[0].tool_name.as_deref(), Some("sed_file"));
+        assert_eq!(tool_events[1].file_path.as_deref(), Some("motion/title.ts"));
+        assert!(is_modifying_tool("sed_file"));
+
+        let question_events = parser.push_chunk(
+            "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c1\",\"step_index\":5,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_info\":{\"name\":\"ask_question\",\"parameters\":{\"questions\":[{\"id\":\"pace\",\"question\":\"Pick pacing\",\"is_multi_select\":true,\"options\":[{\"label\":\"Fast\"},{\"label\":\"Slow\"}]}]}}}}\n",
+        );
+        assert_eq!(kinds(&question_events), vec![AgentChatEventKind::Question]);
+        let questions = question_events[0].questions.as_ref().expect("questions");
+        assert_eq!(questions[0].id, "pace");
+        assert!(questions[0].multi_select);
+    }
+
+    #[test]
     fn opencode_json_parser_maps_events() {
         let mut parser = NdjsonParser::new("run-4", AiProviderId::OpenCode);
         let stream = concat!(
@@ -1703,6 +1815,43 @@ mod tests {
         assert_eq!(events[1].text.as_deref(), Some("Editing"));
         assert_eq!(events[2].tool_name.as_deref(), Some("edit"));
         assert_eq!(events[3].file_path.as_deref(), Some("motion/lower_third.ts"));
+        assert_eq!(events[4].text.as_deref(), Some("Completed"));
+    }
+
+    #[test]
+    fn opencode_multistep_tool_run_does_not_complete_on_tool_calls_step_finish() {
+        let mut parser = NdjsonParser::new("run-opencode-multi", AiProviderId::OpenCode);
+        let stream = concat!(
+            "{\"type\":\"step_start\",\"sessionID\":\"s\"}\n",
+            "{\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"tool\":\"write\",\"state\":{\"status\":\"completed\",\"input\":{\"content\":\"hello world\\n\",\"path\":\"/tmp/near-live-tool/test.txt\"}}}}\n",
+            "{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"tool-calls\"}}\n",
+            "{\"type\":\"step_start\",\"sessionID\":\"s\"}\n",
+            "{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"DONE\"}}\n",
+            "{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"reason\":\"stop\"}}\n",
+        );
+        let events = parser.push_chunk(stream);
+        assert_eq!(
+            kinds(&events),
+            vec![
+                AgentChatEventKind::Started,
+                AgentChatEventKind::ToolUse,
+                AgentChatEventKind::FileChanged,
+                AgentChatEventKind::Delta,
+                AgentChatEventKind::Completed,
+            ]
+        );
+        assert_eq!(events[1].tool_name.as_deref(), Some("write"));
+        assert_eq!(events[2].file_path.as_deref(), Some("/tmp/near-live-tool/test.txt"));
+        assert_eq!(events[3].text.as_deref(), Some("DONE"));
+        let completed: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == AgentChatEventKind::Completed)
+            .collect();
+        assert_eq!(completed.len(), 1, "only the terminal step may complete");
+        let completed_text = completed[0].text.as_deref().unwrap_or("");
+        assert!(!completed_text.eq_ignore_ascii_case("tool-calls"));
+        assert!(!completed_text.eq_ignore_ascii_case("stop"));
+        assert_eq!(completed_text, "Completed");
     }
 
     #[test]
@@ -2050,5 +2199,119 @@ mod tests {
         assert!(questions[0].multi_select);
         assert!(questions[0].options[0].recommended);
         assert!(!questions[0].options[1].recommended);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_preserves_multibyte_utf8_across_stream_frames() {
+        let temp = tempfile::tempdir().unwrap();
+        let unicode = "ภาษาไทย—🙂";
+        let make_line = |padding: usize| {
+            serde_json::to_string(&serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "text",
+                        "text": format!("{}{}{}", "A".repeat(padding), unicode, "B".repeat(24))
+                    }]
+                }
+            }))
+            .unwrap()
+        };
+        let base = make_line(0);
+        let unicode_start = base.find(unicode).unwrap();
+        let padding = 4095usize.saturating_sub(unicode_start);
+        let line = make_line(padding);
+        assert_eq!(
+            line.find(unicode).unwrap(),
+            4095,
+            "UTF-8 sequence must straddle the old 4096-byte read boundary"
+        );
+        let expected_text = format!(
+            "{}{}{}",
+            "A".repeat(padding),
+            unicode,
+            "B".repeat(24)
+        );
+        let payload_path = temp.path().join("stdout.ndjson");
+        std::fs::write(&payload_path, format!("{line}\n")).unwrap();
+        let script = temp.path().join("cat-claude");
+        make_executable_script(
+            &script,
+            &format!("#!/bin/sh\ncat '{}'\n", payload_path.display()),
+        );
+
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        spawn_agent_run(request, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut delta_text = String::new();
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(event) => {
+                    if event.kind == AgentChatEventKind::Delta {
+                        delta_text.push_str(event.text.as_deref().unwrap_or(""));
+                    }
+                    if event.kind == AgentChatEventKind::Completed {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert_eq!(delta_text, expected_text);
+        assert!(!delta_text.contains('\u{FFFD}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_preserves_multibyte_utf8_in_stderr_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let thai = "ก".repeat(400);
+        let payload_path = temp.path().join("stderr.txt");
+        std::fs::write(&payload_path, format!("{thai} boom\n")).unwrap();
+        let script = temp.path().join("failing-utf8-claude");
+        make_executable_script(
+            &script,
+            &format!("#!/bin/sh\ncat '{}' >&2\nexit 3\n", payload_path.display()),
+        );
+
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        spawn_agent_run(request, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut error_text = None;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(event) if event.kind == AgentChatEventKind::Error => {
+                    error_text = event.text;
+                    break;
+                }
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let error_text = error_text.expect("expected stderr error event");
+        assert!(error_text.contains(&thai));
+        assert!(!error_text.contains('\u{FFFD}'));
     }
 }

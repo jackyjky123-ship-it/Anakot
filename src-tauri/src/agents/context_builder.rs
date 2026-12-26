@@ -16,6 +16,15 @@ pub const CONTEXT_FILE_NAME: &str = "CONTEXT.md";
 
 /// Build the full markdown context document for a prompt request.
 pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
+    build_context_markdown_with_tts(request, crate::tts::gemini_client::is_api_key_configured())
+}
+
+/// Build the full markdown context document with an explicit boolean TTS
+/// configuration flag (NEVER raw or masked API key material).
+pub fn build_context_markdown_with_tts(
+    request: &AgentPromptRequest,
+    tts_configured: bool,
+) -> String {
     let manifest = &request.manifest;
     let mut out = String::new();
 
@@ -110,6 +119,8 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
         writeln!(out).unwrap();
     }
 
+    write_voiceover_tts_section(&mut out, tts_configured);
+
     write_available_capabilities(&mut out);
 
     out.push_str("## Editing Skill\n");
@@ -121,6 +132,7 @@ reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
 - `motion-graphics.md` — Canvas2D motion module recipes and runtime contract\n\
 - `keyframes.md` — transform, prop, and volume keyframes\n\
 - `templates-and-export.md` — templates and exported-MP4 capabilities\n\
+- `voiceover-tts.md` — zero-leak Gemini 3.8 TTS voiceover CLI, script prep, Khmer/vocal tags, timeline placement\n\
 - `troubleshooting.md` — validation checklist and errors\n\n",
     );
 
@@ -464,6 +476,59 @@ fn write_markers(out: &mut String, manifest: &ProjectManifest) {
             )
             .unwrap();
         }
+    }
+    writeln!(out).unwrap();
+}
+
+fn write_voiceover_tts_section(out: &mut String, tts_configured: bool) {
+    writeln!(out, "## Voiceover / Gemini TTS").unwrap();
+    writeln!(
+        out,
+        "- Configured: {}",
+        if tts_configured { "yes" } else { "no" }
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Security: NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, or pass `--api-key`. Keys stay isolated inside the desktop binary."
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Status check: `\"$ANAKOT_CLI_BIN\" --tts-cli --status`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Short narration: `\"$ANAKOT_CLI_BIN\" --tts-cli --project-root . --voice Charon --model gemini-3.8-flash-lite-tts --text \"Your spoken narration here.\"`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Long / multi-line / Khmer narration (UTF-8 file): `\"$ANAKOT_CLI_BIN\" --tts-cli --project-root . --voice Charon --model gemini-3.8-flash-lite-tts --style \"warm, clear narrator\" --text-file .ai-editor/vo-script.txt`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Voices: `Kore` (default), `Puck`, `Charon`, `Fenrir`, `Aoede`, `Leda`, `Orus`, `Zephyr` | Models: `gemini-3.8-flash-lite-tts` (default), `gemini-3.8-flash-tts`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Output JSON: `{{\"ok\":true,\"audioPath\":...,\"relativePath\":\".cache/tts/<hash>.wav\",\"durationSec\":...,\"waveformPeaks\":[...],\"cached\":...,\"chunksCount\":...,\"model\":...,\"voice\":...}}`"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Placement: add a `sound` strip (`kind: \"voice\"`, `stripType: \"sound\"`, `sourcePath: relativePath`, `duration: durationSec`, `waveformPeaks`, subtle `fadeIn`/`fadeOut`) on an unlocked `voice` track. See `.ai-editor/skills/cutcode-video-editor/references/voiceover-tts.md`."
+    )
+    .unwrap();
+    if !tts_configured {
+        writeln!(
+            out,
+            "- Note: Gemini TTS is not configured yet. If the user asks for voiceover generation, guide them to open Voice → Speech settings and save their Gemini API key, then retry."
+        )
+        .unwrap();
     }
     writeln!(out).unwrap();
 }
@@ -2068,5 +2133,68 @@ mod tests {
         assert!(md.contains(
             ", reverseFrames, pan: -0.5, showWaveform: true, soundOffset: 0.02s, holdStart: 0.5s, holdEnd: 0.25s, colorWidth: 640, colorHeight: 360, multiplyAlpha: true, strobe: 2, connectedGroup: grp-1, metaClips: 1"
         ));
+    }
+
+    #[test]
+    fn context_markdown_includes_zero_leak_voiceover_tts_section_for_both_states() {
+        let request = sample_request();
+        let configured_md = build_context_markdown_with_tts(&request, true);
+        let unconfigured_md = build_context_markdown_with_tts(&request, false);
+
+        assert!(configured_md.contains("## Voiceover / Gemini TTS"));
+        assert!(configured_md.contains("- Configured: yes"));
+        assert!(!configured_md.contains("- Configured: no"));
+        assert!(!configured_md.contains("Gemini TTS is not configured yet"));
+
+        assert!(unconfigured_md.contains("## Voiceover / Gemini TTS"));
+        assert!(unconfigured_md.contains("- Configured: no"));
+        assert!(!unconfigured_md.contains("- Configured: yes"));
+        assert!(unconfigured_md.contains("Gemini TTS is not configured yet"));
+        assert!(unconfigured_md.contains("Speech settings"));
+
+        for md in [&configured_md, &unconfigured_md] {
+            assert!(md.contains("ANAKOT_CLI_BIN"));
+            assert!(md.contains("--tts-cli"));
+            assert!(md.contains("--status"));
+            assert!(md.contains("--text-file"));
+            assert!(md.contains("voiceover-tts.md"));
+            assert!(md.contains("NEVER read"));
+            assert!(md.contains("--api-key"));
+            assert!(md.contains("gemini-3.8-flash-lite-tts"));
+            assert!(md.contains("gemini-3.8-flash-tts"));
+        }
+    }
+
+    #[test]
+    fn context_markdown_never_leaks_raw_or_masked_gemini_api_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secrets_path = crate::tts::gemini_client::secrets_file_path_in(tmp.path());
+        let raw_secret = "AIzaSyCONTEXT_SHOULD_NEVER_LEAK_7890";
+        let saved =
+            crate::tts::gemini_client::save_api_key_to_path(&secrets_path, raw_secret).unwrap();
+        let masked = saved.masked_key.expect("masked key for assertion");
+        assert!(saved.configured);
+
+        let request = sample_request();
+        let md = build_context_markdown_with_tts(&request, saved.configured);
+        assert!(md.contains("- Configured: yes"));
+        assert!(!md.contains(raw_secret), "raw key leaked into CONTEXT.md");
+        assert!(!md.contains(&masked), "masked key leaked into CONTEXT.md");
+
+        // Also assert that the real `build_context_markdown` leaks neither any
+        // real configured secret nor its masked form.
+        let real_md = build_context_markdown(&request);
+        assert!(real_md.contains("## Voiceover / Gemini TTS"));
+        for secret in crate::tts::gemini_client::all_configured_secrets() {
+            assert!(!real_md.contains(&secret), "real raw key leaked into CONTEXT.md");
+            if let Some(real_masked) = crate::tts::gemini_client::mask_api_key(&secret) {
+                if real_masked != "..." {
+                    assert!(
+                        !real_md.contains(&real_masked),
+                        "real masked key leaked into CONTEXT.md"
+                    );
+                }
+            }
+        }
     }
 }

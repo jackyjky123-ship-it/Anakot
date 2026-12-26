@@ -1336,6 +1336,23 @@ impl RunRegistry {
     }
 }
 
+/// Apply the studio's zero-leak voiceover environment to a child agent CLI.
+///
+/// `ANAKOT_CLI_BIN` points agents at the running anakot executable so they can
+/// call `"$ANAKOT_CLI_BIN" --tts-cli`; when the saved secrets file already
+/// holds a key, strip any inherited `GEMINI_API_KEY` so the agent cannot read
+/// it from its environment.
+fn configure_agent_environment(
+    command: &mut Command,
+    cli_bin: &Path,
+    secrets_file_has_key: bool,
+) {
+    command.env("ANAKOT_CLI_BIN", cli_bin);
+    if secrets_file_has_key {
+        command.env_remove(crate::tts::gemini_client::GEMINI_API_KEY_ENV);
+    }
+}
+
 /// Spawn a provider CLI in the project root and stream parsed events to `on_event`.
 pub fn spawn_agent_run<F>(
     request: AgentPromptRequest,
@@ -1373,6 +1390,10 @@ where
         &prompt,
         request.model.as_deref(),
     );
+    let cli_bin = std::env::current_exe().map_err(|err| {
+        format!("Failed to locate the anakot executable for voiceover CLI: {err}")
+    })?;
+    let has_secrets_file_key = crate::tts::gemini_client::saved_api_key_configured();
     let mut command = Command::new(&binary);
     command
         .args(&args)
@@ -1380,6 +1401,7 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_agent_environment(&mut command, &cli_bin, has_secrets_file_key);
     pty_manager::configure_new_process_group(&mut command);
 
     let mut child = command.spawn().map_err(|err| {
@@ -2344,5 +2366,77 @@ mod tests {
         let error_text = error_text.expect("expected stderr error event");
         assert!(error_text.contains(&thai));
         assert!(!error_text.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn configure_agent_environment_sets_cli_bin_and_strips_key_when_saved_in_secrets() {
+        let cli_bin = Path::new("/opt/anakot/bin/anakot");
+        let mut command = Command::new("echo");
+        command.env(
+            crate::tts::gemini_client::GEMINI_API_KEY_ENV,
+            "AIzaSyCHILD_MUST_NOT_SEE_ME",
+        );
+        configure_agent_environment(&mut command, cli_bin, true);
+
+        let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("ANAKOT_CLI_BIN")),
+            Some(&Some(cli_bin.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(
+                crate::tts::gemini_client::GEMINI_API_KEY_ENV
+            )),
+            Some(&None),
+            "GEMINI_API_KEY must be removed when secrets.json holds a key"
+        );
+    }
+
+    #[test]
+    fn configure_agent_environment_preserves_env_key_when_not_in_secrets_file() {
+        let cli_bin = Path::new("/opt/anakot/bin/anakot");
+        let mut command = Command::new("echo");
+        command.env(
+            crate::tts::gemini_client::GEMINI_API_KEY_ENV,
+            "AIzaSyENV_ONLY_KEY",
+        );
+        configure_agent_environment(&mut command, cli_bin, false);
+
+        let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("ANAKOT_CLI_BIN")),
+            Some(&Some(cli_bin.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(
+                crate::tts::gemini_client::GEMINI_API_KEY_ENV
+            )),
+            Some(&Some(std::ffi::OsString::from("AIzaSyENV_ONLY_KEY")))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configure_agent_environment_strips_gemini_key_in_spawned_child_process() {
+        let secret = "AIzaSyUNIX_SUBPROCESS_SECRET_999";
+        let cli_bin = Path::new("/usr/local/bin/anakot");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("printf '%s|%s' \"$ANAKOT_CLI_BIN\" \"${GEMINI_API_KEY:-UNSET}\"")
+            .env(crate::tts::gemini_client::GEMINI_API_KEY_ENV, secret);
+        configure_agent_environment(&mut command, cli_bin, true);
+
+        let output = command.output().expect("child shell should run");
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout, "/usr/local/bin/anakot|UNSET");
+        assert!(!stdout.contains(secret));
     }
 }

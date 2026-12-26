@@ -32,8 +32,61 @@ pub const SECRETS_KEY_FIELD: &str = "gemini_api_key";
 pub const DEFAULT_RETRY_AFTER_SEC: u64 = 60;
 /// Request timeout for a single chunk synthesis call.
 pub const REQUEST_TIMEOUT_SEC: u64 = 120;
+/// Replacement text used whenever a credential substring is scrubbed.
+const REDACTED_SECRET: &str = "[REDACTED]";
 
 static SECRET_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Remove every occurrence of `secret` from `text`.
+///
+/// Used defensively on CLI output and all network/API error messages so a
+/// resolved Gemini API key can never leak through diagnostics, even if a
+/// server echoes it back or an HTTP client includes request context.
+pub fn scrub_secret(text: &str, secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return text.to_string();
+    }
+    let mut scrubbed = if secret == trimmed {
+        text.to_string()
+    } else {
+        text.replace(secret, REDACTED_SECRET)
+    };
+    scrubbed = scrubbed.replace(trimmed, REDACTED_SECRET);
+    scrubbed
+}
+
+/// Remove every occurrence of any secret in `secrets` from `text`.
+pub fn scrub_secrets(text: &str, secrets: &[String]) -> String {
+    let mut scrubbed = text.to_string();
+    for secret in secrets {
+        scrubbed = scrub_secret(&scrubbed, secret);
+    }
+    scrubbed
+}
+
+fn scrub_gemini_error(error: GeminiError, secret: &str) -> GeminiError {
+    match error {
+        GeminiError::RateLimited {
+            retry_after_sec,
+            message,
+        } => GeminiError::RateLimited {
+            retry_after_sec,
+            message: scrub_secret(&message, secret),
+        },
+        GeminiError::Api { status, message } => GeminiError::Api {
+            status,
+            message: scrub_secret(&message, secret),
+        },
+        GeminiError::InvalidResponse(message) => {
+            GeminiError::InvalidResponse(scrub_secret(&message, secret))
+        }
+        GeminiError::Network(message) => {
+            GeminiError::Network(scrub_secret(&message, secret))
+        }
+        GeminiError::MissingApiKey => GeminiError::MissingApiKey,
+    }
+}
 
 /// Wire model identifier for the Interactions API.
 pub fn model_wire_id(model: TtsModelId) -> &'static str {
@@ -493,7 +546,7 @@ pub async fn synthesize_chunk_at(
         .json(&body)
         .send()
         .await
-        .map_err(|err| GeminiError::Network(err.to_string()))?;
+        .map_err(|err| GeminiError::Network(scrub_secret(&err.to_string(), key)))?;
 
     let status = response.status().as_u16();
     let retry_header = response
@@ -504,19 +557,23 @@ pub async fn synthesize_chunk_at(
     let response_body = response
         .text()
         .await
-        .map_err(|err| GeminiError::Network(err.to_string()))?;
+        .map_err(|err| GeminiError::Network(scrub_secret(&err.to_string(), key)))?;
 
     if status == 429 {
-        return Err(parse_rate_limited_error(
-            retry_header.as_deref(),
-            &response_body,
+        return Err(scrub_gemini_error(
+            parse_rate_limited_error(retry_header.as_deref(), &response_body),
+            key,
         ));
     }
     if !(200..300).contains(&status) {
-        return Err(parse_api_error(status, &response_body));
+        return Err(scrub_gemini_error(
+            parse_api_error(status, &response_body),
+            key,
+        ));
     }
 
-    parse_interactions_response(&response_body).map_err(GeminiError::InvalidResponse)
+    parse_interactions_response(&response_body)
+        .map_err(|message| GeminiError::InvalidResponse(scrub_secret(&message, key)))
 }
 
 // --- API key storage -------------------------------------------------------
@@ -546,6 +603,64 @@ pub fn secrets_file_path_in(config_dir: &Path) -> PathBuf {
 /// Secrets file path in the user's real anakot config directory.
 pub fn secrets_file_path() -> Result<PathBuf, String> {
     Ok(secrets_file_path_in(&config_dir()?))
+}
+
+/// Deduplicate a set of candidate `secrets.json` paths (also collapsing
+/// symlinks / redundant forms when paths exist on disk).
+pub fn known_secrets_file_paths_from(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut canonical_seen: Vec<PathBuf> = Vec::new();
+    for candidate in candidates {
+        if candidate.as_os_str().is_empty() {
+            continue;
+        }
+        let canonical = fs::canonicalize(&candidate).ok();
+        let already_seen = paths.contains(&candidate)
+            || canonical
+                .as_ref()
+                .is_some_and(|resolved| canonical_seen.contains(resolved));
+        if !already_seen {
+            if let Some(resolved) = canonical {
+                canonical_seen.push(resolved);
+            }
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+/// Return the deduplicated union of all candidate anakot `secrets.json` paths:
+/// 1. active `secrets_file_path()` (plus both `ANAKOT_CONFIG_DIR` and `CUTCODE_CONFIG_DIR` if set),
+/// 2. default OS config path (`dirs::config_dir()/anakot/secrets.json`),
+/// 3. home fallback (`dirs::home_dir()/.config/anakot/secrets.json`).
+///
+/// Using this union prevents env-var redirection (`ANAKOT_CONFIG_DIR`,
+/// `CUTCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME`) from bypassing the secrets-file
+/// block or secret scrubbing against the user's real `~/.config/anakot/secrets.json`.
+pub fn known_secrets_file_paths() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(active) = secrets_file_path() {
+        candidates.push(active);
+    }
+    for var in ["ANAKOT_CONFIG_DIR", "CUTCODE_CONFIG_DIR"] {
+        if let Ok(dir) = std::env::var(var) {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                candidates.push(secrets_file_path_in(Path::new(trimmed)));
+            }
+        }
+    }
+    if let Some(os_config_dir) = dirs::config_dir() {
+        candidates.push(secrets_file_path_in(&os_config_dir.join("anakot")));
+    }
+    if let Some(home_dir) = dirs::home_dir() {
+        candidates.push(secrets_file_path_in(
+            &home_dir.join(".config").join("anakot"),
+        ));
+    }
+    known_secrets_file_paths_from(candidates)
 }
 
 /// Mask an API key as `first4...last4`.
@@ -593,6 +708,56 @@ pub fn resolve_api_key() -> Result<Option<(String, TtsKeySource)>, String> {
     let path = secrets_file_path()?;
     let env_value = std::env::var(GEMINI_API_KEY_ENV).ok();
     Ok(resolve_api_key_with(env_value.as_deref(), &path))
+}
+
+/// True when the saved `secrets.json` file contains a configured Gemini key.
+pub fn saved_api_key_configured() -> bool {
+    secrets_file_path()
+        .ok()
+        .and_then(|path| read_api_key_from_file(&path))
+        .is_some()
+}
+
+/// True when any Gemini API key is configured (either `GEMINI_API_KEY` or `secrets.json`).
+///
+/// Returns only a boolean so callers such as `CONTEXT.md` generation never touch
+/// raw or masked key characters.
+pub fn is_api_key_configured() -> bool {
+    resolve_api_key().ok().flatten().is_some()
+}
+
+/// Collect every configured Gemini API key from an env candidate and any
+/// number of `secrets.json` candidate paths so defensive scrubbing and input
+/// validation cover all known credentials (even across env overrides).
+pub fn all_configured_secrets_from<'a>(
+    env_value: Option<&str>,
+    secrets_paths: impl IntoIterator<Item = &'a Path>,
+) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if let Some(env_key) = env_value.map(str::trim).filter(|key| !key.is_empty()) {
+        secrets.push(env_key.to_string());
+    }
+    for secrets_path in secrets_paths {
+        if let Some(file_key) = read_api_key_from_file(secrets_path) {
+            if !secrets.contains(&file_key) {
+                secrets.push(file_key);
+            }
+        }
+    }
+    secrets
+}
+
+/// Collect every configured Gemini API key (env and/or a single `secrets.json`).
+pub fn all_configured_secrets_with(env_value: Option<&str>, secrets_path: &Path) -> Vec<String> {
+    all_configured_secrets_from(env_value, [secrets_path])
+}
+
+/// Collect all currently configured Gemini API secrets from `GEMINI_API_KEY`
+/// and every path in [`known_secrets_file_paths`].
+pub fn all_configured_secrets() -> Vec<String> {
+    let env_value = std::env::var(GEMINI_API_KEY_ENV).ok();
+    let paths = known_secrets_file_paths();
+    all_configured_secrets_from(env_value.as_deref(), paths.iter().map(PathBuf::as_path))
 }
 
 /// Build a [`TtsApiKeyStatus`] from an explicit env candidate + secrets file path.
@@ -1004,5 +1169,194 @@ mod tests {
         assert!(!cleared.configured);
         assert_eq!(cleared.source, TtsKeySource::None);
         assert!(read_api_key_from_file(&path).is_none());
+    }
+
+    #[test]
+    fn scrub_secret_removes_all_occurrences_and_handles_blank_secret() {
+        let secret = "AIzaSySECRET_KEY_1234567890";
+        let text = format!("before {secret} middle {secret} after");
+        let scrubbed = scrub_secret(&text, secret);
+        assert_eq!(
+            scrubbed,
+            "before [REDACTED] middle [REDACTED] after"
+        );
+        assert!(!scrubbed.contains(secret));
+
+        // Surrounding whitespace on the secret should not defeat scrubbing.
+        let spaced = format!("value={secret}");
+        assert!(!scrub_secret(&spaced, &format!("  {secret}  ")).contains(secret));
+
+        // Empty/whitespace secrets must not corrupt ordinary text.
+        let plain = "ordinary message with spaces";
+        assert_eq!(scrub_secret(plain, ""), plain);
+        assert_eq!(scrub_secret(plain, "   "), plain);
+    }
+
+    #[test]
+    fn scrub_gemini_error_redacts_every_error_variant() {
+        let secret = "AIzaSyLEAK_ME_123456789";
+        let errors = [
+            GeminiError::RateLimited {
+                retry_after_sec: 12,
+                message: format!("limited key {secret}"),
+            },
+            GeminiError::Api {
+                status: 401,
+                message: format!("bad key {secret}"),
+            },
+            GeminiError::InvalidResponse(format!("echoed {secret}")),
+            GeminiError::Network(format!("connect failed for {secret}")),
+        ];
+        for error in errors {
+            let rendered = scrub_gemini_error(error, secret).to_string();
+            assert!(!rendered.contains(secret), "secret leaked in {rendered}");
+            assert!(rendered.contains("[REDACTED]"), "missing redaction: {rendered}");
+        }
+        assert_eq!(
+            scrub_gemini_error(GeminiError::MissingApiKey, secret).to_string(),
+            GeminiError::MissingApiKey.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn synthesize_chunk_scrubs_key_from_api_error_response() {
+        let secret = "AIzaSyHTTP_ERROR_SECRET_987654321";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = format!(
+            "{{\"error\":{{\"code\":400,\"message\":\"invalid key {secret}\"}}}}"
+        );
+        let server_body = body.clone();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request_buf = [0u8; 4096];
+            let _ = stream.read(&mut request_buf);
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let client = build_http_client().unwrap();
+        let endpoint = format!("http://{addr}/v1beta/interactions");
+        let err = synthesize_chunk_at(
+            &client,
+            &endpoint,
+            secret,
+            TtsModelId::Gemini38FlashLiteTts,
+            TtsVoiceName::Kore,
+            "Hello",
+            None,
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        let rendered = err.to_string();
+        assert!(rendered.starts_with("GEMINI_API_ERROR:400:"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
+    }
+
+    #[tokio::test]
+    async fn synthesize_chunk_scrubs_key_from_rate_limit_response() {
+        let secret = "AIzaSyRATE_LIMIT_SECRET_555666777";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_body = format!(
+            "{{\"error\":{{\"code\":429,\"message\":\"quota exhausted for {secret}\"}}}}"
+        );
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request_buf = [0u8; 4096];
+            let _ = stream.read(&mut request_buf);
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 15\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server_body.len(),
+                server_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let client = build_http_client().unwrap();
+        let endpoint = format!("http://{addr}/v1beta/interactions");
+        let err = synthesize_chunk_at(
+            &client,
+            &endpoint,
+            secret,
+            TtsModelId::Gemini38FlashLiteTts,
+            TtsVoiceName::Kore,
+            "Hello",
+            None,
+        )
+        .await
+        .unwrap_err();
+        server.join().unwrap();
+
+        let rendered = err.to_string();
+        assert!(rendered.starts_with("RATE_LIMITED:15:"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains(secret));
+    }
+
+    #[test]
+    fn all_configured_secrets_and_scrub_secrets_redact_both_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = secrets_file_path_in(tmp.path());
+        save_api_key_to_path(&path, "AIzaSyFILE_SECRET_1111").unwrap();
+
+        let secrets = all_configured_secrets_with(Some("AIzaSyENV_SECRET_2222"), &path);
+        assert_eq!(
+            secrets,
+            vec![
+                "AIzaSyENV_SECRET_2222".to_string(),
+                "AIzaSyFILE_SECRET_1111".to_string(),
+            ]
+        );
+        let deduped = all_configured_secrets_with(Some("AIzaSyFILE_SECRET_1111"), &path);
+        assert_eq!(deduped, vec!["AIzaSyFILE_SECRET_1111".to_string()]);
+
+        let scrubbed = scrub_secrets(
+            "env=AIzaSyENV_SECRET_2222 file=AIzaSyFILE_SECRET_1111",
+            &secrets,
+        );
+        assert_eq!(scrubbed, "env=[REDACTED] file=[REDACTED]");
+        assert!(!scrubbed.contains("AIzaSyENV_SECRET_2222"));
+        assert!(!scrubbed.contains("AIzaSyFILE_SECRET_1111"));
+    }
+
+    #[test]
+    fn known_secrets_union_retains_default_secret_when_override_dir_is_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let override_dir = tmp.path().join("empty-override");
+        let default_dir = tmp.path().join("home-config-anakot");
+        fs::create_dir_all(&override_dir).unwrap();
+        fs::create_dir_all(&default_dir).unwrap();
+
+        let override_secrets = secrets_file_path_in(&override_dir);
+        let default_secrets = secrets_file_path_in(&default_dir);
+        let real_secret = "AIzaSyDEFAULT_HOME_SECRET_777888";
+        save_api_key_to_path(&default_secrets, real_secret).unwrap();
+
+        let union = known_secrets_file_paths_from([
+            override_secrets.clone(),
+            default_secrets.clone(),
+            default_secrets.clone(),
+        ]);
+        assert_eq!(union.len(), 2);
+        assert!(union.contains(&override_secrets));
+        assert!(union.contains(&default_secrets));
+
+        let secrets = all_configured_secrets_from(None, union.iter().map(PathBuf::as_path));
+        assert_eq!(secrets, vec![real_secret.to_string()]);
+        let scrubbed = scrub_secrets(&format!("leaked {real_secret}"), &secrets);
+        assert_eq!(scrubbed, "leaked [REDACTED]");
+        assert!(!scrubbed.contains(real_secret));
     }
 }

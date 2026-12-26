@@ -12,6 +12,7 @@
 //! resulting 24kHz WAVs, and returns 200 normalized waveform peaks.
 
 pub mod chunker;
+pub mod cli;
 pub mod gemini_client;
 pub mod quota_cache;
 pub mod wav_stitcher;
@@ -157,9 +158,12 @@ pub async fn tts_synthesize(
         }
     }
 
-    let stitched = stitch_wav_chunks(&wav_chunks)?;
-    let duration_sec = wav_duration_sec(&stitched)?;
-    let waveform_peaks = extract_wav_peaks(&stitched)?;
+    let stitched =
+        stitch_wav_chunks(&wav_chunks).map_err(|err| gemini_client::scrub_secret(&err, &api_key))?;
+    let duration_sec =
+        wav_duration_sec(&stitched).map_err(|err| gemini_client::scrub_secret(&err, &api_key))?;
+    let waveform_peaks =
+        extract_wav_peaks(&stitched).map_err(|err| gemini_client::scrub_secret(&err, &api_key))?;
 
     let metadata = CacheMetadata::new(
         key.clone(),
@@ -169,7 +173,8 @@ pub async fn tts_synthesize(
         duration_sec,
         chunks.len(),
     );
-    let wav_path = quota_cache::store_cache(&root, &key, &stitched, &metadata)?;
+    let wav_path = quota_cache::store_cache(&root, &key, &stitched, &metadata)
+        .map_err(|err| gemini_client::scrub_secret(&err, &api_key))?;
 
     Ok(TtsSynthesizeResponse {
         audio_path: wav_path.to_string_lossy().into_owned(),

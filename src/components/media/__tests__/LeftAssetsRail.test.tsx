@@ -257,7 +257,7 @@ describe("LeftAssetsRail (Media Bin, Text, Templates, Voice)", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Your API key stays encrypted/local and is never exposed to AI prompts."
+        "Your API key stays local/private and is never exposed to AI prompts."
       )
     ).toBeInTheDocument();
 

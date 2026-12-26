@@ -179,7 +179,7 @@ export function VoiceTab({ onOpenSpeech }: VoiceTabProps) {
                   aria-hidden="true"
                 />
                 <span>
-                  Your API key stays encrypted/local and is never exposed to AI
+                  Your API key stays local/private and is never exposed to AI
                   prompts.
                 </span>
               </p>

@@ -442,12 +442,16 @@ pub fn create_demo_project() -> DemoProjectBundle {
         placement: TransitionPlacement::Intro,
         duration: 0.45,
         easing: EasingType::EaseOut,
+        preset: None,
+        linked: false,
     });
     hook_clip.outro_transition = Some(Transition {
         kind: TransitionKind::Dissolve,
         placement: TransitionPlacement::Outro,
         duration: 0.5,
         easing: EasingType::EaseInOut,
+        preset: None,
+        linked: false,
     });
 
     let mut lower_third_clip = Clip::new(
@@ -465,6 +469,8 @@ pub fn create_demo_project() -> DemoProjectBundle {
         placement: TransitionPlacement::Intro,
         duration: 0.4,
         easing: EasingType::EaseOut,
+        preset: None,
+        linked: false,
     });
 
     let mut main_video = Clip::new(

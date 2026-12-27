@@ -4,12 +4,13 @@
 //! textures, and intro/outro transitions cleanly onto either a windowed preview
 //! texture/surface or an offscreen target for headless FFmpeg export.
 
-use crate::context::{GpuContext, GpuError};
+use crate::context::{GpuContext, GpuError, OffscreenTarget};
+use crate::modifiers::ModifierPipeline;
 use crate::ui_batch::UiRect;
 use crate::COMPOSITOR_WGSL;
 use anakot_core::{
-    evaluate_scene, EvaluatedFrame, EvaluatedPrimitiveKind, MotionScene, TransitionKind,
-    TransitionPlacement,
+    evaluate_scene, EvaluatedFrame, EvaluatedPrimitiveKind, MotionScene, ShapeMaskKind,
+    TransitionKind, TransitionPlacement, TransitionPreset, VisualModifier, VisualModifierEffect,
 };
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -21,6 +22,25 @@ pub struct ActiveTransition {
     pub placement: TransitionPlacement,
     /// Normalized transition progress in `0.0..=1.0` (0 = invisible/off-stage, 1 = fully visible).
     pub progress: f32,
+}
+
+/// Active expanded Shrimply-parity transition preset applied to a stage scene render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveTransitionPreset {
+    pub preset: TransitionPreset,
+    pub placement: TransitionPlacement,
+    /// Normalized transition progress in `0.0..=1.0` (0 = invisible/off-stage, 1 = fully visible).
+    pub progress: f32,
+}
+
+impl From<ActiveTransition> for ActiveTransitionPreset {
+    fn from(tr: ActiveTransition) -> Self {
+        Self {
+            preset: TransitionPreset::from(tr.kind),
+            placement: tr.placement,
+            progress: tr.progress,
+        }
+    }
 }
 
 #[repr(C)]
@@ -48,8 +68,10 @@ struct MediaTextureEntry {
     bind_group: wgpu::BindGroup,
 }
 
-/// Multi-layer `wgpu` compositor backed by `shaders/compositor.slang`.
+/// Multi-layer `wgpu` compositor backed by `shaders/compositor.slang` and
+/// integrated ping-pong [`ModifierPipeline`] (`shaders/modifiers.slang`).
 pub struct StageCompositor {
+    target_format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     globals_buffer: wgpu::Buffer,
     layers_buffer: wgpu::Buffer,
@@ -60,6 +82,8 @@ pub struct StageCompositor {
     sampler: wgpu::Sampler,
     fallback_tex: MediaTextureEntry,
     media_textures: HashMap<String, MediaTextureEntry>,
+    modifier_pipeline: ModifierPipeline,
+    scratch_target: Option<OffscreenTarget>,
 }
 
 impl StageCompositor {
@@ -172,8 +196,10 @@ impl StageCompositor {
         });
 
         let fallback_tex = Self::create_media_texture(ctx, &tex_layout, &sampler, 1, 1, &[255, 255, 255, 255]);
+        let modifier_pipeline = ModifierPipeline::new(ctx, target_format);
 
         Self {
+            target_format,
             pipeline,
             globals_buffer,
             layers_buffer,
@@ -184,6 +210,8 @@ impl StageCompositor {
             sampler,
             fallback_tex,
             media_textures: HashMap::new(),
+            modifier_pipeline,
+            scratch_target: None,
         }
     }
 
@@ -634,6 +662,128 @@ impl StageCompositor {
         }
     }
 
+    /// Apply a stack of [`VisualModifier`]s to `src` and write the processed image
+    /// into `dst_view` (`dst_size` in physical pixels). Returns the number of GPU passes run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_visual_modifiers(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        src: &OffscreenTarget,
+        dst_view: &wgpu::TextureView,
+        dst_size: (u32, u32),
+        modifiers: &[VisualModifier],
+        time_sec: f32,
+    ) -> usize {
+        self.modifier_pipeline.apply(
+            ctx,
+            encoder,
+            &src.view,
+            dst_view,
+            dst_size.0,
+            dst_size.1,
+            modifiers,
+            time_sec,
+        )
+    }
+
+    /// Evaluate and render a [`MotionScene`] into `target` while executing all enabled
+    /// [`VisualModifier`] cards live on GPU via ping-pong `shaders/modifiers.slang`.
+    ///
+    /// When no modifiers are enabled, renders directly into `target.view` with zero extra passes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_with_modifiers(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &OffscreenTarget,
+        scene: &MotionScene,
+        time_sec: f64,
+        transition: Option<ActiveTransition>,
+        modifiers: &[VisualModifier],
+    ) {
+        let preset_tr = transition.map(ActiveTransitionPreset::from);
+        self.render_scene_with_preset_and_modifiers(
+            ctx,
+            encoder,
+            target,
+            scene,
+            time_sec,
+            preset_tr,
+            modifiers,
+        );
+    }
+
+    /// Evaluate and render a [`MotionScene`] into `target` with full 29-preset
+    /// [`ActiveTransitionPreset`] support and live GPU [`VisualModifier`] post-processing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_with_preset_and_modifiers(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &OffscreenTarget,
+        scene: &MotionScene,
+        time_sec: f64,
+        transition: Option<ActiveTransitionPreset>,
+        modifiers: &[VisualModifier],
+    ) {
+        let safe_time_sec = if time_sec.is_finite() { time_sec } else { 0.0 };
+        let mut combined_mods: Vec<VisualModifier> = modifiers
+            .iter()
+            .filter(|m| m.enabled)
+            .cloned()
+            .collect();
+
+        // Append GPU post-process modifier for shader-driven transition presets.
+        let legacy_tr = transition.map(|tr| {
+            let p = if tr.progress.is_finite() {
+                tr.progress.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let inv = 1.0 - p;
+            if inv > 0.001 {
+                if let Some(effect) = transition_preset_post_effect(tr.preset, p) {
+                    combined_mods.push(VisualModifier::new("__transition_fx__", effect));
+                }
+            }
+            ActiveTransition {
+                kind: tr.preset.to_legacy_kind(),
+                placement: tr.placement,
+                progress: p,
+            }
+        });
+
+        if combined_mods.is_empty() {
+            self.render_scene(ctx, encoder, &target.view, scene, safe_time_sec, legacy_tr);
+            return;
+        }
+
+        let w = target.width.max(1);
+        let h = target.height.max(1);
+        let needs_alloc = self.scratch_target.as_ref().is_none_or(|s| {
+            s.width != w || s.height != h || s.format != self.target_format
+        });
+        if needs_alloc {
+            self.scratch_target =
+                Some(ctx.create_offscreen_target_with_format(w, h, self.target_format));
+        }
+
+        let scratch = self.scratch_target.take().unwrap();
+        self.render_scene(ctx, encoder, &scratch.view, scene, safe_time_sec, legacy_tr);
+        self.modifier_pipeline.apply(
+            ctx,
+            encoder,
+            &scratch.view,
+            &target.view,
+            w,
+            h,
+            &combined_mods,
+            safe_time_sec as f32,
+        );
+        self.scratch_target = Some(scratch);
+    }
+
     /// Headlessly render a [`MotionScene`] frame to tightly-packed RGBA8 bytes
     /// (used by `anakot-export` FFmpeg pipe and integration tests).
     pub fn render_scene_to_rgba8(
@@ -645,17 +795,123 @@ impl StageCompositor {
         height: u32,
         transition: Option<ActiveTransition>,
     ) -> Result<Vec<u8>, GpuError> {
+        self.render_scene_with_modifiers_to_rgba8(
+            ctx,
+            scene,
+            time_sec,
+            width,
+            height,
+            transition,
+            &[],
+        )
+    }
+
+    /// Headlessly render a [`MotionScene`] with live GPU [`VisualModifier`]s to
+    /// tightly-packed RGBA8 bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_with_modifiers_to_rgba8(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &MotionScene,
+        time_sec: f64,
+        width: u32,
+        height: u32,
+        transition: Option<ActiveTransition>,
+        modifiers: &[VisualModifier],
+    ) -> Result<Vec<u8>, GpuError> {
+        self.render_scene_with_preset_and_modifiers_to_rgba8(
+            ctx,
+            scene,
+            time_sec,
+            width,
+            height,
+            transition.map(ActiveTransitionPreset::from),
+            modifiers,
+        )
+    }
+
+    /// Headlessly render a [`MotionScene`] with full [`ActiveTransitionPreset`] +
+    /// [`VisualModifier`] support to tightly-packed RGBA8 bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_with_preset_and_modifiers_to_rgba8(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &MotionScene,
+        time_sec: f64,
+        width: u32,
+        height: u32,
+        transition: Option<ActiveTransitionPreset>,
+        modifiers: &[VisualModifier],
+    ) -> Result<Vec<u8>, GpuError> {
         if width == 0 || height == 0 {
             return Err(GpuError::InvalidDimensions(width, height));
         }
-        let target = ctx.create_offscreen_target(width, height);
+        let target = ctx.create_offscreen_target_with_format(width, height, self.target_format);
         let mut encoder = ctx
             .device()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("stage-offscreen-encoder"),
             });
-        self.render_scene(ctx, &mut encoder, &target.view, scene, time_sec, transition);
+        self.render_scene_with_preset_and_modifiers(
+            ctx,
+            &mut encoder,
+            &target,
+            scene,
+            time_sec,
+            transition,
+            modifiers,
+        );
         ctx.queue().submit(Some(encoder.finish()));
         ctx.readback_rgba8(&target)
+    }
+}
+
+fn transition_preset_post_effect(
+    preset: TransitionPreset,
+    progress: f32,
+) -> Option<VisualModifierEffect> {
+    let inv = (1.0 - progress.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    match preset {
+        TransitionPreset::Blur => Some(VisualModifierEffect::GaussianBlur {
+            radius: inv * 24.0,
+        }),
+        TransitionPreset::Pixelate | TransitionPreset::Grid => {
+            Some(VisualModifierEffect::Pixelate {
+                block_size: 1.0 + inv * 40.0,
+            })
+        }
+        TransitionPreset::ZoomBlur | TransitionPreset::CrashZoom => {
+            Some(VisualModifierEffect::RadialBlur {
+                strength: inv * 0.65,
+                center_x: 0.5,
+                center_y: 0.5,
+            })
+        }
+        TransitionPreset::Glitch => Some(VisualModifierEffect::Glitch {
+            intensity: inv * 0.9,
+            block_size: 14.0,
+            rgb_split: inv * 16.0,
+        }),
+        TransitionPreset::Iris => Some(VisualModifierEffect::ShapeMask {
+            shape: ShapeMaskKind::Ellipse,
+            x: 0.5,
+            y: 0.5,
+            w: (progress * 1.45).clamp(0.01, 1.0),
+            h: (progress * 1.45).clamp(0.01, 1.0),
+            feather: 0.03,
+            invert: false,
+        }),
+        TransitionPreset::TvOnOff => Some(VisualModifierEffect::Crop {
+            top: (inv * 0.49).clamp(0.0, 0.49),
+            bottom: (inv * 0.49).clamp(0.0, 0.49),
+            left: 0.0,
+            right: 0.0,
+            feather: 0.02,
+        }),
+        TransitionPreset::WhipPan => Some(VisualModifierEffect::DirectionalBlur {
+            radius: inv * 28.0,
+            angle_deg: 0.0,
+        }),
+        _ => None,
     }
 }

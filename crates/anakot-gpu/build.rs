@@ -6,7 +6,12 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let shaders_dir = manifest_dir.join("shaders");
 
-    for shader in ["ui_sdf.slang", "compositor.slang", "waveform.slang"] {
+    for shader in [
+        "ui_sdf.slang",
+        "compositor.slang",
+        "waveform.slang",
+        "modifiers.slang",
+    ] {
         let path = shaders_dir.join(shader);
         if let Err(err) = anakot_slang_build::compile_slang_to_wgsl(&path, &out_dir) {
             panic!("Failed to compile Slang shader {}: {err}", path.display());

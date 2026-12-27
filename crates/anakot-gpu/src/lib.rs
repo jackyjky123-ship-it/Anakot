@@ -12,11 +12,13 @@
 
 pub mod compositor;
 pub mod context;
+pub mod modifiers;
 pub mod ui_batch;
 pub mod waveform;
 
-pub use compositor::{ActiveTransition, StageCompositor};
+pub use compositor::{ActiveTransition, ActiveTransitionPreset, StageCompositor};
 pub use context::{GpuContext, GpuError, OffscreenTarget, SurfaceState};
+pub use modifiers::ModifierPipeline;
 pub use ui_batch::{UiBatchRenderer, UiRect};
 pub use waveform::{StereoMeterDraw, WaveformDraw, WaveformRenderer};
 
@@ -26,6 +28,8 @@ pub const UI_SDF_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_sdf.wgs
 pub const COMPOSITOR_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/compositor.wgsl"));
 /// Compiled WGSL source produced from `shaders/waveform.slang` by `slangc`.
 pub const WAVEFORM_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl"));
+/// Compiled WGSL source produced from `shaders/modifiers.slang` by `slangc`.
+pub const MODIFIERS_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/modifiers.wgsl"));
 
 #[cfg(test)]
 mod tests {
@@ -38,6 +42,7 @@ mod tests {
             ("ui_sdf", UI_SDF_WGSL),
             ("compositor", COMPOSITOR_WGSL),
             ("waveform", WAVEFORM_WGSL),
+            ("modifiers", MODIFIERS_WGSL),
         ] {
             assert!(wgsl.contains("@vertex"), "{name} missing @vertex");
             assert!(wgsl.contains("@fragment"), "{name} missing @fragment");
@@ -248,6 +253,475 @@ mod tests {
         assert!(
             ink_side[0] > 240 && ink_side[1] > 240 && ink_side[2] > 240,
             "white+alpha=255 glyph pixel must render white ink, got {ink_side:?}"
+        );
+    }
+
+    #[test]
+    fn phase6_nearest_glyph_rendering_has_zero_bilinear_blur_and_no_edge_sdf_fade() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        let mut ui = UiBatchRenderer::new(&ctx, ctx.surface_format());
+        // 4x1 glyph atlas: col 0 = full ink (edge of quad!), col 1 = transparent,
+        // col 2 = full ink (1px stem), col 3 = transparent.
+        let atlas_rgba: [u8; 16] = [
+            255, 255, 255, 255, // x=0: full ink on very left edge of glyph quad
+            255, 255, 255, 0,   // x=1: transparent gap (must stay 0, zero bilinear smear!)
+            255, 255, 255, 255, // x=2: 1px vertical stem
+            255, 255, 255, 0,   // x=3: transparent gap
+        ];
+        ui.upload_atlas_rgba8(&ctx, 4, 1, &atlas_rgba);
+
+        let target = ctx.create_offscreen_target(16, 8);
+        let mut enc = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("crisp-nearest-glyph-test"),
+            });
+        ui.begin_frame(16.0, 8.0, 1.0, 0.0);
+        // Exact 1:1 physical pixel placement (4x4 quad at integer x=4, y=2).
+        ui.push_glyph(
+            UiRect::new(4.0, 2.0, 4.0, 4.0),
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        ui.render(&ctx, &mut enc, &target.view, Some(wgpu::Color::BLACK));
+        ctx.queue().submit(Some(enc.finish()));
+
+        let px = ctx.readback_rgba8(&target).unwrap();
+        let at = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 16 + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+
+        // Outside left/right of the glyph quad must be pure black (zero 1.5px pad bleed!).
+        assert_eq!(at(3, 3)[0], 0, "pixel left of glyph quad must stay black");
+        assert_eq!(at(8, 3)[0], 0, "pixel right of glyph quad must stay black");
+
+        // Exact 1:1 texels inside the glyph quad: [255, 0, 255, 0] with zero outer_a edge fade!
+        assert!(at(4, 3)[0] >= 250, "left-edge glyph pixel must be crisp full 255, got {:?}", at(4, 3));
+        assert_eq!(at(5, 3)[0], 0, "gap pixel between stems must stay 0 (Nearest), got {:?}", at(5, 3));
+        assert!(at(6, 3)[0] >= 250, "1px stem pixel must be crisp full 255, got {:?}", at(6, 3));
+        assert_eq!(at(7, 3)[0], 0, "right transparent pixel must stay 0, got {:?}", at(7, 3));
+    }
+
+    #[test]
+    fn phase6_gpu_visual_modifiers_produce_verified_pixel_changes() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            BlendMode, ColorRgba, LayerKind, MotionLayer, MotionScene, VisualModifier,
+            VisualModifierEffect,
+        };
+        use std::collections::BTreeMap;
+
+        let make_rect = |id: &str, x: f64, y: f64, w: f64, h: f64, hex: &str| MotionLayer {
+            id: id.into(),
+            name: None,
+            kind: LayerKind::Rect,
+            start_time: 0.0,
+            end_time: None,
+            x,
+            y,
+            width: w,
+            height: h,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            opacity: 1.0,
+            corner_radius: 0.0,
+            fill: Some(ColorRgba::from_hex(hex).unwrap()),
+            stroke: None,
+            gradient: None,
+            text: None,
+            image_path: None,
+            shader: None,
+            blend_mode: BlendMode::Normal,
+            keyframes: BTreeMap::new(),
+        };
+
+        // Build a deterministic 2-half test scene: left half solid red, right half chroma-key green
+        // with a high-frequency white stripe for pixelate/glitch verification.
+        let scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("mod-test".into()),
+            name: Some("Modifier Test".into()),
+            width: 128,
+            height: 64,
+            fps: 30.0,
+            duration: 2.0,
+            background: ColorRgba::from_hex("#102030").unwrap(),
+            layers: vec![
+                make_rect("left-red", 0.0, 0.0, 64.0, 64.0, "#e03030"),
+                make_rect("right-green", 64.0, 0.0, 64.0, 64.0, "#00dc30"),
+                make_rect("stripe", 20.0, 16.0, 4.0, 32.0, "#ffffff"),
+            ],
+        };
+
+        let mut comp = StageCompositor::new(&ctx, ctx.surface_format());
+        let base = comp
+            .render_scene_with_modifiers_to_rgba8(&ctx, &scene, 0.5, 128, 64, None, &[])
+            .unwrap();
+        let px_of = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 128 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+
+        // 1. ColorCorrection (exposure +1.5 -> brightens red/blue channels)
+        let cc = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new(
+                    "m-cc",
+                    VisualModifierEffect::ColorCorrection {
+                        exposure: 1.5,
+                        brightness: 0.15,
+                        contrast: 1.0,
+                        saturation: 1.0,
+                        temperature: 0.0,
+                        tint: 0.0,
+                        hue: 0.0,
+                    },
+                )],
+            )
+            .unwrap();
+        assert!(
+            px_of(&cc, 10, 32)[0] > px_of(&base, 10, 32)[0]
+                || px_of(&cc, 10, 32)[1] > px_of(&base, 10, 32)[1],
+            "ColorCorrection should brighten pixels"
+        );
+
+        // 2. Invert (amount = 1.0 -> red [224,48,48] becomes cyan [~31,~207,~207])
+        let inv = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new("m-inv", VisualModifierEffect::Invert { amount: 1.0 })],
+            )
+            .unwrap();
+        let base_left = px_of(&base, 10, 32);
+        let inv_left = px_of(&inv, 10, 32);
+        assert!(
+            base_left[0] > 180 && inv_left[0] < 80 && inv_left[2] > 160,
+            "Invert expected cyan from red: base={base_left:?} inv={inv_left:?}"
+        );
+
+        // 3. Pixelate (block_size = 16 -> merges thin 4px white stripe into surrounding 16px block)
+        let pix = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new(
+                    "m-pix",
+                    VisualModifierEffect::Pixelate { block_size: 16.0 },
+                )],
+            )
+            .unwrap();
+        // Inside the same 16x16 block (x=16..31, y=16..31), all pixels must be identical.
+        assert_eq!(px_of(&pix, 17, 20), px_of(&pix, 28, 28));
+        assert_ne!(pix, base, "Pixelate must alter high-frequency detail");
+
+        // 4. Vignette (corner darkens noticeably compared to center)
+        let vig = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new(
+                    "m-vig",
+                    VisualModifierEffect::Vignette {
+                        intensity: 1.0,
+                        softness: 0.4,
+                        roundness: 1.0,
+                    },
+                )],
+            )
+            .unwrap();
+        let corner_base = px_of(&base, 2, 2);
+        let corner_vig = px_of(&vig, 2, 2);
+        assert!(
+            corner_vig[0] < corner_base[0] / 2,
+            "Vignette should darken corners: base={corner_base:?} vig={corner_vig:?}"
+        );
+
+        // 5. Crop (left = 0.25 -> x=10 becomes black/transparent, x=48 stays red)
+        let cropped = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new(
+                    "m-crop",
+                    VisualModifierEffect::Crop {
+                        top: 0.0,
+                        bottom: 0.0,
+                        left: 0.25,
+                        right: 0.0,
+                        feather: 0.0,
+                    },
+                )],
+            )
+            .unwrap();
+        assert_eq!(px_of(&cropped, 10, 32), [0, 0, 0, 0]);
+        assert!(px_of(&cropped, 48, 32)[0] > 180);
+
+        // 6. ChromaKey (green screen on right half keyed out to [0,0,0,0], red left stays opaque)
+        let keyed = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                128,
+                64,
+                None,
+                &[VisualModifier::new(
+                    "m-key",
+                    VisualModifierEffect::ChromaKey {
+                        key_color: [0.0, 0.86, 0.19, 1.0],
+                        similarity: 0.28,
+                        smoothness: 0.08,
+                        spill_suppression: 0.3,
+                    },
+                )],
+            )
+            .unwrap();
+        assert!(
+            px_of(&keyed, 96, 32)[3] < 20,
+            "ChromaKey should key out green half, got {:?}",
+            px_of(&keyed, 96, 32)
+        );
+        assert!(
+            px_of(&keyed, 10, 32)[3] > 230 && px_of(&keyed, 10, 32)[0] > 180,
+            "ChromaKey should preserve red half, got {:?}",
+            px_of(&keyed, 10, 32)
+        );
+
+        // 7. Glitch + multi-pass ping-pong stack (GaussianBlur + Glitch)
+        let glitched = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.75,
+                128,
+                64,
+                None,
+                &[
+                    VisualModifier::new("m-blur", VisualModifierEffect::GaussianBlur { radius: 4.0 }),
+                    VisualModifier::new(
+                        "m-glitch",
+                        VisualModifierEffect::Glitch {
+                            intensity: 0.85,
+                            block_size: 8.0,
+                            rgb_split: 10.0,
+                        },
+                    ),
+                ],
+            )
+            .unwrap();
+        assert_ne!(glitched, base, "Multi-pass GaussianBlur + Glitch stack must transform pixels");
+    }
+
+    #[test]
+    fn phase6_review1_high2_nan_and_inf_modifier_params_never_blackout_frame() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            BlendMode, ColorRgba, LayerKind, MotionLayer, MotionScene, VisualModifier,
+            VisualModifierEffect,
+        };
+        use std::collections::BTreeMap;
+
+        let scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("nan-test".into()),
+            name: Some("NaN Safety Test".into()),
+            width: 64,
+            height: 32,
+            fps: 30.0,
+            duration: 2.0,
+            background: ColorRgba::from_hex("#204060").unwrap(),
+            layers: vec![MotionLayer {
+                id: "red".into(),
+                name: None,
+                kind: LayerKind::Rect,
+                start_time: 0.0,
+                end_time: None,
+                x: 0.0,
+                y: 0.0,
+                width: 64.0,
+                height: 32.0,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                opacity: 1.0,
+                corner_radius: 0.0,
+                fill: Some(ColorRgba::from_hex("#e04040").unwrap()),
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: None,
+                shader: None,
+                blend_mode: BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+
+        let mut comp = StageCompositor::new(&ctx, ctx.surface_format());
+        let nasty_mods = vec![
+            VisualModifier::new(
+                "nan-cc",
+                VisualModifierEffect::ColorCorrection {
+                    exposure: f32::NAN,
+                    brightness: f32::INFINITY,
+                    contrast: f32::NEG_INFINITY,
+                    saturation: f32::NAN,
+                    temperature: f32::NAN,
+                    tint: f32::INFINITY,
+                    hue: f32::NAN,
+                },
+            ),
+            VisualModifier::new(
+                "nan-blur",
+                VisualModifierEffect::GaussianBlur { radius: f32::NAN },
+            ),
+            VisualModifier::new(
+                "nan-posterize",
+                VisualModifierEffect::Posterize { levels: 0.0 },
+            ),
+            VisualModifier::new(
+                "inf-pixelate",
+                VisualModifierEffect::Pixelate {
+                    block_size: f32::INFINITY,
+                },
+            ),
+        ];
+
+        let pixels = comp
+            .render_scene_with_modifiers_to_rgba8(&ctx, &scene, f64::NAN, 64, 32, None, &nasty_mods)
+            .expect("NaN/Inf modifier render should succeed cleanly");
+        let non_black = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 100 && px[3] > 200)
+            .count();
+        assert_eq!(
+            non_black,
+            64 * 32,
+            "sanitized NaN/Inf modifiers must preserve visible non-black frame (got {non_black} valid pixels)"
+        );
+    }
+
+    #[test]
+    fn phase6_review1_medium2_bgra8_compositor_readback_returns_valid_rgba8() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            BlendMode, ColorRgba, LayerKind, MotionLayer, MotionScene, VisualModifier,
+            VisualModifierEffect,
+        };
+        use std::collections::BTreeMap;
+
+        let scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("bgra-test".into()),
+            name: None,
+            width: 64,
+            height: 32,
+            fps: 30.0,
+            duration: 1.0,
+            background: ColorRgba::from_hex("#102030").unwrap(),
+            layers: vec![MotionLayer {
+                id: "red-fill".into(),
+                name: None,
+                kind: LayerKind::Rect,
+                start_time: 0.0,
+                end_time: None,
+                x: 0.0,
+                y: 0.0,
+                width: 64.0,
+                height: 32.0,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                opacity: 1.0,
+                corner_radius: 0.0,
+                fill: Some(ColorRgba::from_hex("#e02020").unwrap()),
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: None,
+                shader: None,
+                blend_mode: BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+
+        // Create StageCompositor with Bgra8Unorm (Linux X11 swapchain format) and verify
+        // both direct readback and multi-pass modifier readback succeed with true RGBA8 order!
+        let mut comp = StageCompositor::new(&ctx, wgpu::TextureFormat::Bgra8Unorm);
+
+        let direct = comp
+            .render_scene_to_rgba8(&ctx, &scene, 0.5, 64, 32, None)
+            .expect("Bgra8Unorm direct readback must not panic");
+        let center_idx = (16 * 64 + 32) * 4;
+        assert!(
+            direct[center_idx] > 180 && direct[center_idx + 2] < 60,
+            "Bgra8Unorm readback must swizzle BGRA->RGBA (red high, blue low), got {:?}",
+            &direct[center_idx..center_idx + 4]
+        );
+
+        let inverted = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                64,
+                32,
+                None,
+                &[
+                    VisualModifier::new("b-blur", VisualModifierEffect::GaussianBlur { radius: 2.0 }),
+                    VisualModifier::new("b-inv", VisualModifierEffect::Invert { amount: 1.0 }),
+                ],
+            )
+            .expect("Bgra8Unorm multi-pass modifier readback must succeed");
+        // Inverted red -> cyan (R low, G high, B high).
+        assert!(
+            inverted[center_idx] < 70 && inverted[center_idx + 1] > 180 && inverted[center_idx + 2] > 180,
+            "Bgra8Unorm multi-pass inverted red should read back as RGBA cyan, got {:?}",
+            &inverted[center_idx..center_idx + 4]
         );
     }
 }

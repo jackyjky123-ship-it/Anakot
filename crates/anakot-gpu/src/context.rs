@@ -1,7 +1,12 @@
 //! `wgpu` GPU context supporting both windowed swapchain surfaces (`winit`) and
 //! headless offscreen rendering with RGBA8 readback.
 
+use std::sync::Mutex;
 use thiserror::Error;
+
+/// Serializes graphics loader / Vulkan / EGL instance & device creation across
+/// threads so concurrent headless exports or tests never race inside system GPU ICDs.
+static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Error)]
 pub enum GpuError {
@@ -60,6 +65,7 @@ impl GpuContext {
     /// Initialize a headless `wgpu` context (tries hardware adapter first, then
     /// falls back to software adapter if available).
     pub fn new_headless() -> Result<Self, GpuError> {
+        let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
             ..Default::default()
@@ -106,6 +112,7 @@ impl GpuContext {
         width: u32,
         height: u32,
     ) -> Result<(Self, SurfaceState<'window>), GpuError> {
+        let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
             ..Default::default()
@@ -202,9 +209,19 @@ impl GpuContext {
     /// Allocate an offscreen RGBA8 texture usable as both render attachment and
     /// CPU-readback source (and sampleable in subsequent passes).
     pub fn create_offscreen_target(&self, width: u32, height: u32) -> OffscreenTarget {
+        self.create_offscreen_target_with_format(width, height, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// Allocate an offscreen texture with an explicit [`wgpu::TextureFormat`]
+    /// (useful for ping-pong intermediate targets matching a pipeline's target format).
+    pub fn create_offscreen_target_with_format(
+        &self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> OffscreenTarget {
         let w = width.max(1);
         let h = height.max(1);
-        let format = wgpu::TextureFormat::Rgba8Unorm;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("anakot-offscreen-target"),
             size: wgpu::Extent3d {
@@ -294,6 +311,14 @@ impl GpuContext {
         }
         drop(mapped);
         staging.unmap();
+        if matches!(
+            target.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
         Ok(rgba)
     }
 }

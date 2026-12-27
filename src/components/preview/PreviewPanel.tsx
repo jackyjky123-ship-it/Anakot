@@ -28,10 +28,12 @@ export interface PreviewPanelProps {
   aspectRatio?: AspectRatioOption;
   projectRoot?: string;
   overlayDir?: string;
+  createOverlayDir?: (projectRoot: string, runId?: string) => Promise<string>;
   writeOverlayFrame?: (
     filePath: string,
-    pngBase64: string
+    pngData: Uint8Array | string
   ) => void | Promise<void>;
+  cleanupOverlayDir?: (overlayDir: string) => void | Promise<void>;
   overlayFrameLimit?: number;
   onExported?: (outputPath: string) => void;
   /** Hides the embedded transport bar when rendered elsewhere. */
@@ -66,7 +68,9 @@ export function PreviewPanel({
   aspectRatio,
   projectRoot,
   overlayDir,
+  createOverlayDir,
   writeOverlayFrame,
+  cleanupOverlayDir,
   overlayFrameLimit,
   onExported,
   hideTransport = false,
@@ -463,7 +467,9 @@ export function PreviewPanel({
         projectRoot={projectRoot}
         motionSources={motionSources}
         overlayDir={overlayDir}
+        createOverlayDir={createOverlayDir}
         writeOverlayFrame={writeOverlayFrame}
+        cleanupOverlayDir={cleanupOverlayDir}
         overlayFrameLimit={overlayFrameLimit}
         onExported={onExported}
       />

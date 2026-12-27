@@ -84,9 +84,14 @@ describe("useKeyboardShortcuts", () => {
     expect(useEditorStore.getState().manifest?.markers ?? []).toHaveLength(0);
 
     // Existing shortcuts still work on window
+    fireEvent.keyDown(window, { key: "o" });
+    expect(useEditorStore.getState().toolMode).toBe("box_select");
     fireEvent.keyDown(window, { key: "c" });
     expect(useEditorStore.getState().toolMode).toBe("split");
     fireEvent.keyDown(window, { key: "v" });
+    expect(useEditorStore.getState().toolMode).toBe("select");
+    // Pressing O inside input does not switch tool mode
+    fireEvent.keyDown(input, { key: "o" });
     expect(useEditorStore.getState().toolMode).toBe("select");
     fireEvent.keyDown(window, { key: "n" });
     expect(useEditorStore.getState().magnetEnabled).toBe(false);

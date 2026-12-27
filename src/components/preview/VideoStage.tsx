@@ -32,6 +32,12 @@ import { channelOfTrack } from "../../engine/normalizeManifest";
 import { getTimelineDuration, isClipLocked } from "../../engine/timelineOps";
 import { convertFileSrc } from "../../lib/tauriBridge";
 import type { ZoomMode } from "./TransportBar";
+import {
+  clientPointToCanvasPoint,
+  hitTestSelectObject,
+  isPointSelectionGesture,
+  type StageViewportRect,
+} from "./selectObjectGeometry";
 
 export { resolveMotionSource };
 
@@ -421,6 +427,95 @@ function drawMotionPlaceholder(
   }
 }
 
+interface ActiveMotionDrawItem {
+  clip: Clip;
+  localTime: number;
+  channel: number;
+  nestedChannel: number;
+  orderIndex: number;
+  parentOpacity: number;
+}
+
+/**
+ * Collect all active visible motion strips at `time` (including `channel`-track
+ * strips with `stripType === "motion"` and motion children nested inside
+ * visible `meta` strips), sorted bottom-to-top in compositor channel order.
+ */
+export function collectActiveMotionClipsAtTime(
+  manifest: ProjectManifest,
+  time: number
+): ActiveMotionDrawItem[] {
+  const tracksById = new Map(manifest.tracks.map((t) => [t.id, t] as const));
+  const results: ActiveMotionDrawItem[] = [];
+  let orderCounter = 0;
+
+  const visit = (
+    clips: readonly Clip[],
+    evalTime: number,
+    parentHidden: boolean,
+    parentChannel: number | null,
+    parentOpacity: number,
+    visiting: Set<string>
+  ) => {
+    for (const clip of clips) {
+      if (!clip || typeof clip !== "object") continue;
+      if (!Number.isFinite(clip.duration) || clip.duration <= 0) continue;
+      if (evalTime < clip.timelineStart || evalTime >= clip.timelineStart + clip.duration) {
+        continue;
+      }
+      const hidden = parentHidden || isClipOnHiddenTrack(clip, manifest);
+      if (hidden) continue;
+
+      const track = tracksById.get(clip.trackId);
+      const ownChannel = track ? channelOfTrack(track, manifest.tracks) : 0;
+      const effectiveChannel = parentChannel ?? ownChannel;
+      const nestedChannel = parentChannel !== null ? ownChannel : 0;
+      const localTime = clamp(evalTime - clip.timelineStart, 0, clip.duration);
+      const st = stripTypeOf(clip);
+
+      if (st === "motion" || clip.kind === "motion_gfx") {
+        results.push({
+          clip,
+          localTime,
+          channel: effectiveChannel,
+          nestedChannel,
+          orderIndex: orderCounter++,
+          parentOpacity,
+        });
+      } else if (
+        st === "meta" &&
+        Array.isArray(clip.metaClips) &&
+        !visiting.has(clip.id)
+      ) {
+        const metaResolved = resolveClipStateAtTime(clip, localTime);
+        const metaOpacity = clamp(metaResolved.transform.opacity, 0, 1);
+        visiting.add(clip.id);
+        visit(
+          clip.metaClips,
+          localTime,
+          hidden,
+          effectiveChannel,
+          parentOpacity * metaOpacity,
+          visiting
+        );
+        visiting.delete(clip.id);
+      }
+    }
+  };
+
+  visit(manifest.clips, time, false, null, 1, new Set());
+
+  results.sort((a, b) => {
+    if (a.channel !== b.channel) return a.channel - b.channel;
+    if (a.nestedChannel !== b.nestedChannel) {
+      return a.nestedChannel - b.nestedChannel;
+    }
+    return a.orderIndex - b.orderIndex;
+  });
+
+  return results;
+}
+
 /**
  * Clear and render one compositor overlay frame (motion graphics, safe zones
  * and selection outline) at `time` on the supplied Canvas2D context.
@@ -461,13 +556,9 @@ export function drawMotionFrame(
   const activeClips = resolveActiveClips(manifest.clips, time).filter(
     (clip) => !isClipOnHiddenTrack(clip, manifest)
   );
-  const motionClips = activeClips.filter((clip) => clip.kind === "motion_gfx");
+  const motionItems = collectActiveMotionClipsAtTime(manifest, time);
 
-  for (const clip of motionClips) {
-    const localTime = Math.max(
-      0,
-      Math.min(clip.duration, time - clip.timelineStart)
-    );
+  for (const { clip, localTime, parentOpacity } of motionItems) {
     const resolved = resolveClipStateAtTime(clip, localTime);
     const transform = {
       x: Number.isFinite(resolved.transform.x) ? resolved.transform.x : 0,
@@ -478,7 +569,7 @@ export function drawMotionFrame(
       rotation: Number.isFinite(resolved.transform.rotation)
         ? resolved.transform.rotation
         : 0,
-      opacity: clamp(resolved.transform.opacity, 0, 1),
+      opacity: clamp(resolved.transform.opacity, 0, 1) * clamp(parentOpacity, 0, 1),
     };
     const source = resolveMotionSource(clip, motionSources, manifest);
     const modulePath = clip.motionModule ?? "";
@@ -1062,10 +1153,14 @@ export function VideoStage({
   const storeProjectRoot = useEditorStore((state) => state.projectRoot);
   const resolvedProjectRoot = manifest?.rootDir || storeProjectRoot;
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
+  const toolMode = useEditorStore((state) => state.toolMode);
   const selectClip = useEditorStore((state) => state.selectClip);
+  const clearSelection = useEditorStore((state) => state.clearSelection);
+  const setSelectedObject = useEditorStore((state) => state.setSelectedObject);
   const updateClipTransform = useEditorStore(
     (state) => state.updateClipTransform
   );
+  const isBoxSelectMode = toolMode === "box_select";
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1105,6 +1200,23 @@ export function VideoStage({
     move: (event: MouseEvent) => void;
     up: () => void;
   } | null>(null);
+  const marqueeRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    currentClientX: number;
+    currentClientY: number;
+    stageRect: StageViewportRect;
+    mode: "pointer" | "mouse";
+    pointerId?: number;
+    element: HTMLCanvasElement;
+  } | null>(null);
+  const marqueeListenersRef = useRef<{
+    move: (event: MouseEvent) => void;
+    up: (event: MouseEvent) => void;
+    cancel: () => void;
+    keyDown: (event: KeyboardEvent) => void;
+    mode: "pointer" | "mouse";
+  } | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [canvasAvailable, setCanvasAvailable] = useState(true);
@@ -1116,6 +1228,12 @@ export function VideoStage({
   }, [canvasAvailable, onCanvasAvailabilityChange]);
   const [dragging, setDragging] = useState(false);
   const [scaling, setScaling] = useState(false);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [previewTransform, setPreviewTransform] = useState<{
     clipId: string;
     x?: number;
@@ -1713,6 +1831,228 @@ export function VideoStage({
     scaleListenersRef.current = null;
   };
 
+  const detachMarqueeListeners = () => {
+    const listeners = marqueeListenersRef.current;
+    if (!listeners || typeof window === "undefined") {
+      marqueeListenersRef.current = null;
+      return;
+    }
+    try {
+      if (listeners.mode === "pointer") {
+        window.removeEventListener("pointermove", listeners.move);
+        window.removeEventListener("pointerup", listeners.up);
+        window.removeEventListener("pointercancel", listeners.cancel);
+      } else {
+        window.removeEventListener("mousemove", listeners.move);
+        window.removeEventListener("mouseup", listeners.up);
+      }
+      window.removeEventListener("keydown", listeners.keyDown);
+    } catch {
+      // ignore
+    }
+    marqueeListenersRef.current = null;
+  };
+
+  const releaseMarqueeCapture = (
+    marquee: {
+      mode: "pointer" | "mouse";
+      pointerId?: number;
+      element: HTMLCanvasElement;
+    } | null
+  ) => {
+    if (!marquee || marquee.mode !== "pointer" || typeof marquee.pointerId !== "number") {
+      return;
+    }
+    try {
+      const el = marquee.element;
+      if (typeof el.releasePointerCapture === "function") {
+        if (
+          typeof el.hasPointerCapture !== "function" ||
+          el.hasPointerCapture(marquee.pointerId)
+        ) {
+          el.releasePointerCapture(marquee.pointerId);
+        }
+      }
+    } catch {
+      // pointer capture release is best-effort
+    }
+  };
+
+  const cancelMarquee = () => {
+    const active = marqueeRef.current;
+    marqueeRef.current = null;
+    releaseMarqueeCapture(active);
+    setMarqueeBox(null);
+    detachMarqueeListeners();
+  };
+
+  const updateMarqueeMove = (rawClientX: number, rawClientY: number) => {
+    const m = marqueeRef.current;
+    if (!m) return;
+    const clientX = Number.isFinite(rawClientX) ? rawClientX : m.currentClientX;
+    const clientY = Number.isFinite(rawClientY) ? rawClientY : m.currentClientY;
+    m.currentClientX = clientX;
+    m.currentClientY = clientY;
+    const { left, top, width, height } = m.stageRect;
+    const clampX = (v: number) =>
+      width > 0 ? clamp(v - left, 0, width) : Math.max(0, v - left);
+    const clampY = (v: number) =>
+      height > 0 ? clamp(v - top, 0, height) : Math.max(0, v - top);
+    const x1 = clampX(m.startClientX);
+    const y1 = clampY(m.startClientY);
+    const x2 = clampX(clientX);
+    const y2 = clampY(clientY);
+    setMarqueeBox({
+      left: Math.min(x1, x2),
+      top: Math.min(y1, y2),
+      width: Math.abs(x2 - x1),
+      height: Math.abs(y2 - y1),
+    });
+  };
+
+  const finishMarquee = (rawClientX?: number, rawClientY?: number) => {
+    const m = marqueeRef.current;
+    marqueeRef.current = null;
+    releaseMarqueeCapture(m);
+    setMarqueeBox(null);
+    detachMarqueeListeners();
+    if (!m || !manifest) return;
+
+    const endClientX =
+      typeof rawClientX === "number" && Number.isFinite(rawClientX)
+        ? rawClientX
+        : m.currentClientX;
+    const endClientY =
+      typeof rawClientY === "number" && Number.isFinite(rawClientY)
+        ? rawClientY
+        : m.currentClientY;
+
+    const startCanvas = clientPointToCanvasPoint(
+      m.startClientX,
+      m.startClientY,
+      m.stageRect,
+      effectiveWidth,
+      effectiveHeight
+    );
+    const endCanvas = clientPointToCanvasPoint(
+      endClientX,
+      endClientY,
+      m.stageRect,
+      effectiveWidth,
+      effectiveHeight
+    );
+    const isPoint = isPointSelectionGesture(
+      { x: m.startClientX, y: m.startClientY },
+      { x: endClientX, y: endClientY }
+    );
+    const hit = hitTestSelectObject(
+      manifest,
+      currentTime,
+      effectiveWidth,
+      effectiveHeight,
+      { start: startCanvas, end: endCanvas, isPoint }
+    );
+    if (hit) {
+      selectClip(hit.clipId);
+      setSelectedObject(hit);
+    } else {
+      clearSelection();
+    }
+  };
+
+  const startMarquee = (
+    rawClientX: number,
+    rawClientY: number,
+    element: HTMLCanvasElement,
+    mode: "pointer" | "mouse",
+    pointerId?: number
+  ) => {
+    if (!manifest) return;
+    let stageRect: StageViewportRect = {
+      left: 0,
+      top: 0,
+      width: effectiveWidth,
+      height: effectiveHeight,
+    };
+    try {
+      const measured = element.getBoundingClientRect();
+      if (measured.width > 0 && measured.height > 0) {
+        stageRect = {
+          left: measured.left,
+          top: measured.top,
+          width: measured.width,
+          height: measured.height,
+        };
+      }
+    } catch {
+      // fallback to logical dimensions
+    }
+    const clientX = Number.isFinite(rawClientX) ? rawClientX : 0;
+    const clientY = Number.isFinite(rawClientY) ? rawClientY : 0;
+    if (marqueeListenersRef.current) detachMarqueeListeners();
+
+    marqueeRef.current = {
+      startClientX: clientX,
+      startClientY: clientY,
+      currentClientX: clientX,
+      currentClientY: clientY,
+      stageRect,
+      mode,
+      pointerId,
+      element,
+    };
+    setMarqueeBox({
+      left: Math.max(0, clientX - stageRect.left),
+      top: Math.max(0, clientY - stageRect.top),
+      width: 0,
+      height: 0,
+    });
+
+    try {
+      if (
+        mode === "pointer" &&
+        typeof element.setPointerCapture === "function" &&
+        typeof pointerId === "number"
+      ) {
+        element.setPointerCapture(pointerId);
+      }
+    } catch {
+      // pointer capture is optional
+    }
+
+    if (
+      typeof window !== "undefined" &&
+      typeof window.addEventListener === "function"
+    ) {
+      const move = (nativeEvent: MouseEvent) => {
+        updateMarqueeMove(nativeEvent.clientX, nativeEvent.clientY);
+      };
+      const up = (nativeEvent: MouseEvent) => {
+        finishMarquee(nativeEvent.clientX, nativeEvent.clientY);
+      };
+      const cancel = () => {
+        cancelMarquee();
+      };
+      const keyDown = (nativeEvent: KeyboardEvent) => {
+        if (nativeEvent.key === "Escape") {
+          nativeEvent.preventDefault();
+          nativeEvent.stopPropagation();
+          cancelMarquee();
+        }
+      };
+      marqueeListenersRef.current = { move, up, cancel, keyDown, mode };
+      if (mode === "pointer") {
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", cancel);
+      } else {
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+      }
+      window.addEventListener("keydown", keyDown);
+    }
+  };
+
   const finishDrag = () => {
     const drag = dragRef.current;
     dragRef.current = null;
@@ -1742,8 +2082,15 @@ export function VideoStage({
     return () => {
       detachDragListeners();
       detachScaleListeners();
+      detachMarqueeListeners();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isBoxSelectMode && marqueeRef.current) {
+      cancelMarquee();
+    }
+  }, [isBoxSelectMode]);
 
   const startDrag = (
     rawClientX: number,
@@ -1842,23 +2189,47 @@ export function VideoStage({
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (isBoxSelectMode) {
+      if (event.button !== 0) return;
+      startMarquee(
+        event.clientX,
+        event.clientY,
+        canvas,
+        "pointer",
+        event.pointerId
+      );
+      return;
+    }
     startDrag(event.clientX, event.clientY, canvas, "pointer", event.pointerId);
   };
 
   const handleMouseDown = (event: ReactMouseEvent<HTMLCanvasElement>) => {
     // Avoid starting a duplicate mouse drag when pointerdown already began one.
-    if (dragRef.current) return;
+    if (dragRef.current || marqueeRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (isBoxSelectMode) {
+      if (event.button !== 0) return;
+      startMarquee(event.clientX, event.clientY, canvas, "mouse");
+      return;
+    }
     startDrag(event.clientX, event.clientY, canvas, "mouse");
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      updateMarqueeMove(event.clientX, event.clientY);
+      return;
+    }
     if (!dragRef.current) return;
     applyDragMove(event.clientX, event.clientY);
   };
 
   const handleMouseMove = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      updateMarqueeMove(event.clientX, event.clientY);
+      return;
+    }
     if (!dragRef.current) return;
     applyDragMove(event.clientX, event.clientY);
   };
@@ -1915,11 +2286,27 @@ export function VideoStage({
     window.addEventListener("pointercancel", handleUp);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      finishMarquee(event.clientX, event.clientY);
+      return;
+    }
     if (dragRef.current) finishDrag();
   };
 
-  const handleMouseUp = () => {
+  const handlePointerCancel = () => {
+    if (marqueeRef.current) {
+      cancelMarquee();
+      return;
+    }
+    if (dragRef.current) finishDrag();
+  };
+
+  const handleMouseUp = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      finishMarquee(event.clientX, event.clientY);
+      return;
+    }
     if (dragRef.current) finishDrag();
   };
 
@@ -2177,27 +2564,49 @@ export function VideoStage({
           className="absolute inset-0 h-full w-full"
           style={{
             touchAction: "none",
-            cursor: selectedClipLocked
-              ? "not-allowed"
-              : selectedActiveClip || activeVisualClipsTopDown.length > 0
-                ? dragging
-                  ? "grabbing"
-                  : "grab"
-                : "default",
+            cursor: isBoxSelectMode
+              ? "crosshair"
+              : selectedClipLocked
+                ? "not-allowed"
+                : selectedActiveClip || activeVisualClipsTopDown.length > 0
+                  ? dragging
+                    ? "grabbing"
+                    : "grab"
+                  : "default",
           }}
           aria-label="Preview compositor canvas"
           data-testid="preview-canvas"
+          data-tool-mode={toolMode}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
         />
 
+        {/* Marquee selection rectangle for Select Object tool */}
+        {isBoxSelectMode && marqueeBox ? (
+          <div
+            data-testid="preview-marquee-box"
+            aria-hidden="true"
+            className="pointer-events-none absolute z-30 rounded-[2px]"
+            style={{
+              left: `${marqueeBox.left}px`,
+              top: `${marqueeBox.top}px`,
+              width: `${marqueeBox.width}px`,
+              height: `${marqueeBox.height}px`,
+              border: "1.5px solid var(--accent-crimson)",
+              backgroundColor:
+                "color-mix(in srgb, var(--accent-crimson) 18%, transparent)",
+            }}
+          />
+        ) : null}
+
         {/* Interactive corner scale handles positioned around the selected clip's transformed bounds */}
         {showOverlays &&
+        !isBoxSelectMode &&
         selectedActiveClip &&
         selectedClipDisplayTransform &&
         !selectedClipLocked &&

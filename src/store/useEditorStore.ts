@@ -21,8 +21,10 @@ import {
   type PreviewOverlays,
   type PreviewRange,
   type ProjectManifest,
+  type ProjectPreferences,
   type PropValue,
   type SelectedHandle,
+  type SelectedObjectRef,
   type SelectGroupedCriterion,
   type SequencerOverlays,
   type StripColorTag,
@@ -33,9 +35,16 @@ import {
   type ToolMode,
   type Track,
   type TrackKind,
+  type VideoFormat,
+  type VoiceoverMode,
   type WorkspaceId,
 } from "../types/project";
-import { importMedia } from "../lib/tauriBridge";
+import {
+  importMedia,
+  readProjectPreferences,
+  writeProjectPreferences,
+} from "../lib/tauriBridge";
+import { isDemoManifest } from "../templates/demoProject";
 import { channelOfTrack, normalizeManifest } from "../engine/normalizeManifest";
 import { stripTypeOf } from "../engine/sequencer";
 import {
@@ -99,6 +108,14 @@ export const MIN_ZOOM = 10;
 export const MAX_ZOOM = 400;
 export const DEFAULT_ZOOM = 60;
 export const MAX_HISTORY = 100;
+
+export const VIDEO_FORMAT_PRESETS: Record<
+  VideoFormat,
+  { width: number; height: number }
+> = {
+  "16:9": { width: 1920, height: 1080 },
+  "9:16": { width: 1080, height: 1920 },
+};
 
 const ZOOM_FACTOR = 1.25;
 
@@ -242,6 +259,7 @@ export interface EditorState {
   // Selections & tools
   selectedClipIds: string[];
   activeClipId: string | null;
+  selectedObject: SelectedObjectRef | null;
   selectedHandle: SelectedHandle | null;
   activeMetaClipId: string | null;
   selectedKeyframe: SelectedKeyframe | null;
@@ -251,6 +269,29 @@ export interface EditorState {
   zoom: number;
   snapSettings: SnapSettings;
   setSnapSetting: (key: keyof SnapSettings, value: boolean) => void;
+
+  // Onboarding & project editorial preferences
+  projectPreferences: ProjectPreferences | null;
+  projectPreferencesLoaded: boolean;
+  projectPreferencesRoot: string | null;
+  onboardingModalOpen: boolean;
+  onboardingTriggerSource: "footage" | "chat" | null;
+  setProjectPreferences: (
+    prefs: ProjectPreferences | null,
+    loaded?: boolean,
+    rootDir?: string | null
+  ) => void;
+  loadProjectPreferences: (
+    rootDir?: string,
+    opts?: { force?: boolean }
+  ) => Promise<ProjectPreferences | null>;
+  saveProjectPreferences: (input: {
+    videoFormat: VideoFormat;
+    voiceoverMode: VoiceoverMode;
+  }) => Promise<ProjectPreferences>;
+  requestOnboarding: (source: "footage" | "chat") => void;
+  closeOnboardingModal: () => void;
+  maybeTriggerFootageOnboarding: () => Promise<boolean>;
 
   // VSE UI & playback preferences
   overlapMode: OverlapMode;
@@ -376,6 +417,8 @@ export interface EditorState {
   // Selection
   selectClip: (ids: string | string[], additive?: boolean) => void;
   setActiveClipId: (clipId: string | null) => void;
+  setSelectedObject: (obj: SelectedObjectRef | null) => void;
+  clearSelectedObject: () => void;
   selectHandle: (handle: SelectedHandle | null) => void;
   setActiveMetaClipId: (clipId: string | null) => void;
   selectAllClips: () => void;
@@ -587,6 +630,7 @@ function createInitialData() {
     isPlaying: false,
     selectedClipIds: [] as string[],
     activeClipId: null as string | null,
+    selectedObject: null as SelectedObjectRef | null,
     selectedHandle: null as SelectedHandle | null,
     activeMetaClipId: null as string | null,
     selectedKeyframe: null as SelectedKeyframe | null,
@@ -595,6 +639,11 @@ function createInitialData() {
     showKeyframes: true,
     zoom: DEFAULT_ZOOM,
     snapSettings: { ...DEFAULT_SNAP_SETTINGS } as SnapSettings,
+    projectPreferences: null as ProjectPreferences | null,
+    projectPreferencesLoaded: false,
+    projectPreferencesRoot: null as string | null,
+    onboardingModalOpen: false,
+    onboardingTriggerSource: null as "footage" | "chat" | null,
     overlapMode: "expand" as OverlapMode,
     sequencerOverlays: { ...DEFAULT_SEQUENCER_OVERLAYS } as SequencerOverlays,
     previewDisplayMode: "image" as PreviewDisplayMode,
@@ -710,13 +759,15 @@ function pruneSelection(
   selectedKeyframe: SelectedKeyframe | null,
   activeClipId: string | null = null,
   selectedHandle: SelectedHandle | null = null,
-  activeMetaClipId: string | null = null
+  activeMetaClipId: string | null = null,
+  selectedObject: SelectedObjectRef | null = null
 ): {
   selectedClipIds: string[];
   activeClipId: string | null;
   selectedHandle: SelectedHandle | null;
   activeMetaClipId: string | null;
   selectedKeyframe: SelectedKeyframe | null;
+  selectedObject: SelectedObjectRef | null;
 } {
   if (!manifest) {
     return {
@@ -725,9 +776,11 @@ function pruneSelection(
       selectedHandle: null,
       activeMetaClipId: null,
       selectedKeyframe: null,
+      selectedObject: null,
     };
   }
   const byId = new Map(manifest.clips.map((clip) => [clip.id, clip]));
+  const tracksById = new Map(manifest.tracks.map((track) => [track.id, track]));
   const nextIds = selectedClipIds.filter((id) => byId.has(id));
   const nextActive =
     activeClipId && byId.has(activeClipId) && nextIds.includes(activeClipId)
@@ -741,6 +794,21 @@ function pruneSelection(
     activeMetaClipId && byId.get(activeMetaClipId)?.stripType === "meta"
       ? activeMetaClipId
       : null;
+  let nextSelectedObject: SelectedObjectRef | null = null;
+  if (selectedObject) {
+    const objClip = byId.get(selectedObject.clipId);
+    if (objClip) {
+      const track = tracksById.get(objClip.trackId);
+      nextSelectedObject = {
+        clipId: objClip.id,
+        name: objClip.name,
+        stripType: stripTypeOf(objClip),
+        trackId: objClip.trackId,
+        ...(track?.name ? { trackName: track.name } : {}),
+        ...(objClip.motionModule ? { motionModule: objClip.motionModule } : {}),
+      };
+    }
+  }
   let nextKeyframe = selectedKeyframe;
   if (nextKeyframe) {
     const clip = byId.get(nextKeyframe.clipId);
@@ -756,6 +824,7 @@ function pruneSelection(
     selectedHandle: nextHandle,
     activeMetaClipId: nextMeta,
     selectedKeyframe: nextKeyframe,
+    selectedObject: nextSelectedObject,
   };
 }
 
@@ -800,7 +869,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       state.selectedKeyframe,
       state.activeClipId,
       state.selectedHandle,
-      state.activeMetaClipId
+      state.activeMetaClipId,
+      state.selectedObject
     );
 
     set({
@@ -814,6 +884,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       selectedHandle: pruned.selectedHandle,
       activeMetaClipId: pruned.activeMetaClipId,
       selectedKeyframe: pruned.selectedKeyframe,
+      selectedObject: pruned.selectedObject,
       ...extra,
     });
     return true;
@@ -900,7 +971,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           state.selectedKeyframe,
           state.activeClipId,
           state.selectedHandle,
-          state.activeMetaClipId
+          state.activeMetaClipId,
+          state.selectedObject
         );
         set({
           manifest: nextManifest,
@@ -912,6 +984,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           selectedHandle: pruned.selectedHandle,
           activeMetaClipId: pruned.activeMetaClipId,
           selectedKeyframe: pruned.selectedKeyframe,
+          selectedObject: pruned.selectedObject,
         });
         return;
       }
@@ -928,7 +1001,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         state.selectedKeyframe,
         state.activeClipId,
         state.selectedHandle,
-        state.activeMetaClipId
+        state.activeMetaClipId,
+        state.selectedObject
       );
       set({
         manifest: nextManifest,
@@ -941,6 +1015,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedHandle: pruned.selectedHandle,
         activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
+        selectedObject: pruned.selectedObject,
       });
     },
 
@@ -1393,6 +1468,151 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       persistSnapSettings(next);
     },
 
+    // Onboarding & project editorial preferences
+    setProjectPreferences: (prefs, loaded = true, rootDir) =>
+      set((state) => ({
+        projectPreferences: prefs,
+        projectPreferencesLoaded: loaded,
+        projectPreferencesRoot:
+          rootDir !== undefined ? rootDir : state.projectPreferencesRoot,
+      })),
+
+    loadProjectPreferences: async (rootDir, opts) => {
+      const state = get();
+      const targetRoot = (
+        rootDir ??
+        state.projectRoot ??
+        state.manifest?.rootDir ??
+        ""
+      ).trim();
+      if (!targetRoot || isDemoManifest(state.manifest)) {
+        set({
+          projectPreferences: null,
+          projectPreferencesLoaded: true,
+          projectPreferencesRoot: targetRoot || null,
+        });
+        return null;
+      }
+      if (
+        !opts?.force &&
+        state.projectPreferencesLoaded &&
+        state.projectPreferencesRoot === targetRoot
+      ) {
+        return state.projectPreferences;
+      }
+      if (typeof readProjectPreferences !== "function") {
+        const fallback: ProjectPreferences = {
+          videoFormat: null,
+          voiceoverMode: null,
+          onboardingCompleted: false,
+        };
+        set({
+          projectPreferences: fallback,
+          projectPreferencesLoaded: true,
+          projectPreferencesRoot: targetRoot,
+        });
+        return fallback;
+      }
+      try {
+        const prefs = await readProjectPreferences(targetRoot);
+        const latest = get();
+        const latestRoot = (
+          latest.projectRoot ||
+          latest.manifest?.rootDir ||
+          ""
+        ).trim();
+        if (latestRoot && latestRoot !== targetRoot) {
+          return prefs;
+        }
+        set({
+          projectPreferences: prefs,
+          projectPreferencesLoaded: true,
+          projectPreferencesRoot: targetRoot,
+        });
+        return prefs;
+      } catch {
+        const fallback: ProjectPreferences = {
+          videoFormat: null,
+          voiceoverMode: null,
+          onboardingCompleted: false,
+        };
+        set({
+          projectPreferences: fallback,
+          projectPreferencesLoaded: true,
+          projectPreferencesRoot: targetRoot,
+        });
+        return fallback;
+      }
+    },
+
+    saveProjectPreferences: async ({ videoFormat, voiceoverMode }) => {
+      const state = get();
+      const targetRoot = (
+        state.projectRoot ||
+        state.manifest?.rootDir ||
+        ""
+      ).trim();
+      const next: ProjectPreferences = {
+        videoFormat,
+        voiceoverMode,
+        onboardingCompleted: true,
+        updatedAt: new Date().toISOString(),
+      };
+      let saved = next;
+      if (
+        targetRoot &&
+        !isDemoManifest(state.manifest) &&
+        typeof writeProjectPreferences === "function"
+      ) {
+        saved = await writeProjectPreferences(targetRoot, next);
+      }
+      const preset = VIDEO_FORMAT_PRESETS[videoFormat];
+      if (preset && get().manifest) {
+        get().updateSceneSettings({
+          width: preset.width,
+          height: preset.height,
+        });
+      }
+      set({
+        projectPreferences: saved,
+        projectPreferencesLoaded: true,
+        projectPreferencesRoot: targetRoot || null,
+        onboardingModalOpen: false,
+        onboardingTriggerSource: null,
+      });
+      return saved;
+    },
+
+    requestOnboarding: (source) =>
+      set({
+        onboardingModalOpen: true,
+        onboardingTriggerSource: source,
+      }),
+
+    closeOnboardingModal: () =>
+      set({
+        onboardingModalOpen: false,
+        onboardingTriggerSource: null,
+      }),
+
+    maybeTriggerFootageOnboarding: async () => {
+      const state = get();
+      if (!state.manifest || isDemoManifest(state.manifest)) return false;
+      const root = (state.projectRoot || state.manifest.rootDir || "").trim();
+      if (!root) return false;
+      if (state.onboardingModalOpen) return true;
+      const prefs =
+        state.projectPreferencesLoaded && state.projectPreferencesRoot === root
+          ? state.projectPreferences
+          : await get().loadProjectPreferences(root);
+      if (prefs?.onboardingCompleted) return false;
+      set({
+        onboardingModalOpen: true,
+        onboardingTriggerSource: "footage",
+      });
+      return true;
+    },
+
     // VSE UI & playback preferences
     setOverlapMode: (mode) => set({ overlapMode: mode }),
     setSequencerOverlay: (key, value) =>
@@ -1473,11 +1693,16 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (nextKeyframe && !nextIds.includes(nextKeyframe.clipId)) {
         nextKeyframe = null;
       }
+      const nextSelectedObject =
+        state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+          ? state.selectedObject
+          : null;
       set({
         selectedClipIds: nextIds,
         activeClipId: nextActive,
         selectedHandle: null,
         selectedKeyframe: nextKeyframe,
+        selectedObject: nextSelectedObject,
       });
     },
 
@@ -1494,6 +1719,36 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         : [...state.selectedClipIds, clipId];
       set({ activeClipId: clipId, selectedClipIds: nextIds });
     },
+
+    setSelectedObject: (obj) => {
+      if (obj === null) {
+        set({ selectedObject: null });
+        return;
+      }
+      const state = get();
+      const clip = state.manifest?.clips.find((c) => c.id === obj.clipId);
+      if (!clip) {
+        set({ selectedObject: null });
+        return;
+      }
+      const track = state.manifest?.tracks.find((t) => t.id === clip.trackId);
+      set({
+        selectedObject: {
+          clipId: clip.id,
+          name: obj.name || clip.name,
+          stripType: obj.stripType || stripTypeOf(clip),
+          trackId: obj.trackId || clip.trackId,
+          ...(obj.trackName ?? track?.name
+            ? { trackName: obj.trackName ?? track?.name }
+            : {}),
+          ...(obj.motionModule ?? clip.motionModule
+            ? { motionModule: obj.motionModule ?? clip.motionModule }
+            : {}),
+        },
+      });
+    },
+
+    clearSelectedObject: () => set({ selectedObject: null }),
 
     selectHandle: (handle) => {
       if (handle === null) {
@@ -1547,6 +1802,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         activeClipId: null,
         selectedHandle: null,
         selectedKeyframe: null,
+        selectedObject: null,
       }),
 
     invertSelection: () => {
@@ -1562,11 +1818,16 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (nextKeyframe && !inverted.includes(nextKeyframe.clipId)) {
         nextKeyframe = null;
       }
+      const nextSelectedObject =
+        state.selectedObject && inverted.includes(state.selectedObject.clipId)
+          ? state.selectedObject
+          : null;
       set({
         selectedClipIds: inverted,
         activeClipId: nextActive,
         selectedHandle: null,
         selectedKeyframe: nextKeyframe,
+        selectedObject: nextSelectedObject,
       });
     },
 
@@ -1590,6 +1851,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedClipIds: nextIds,
         activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
         selectedHandle: null,
+        selectedObject:
+          state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+            ? state.selectedObject
+            : null,
       });
     },
 
@@ -1612,6 +1877,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedClipIds: nextIds,
         activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
         selectedHandle: null,
+        selectedObject:
+          state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+            ? state.selectedObject
+            : null,
       });
     },
 
@@ -1666,6 +1935,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedClipIds: nextIds,
         activeClipId: refClip.id,
         selectedHandle: null,
+        selectedObject:
+          state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+            ? state.selectedObject
+            : null,
       });
     },
 
@@ -1702,6 +1975,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedClipIds: nextIds,
         activeClipId: nextIds.length > 0 ? nextIds[nextIds.length - 1] : null,
         selectedHandle: null,
+        selectedObject:
+          state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+            ? state.selectedObject
+            : null,
       });
     },
 
@@ -1743,7 +2020,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         state.selectedKeyframe,
         state.activeClipId,
         state.selectedHandle,
-        state.activeMetaClipId
+        state.activeMetaClipId,
+        state.selectedObject
       );
       set({
         manifest: previous,
@@ -1756,6 +2034,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedHandle: pruned.selectedHandle,
         activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
+        selectedObject: pruned.selectedObject,
       });
     },
 
@@ -1775,7 +2054,8 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         state.selectedKeyframe,
         state.activeClipId,
         state.selectedHandle,
-        state.activeMetaClipId
+        state.activeMetaClipId,
+        state.selectedObject
       );
       set({
         manifest: nextManifest,
@@ -1788,6 +2068,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         selectedHandle: pruned.selectedHandle,
         activeMetaClipId: pruned.activeMetaClipId,
         selectedKeyframe: pruned.selectedKeyframe,
+        selectedObject: pruned.selectedObject,
       });
     },
 
@@ -2320,6 +2601,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
           ],
         };
       });
+      void get().maybeTriggerFootageOnboarding();
       return (
         get().manifest?.clips.find((clip) => clip.id === result.clip.id) ??
         result.clip

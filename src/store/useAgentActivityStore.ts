@@ -35,6 +35,7 @@ export interface AgentRunMeta {
 export interface AgentActivityState {
   runs: Record<string, AgentRunMeta>;
   activeRunIds: string[];
+  finishedRunIds: string[];
   lines: AgentActivityLine[];
   lastRunId: string | null;
   /** Increments whenever a new prompt starts, used to focus the terminal. */
@@ -97,6 +98,7 @@ function initialData() {
   return {
     runs: {} as Record<string, AgentRunMeta>,
     activeRunIds: [] as string[],
+    finishedRunIds: [] as string[],
     lines: [] as AgentActivityLine[],
     lastRunId: null as string | null,
     runNonce: 0,
@@ -147,6 +149,9 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
   handleEvent: (event) => {
     const state = get();
     const runId = event.runId;
+    if (state.finishedRunIds.includes(runId)) {
+      return;
+    }
     const providerId = event.providerId;
     const timestamp = event.timestamp || new Date().toISOString();
     const text = (event.text ?? "").trim();
@@ -163,6 +168,7 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
         };
 
     let activeRunIds = withActive(state.activeRunIds, runId);
+    let finishedRunIds = state.finishedRunIds;
     let lines = state.lines;
 
     const push = (
@@ -232,18 +238,21 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
         lines = stopStreaming(lines, runId);
         push("completed", text || "Completed");
         activeRunIds = withoutActive(activeRunIds, runId);
+        finishedRunIds = withActive(finishedRunIds, runId);
         break;
       }
       case "error": {
         lines = stopStreaming(lines, runId);
         push("error", text || "Agent run failed");
         activeRunIds = withoutActive(activeRunIds, runId);
+        finishedRunIds = withActive(finishedRunIds, runId);
         break;
       }
       case "stopped": {
         lines = stopStreaming(lines, runId);
         push("stopped", text || "Stopped by user");
         activeRunIds = withoutActive(activeRunIds, runId);
+        finishedRunIds = withActive(finishedRunIds, runId);
         break;
       }
       default:
@@ -253,6 +262,7 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
     set({
       runs,
       activeRunIds,
+      finishedRunIds,
       lines: capLines(lines),
       lastRunId: runId,
     });
@@ -270,6 +280,7 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
         [to]: { ...fromRun, runId: to },
       },
       activeRunIds: state.activeRunIds.map((id) => (id === from ? to : id)),
+      finishedRunIds: state.finishedRunIds.map((id) => (id === from ? to : id)),
       lines: state.lines.map((line) =>
         line.runId === from ? { ...line, runId: to } : line
       ),
@@ -283,12 +294,14 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
     const trimmed = message.trim() || "Could not start agent";
     const last = state.lines[state.lines.length - 1];
     if (
-      last &&
-      last.runId === runId &&
-      (last.kind === "error" || last.kind === "stopped")
+      state.finishedRunIds.includes(runId) ||
+      (last &&
+        last.runId === runId &&
+        (last.kind === "error" || last.kind === "stopped"))
     ) {
       set({
         activeRunIds: withoutActive(state.activeRunIds, runId),
+        finishedRunIds: withActive(state.finishedRunIds, runId),
         lines: stopStreaming(state.lines, runId),
       });
       return;
@@ -306,6 +319,7 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
             },
           },
       activeRunIds: withoutActive(state.activeRunIds, runId),
+      finishedRunIds: withActive(state.finishedRunIds, runId),
       lines: capLines([
         ...stopStreaming(state.lines, runId),
         {
@@ -324,20 +338,28 @@ export const useAgentActivityStore = create<AgentActivityState>()((set, get) => 
   markStopped: (runId, message = "Stopped by user") => {
     const state = get();
     const last = state.lines[state.lines.length - 1];
-    if (last && last.runId === runId && last.kind === "stopped") {
+    if (
+      state.finishedRunIds.includes(runId) ||
+      (last && last.runId === runId && last.kind === "stopped")
+    ) {
       set({
         activeRunIds: withoutActive(state.activeRunIds, runId),
+        finishedRunIds: withActive(state.finishedRunIds, runId),
         lines: stopStreaming(state.lines, runId),
       });
       return;
     }
     const run = state.runs[runId];
     if (!run) {
-      set({ activeRunIds: withoutActive(state.activeRunIds, runId) });
+      set({
+        activeRunIds: withoutActive(state.activeRunIds, runId),
+        finishedRunIds: withActive(state.finishedRunIds, runId),
+      });
       return;
     }
     set({
       activeRunIds: withoutActive(state.activeRunIds, runId),
+      finishedRunIds: withActive(state.finishedRunIds, runId),
       lines: capLines([
         ...stopStreaming(state.lines, runId),
         {

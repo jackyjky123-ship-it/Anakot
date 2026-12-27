@@ -1,19 +1,29 @@
 import {
   useEffect,
   useRef,
+  type ChangeEvent as ReactChangeEvent,
+  type ClipboardEvent as ReactClipboardEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
   AlertCircle,
   ArrowUp,
+  BoxSelect,
   Clock,
+  ImagePlus,
   LayoutTemplate,
   Loader2,
   MousePointer2,
   Paperclip,
   Square,
+  X,
 } from "lucide-react";
-import type { ReferenceVideoInfo } from "../../types/project";
+import { convertFileSrc } from "../../lib/tauriBridge";
+import {
+  CHAT_IMAGE_MAX_COUNT,
+  type ChatImageAttachment,
+} from "../../types/agent";
+import type { ReferenceVideoInfo, SelectedObjectRef } from "../../types/project";
 import { ReferenceVideoChip } from "./ReferenceVideoChip";
 
 export interface ChatComposerProps {
@@ -25,6 +35,10 @@ export interface ChatComposerProps {
   includeSelectedClipContext: boolean;
   includeTemplatesContext: boolean;
   referenceVideo: ReferenceVideoInfo | null;
+  attachedImages?: readonly ChatImageAttachment[];
+  imagePreviewUrls?: Readonly<Record<string, string>>;
+  uploadingImages?: boolean;
+  selectedObject?: SelectedObjectRef | null;
   projectRoot?: string;
   extracting: boolean;
   isRunning: boolean;
@@ -39,8 +53,18 @@ export interface ChatComposerProps {
   onToggleTemplates: () => void;
   onAttachReference: () => void;
   onRemoveReference: () => void;
+  onAddImages?: (files: File[]) => void;
+  onRemoveImage?: (imageId: string) => void;
+  onClearSelectedObject?: () => void;
   onSend: () => void;
   onStop: () => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function ChatComposer({
@@ -52,6 +76,10 @@ export function ChatComposer({
   includeSelectedClipContext,
   includeTemplatesContext,
   referenceVideo,
+  attachedImages = [],
+  imagePreviewUrls = {},
+  uploadingImages = false,
+  selectedObject = null,
   projectRoot,
   extracting,
   isRunning,
@@ -66,10 +94,14 @@ export function ChatComposer({
   onToggleTemplates,
   onAttachReference,
   onRemoveReference,
+  onAddImages,
+  onRemoveImage,
+  onClearSelectedObject,
   onSend,
   onStop,
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (focusNonce > 0) {
@@ -92,6 +124,43 @@ export function ChatComposer({
     }
   };
 
+  const handlePaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onAddImages) return;
+    const clipboardData = event.clipboardData;
+    if (!clipboardData) return;
+    const files: File[] = [];
+    if (clipboardData.items && clipboardData.items.length > 0) {
+      for (const item of Array.from(clipboardData.items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+    } else if (clipboardData.files && clipboardData.files.length > 0) {
+      for (const file of Array.from(clipboardData.files)) {
+        if (file.type.startsWith("image/")) {
+          files.push(file);
+        }
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      onAddImages(files);
+    }
+  };
+
+  const handleImageInputChange = (
+    event: ReactChangeEvent<HTMLInputElement>
+  ) => {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (picked.length > 0 && onAddImages) {
+      onAddImages(picked);
+    }
+  };
+
+  const atImageLimit = attachedImages.length >= CHAT_IMAGE_MAX_COUNT;
+
   return (
     <footer
       data-testid="chat-composer"
@@ -103,7 +172,8 @@ export function ChatComposer({
           className="mb-2 flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs"
           style={{
             borderColor: "var(--border-crimson)",
-            backgroundColor: "rgba(159, 18, 57, 0.16)",
+            backgroundColor:
+              "color-mix(in srgb, var(--accent-danger) 14%, var(--bg-surface))",
             color: "var(--accent-crimson-soft)",
           }}
         >
@@ -121,7 +191,8 @@ export function ChatComposer({
           className="mb-2 rounded-[var(--radius-md)] border px-3 py-1.5 text-xs break-words"
           style={{
             borderColor: "var(--border-crimson)",
-            backgroundColor: "rgba(159, 18, 57, 0.16)",
+            backgroundColor:
+              "color-mix(in srgb, var(--accent-danger) 14%, var(--bg-surface))",
             color: "var(--accent-crimson-soft)",
           }}
         >
@@ -136,6 +207,105 @@ export function ChatComposer({
         >
           Open or create a project before sending prompts to an agent.
         </p>
+      ) : null}
+
+      {selectedObject ? (
+        <div className="mb-2 flex items-center">
+          <div
+            data-testid="selected-object-chip"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 text-[11px]"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-crimson)",
+              color: "var(--text-primary)",
+            }}
+            title={
+              selectedObject.motionModule
+                ? `${selectedObject.name} (${selectedObject.motionModule})`
+                : `${selectedObject.name} (${selectedObject.clipId})`
+            }
+          >
+            <BoxSelect
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: "var(--accent-crimson-soft)" }}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 truncate font-medium">
+              Object: {selectedObject.name} ·{" "}
+              <span className="font-mono text-[10.5px]">
+                {selectedObject.clipId}
+              </span>{" "}
+              ({selectedObject.stripType})
+            </span>
+            {onClearSelectedObject ? (
+              <button
+                type="button"
+                onClick={onClearSelectedObject}
+                aria-label="Clear selected object"
+                title="Remove selected object target"
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {attachedImages.length > 0 ? (
+        <div
+          data-testid="chat-pending-images"
+          className="mb-2 flex flex-wrap items-center gap-1.5"
+        >
+          {attachedImages.map((img) => {
+            const thumbSrc =
+              imagePreviewUrls[img.id] ||
+              convertFileSrc(img.absolutePath || img.relativePath);
+            return (
+              <div
+                key={img.id}
+                data-testid={`pending-image-${img.id}`}
+                className="flex max-w-[160px] items-center gap-1.5 rounded-[var(--radius-sm)] border p-1 pr-1.5 text-[10.5px]"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                {thumbSrc ? (
+                  <img
+                    src={thumbSrc}
+                    alt={img.fileName}
+                    className="h-7 w-7 shrink-0 rounded-[2px] object-cover"
+                    style={{ backgroundColor: "var(--bg-sunken)" }}
+                  />
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium" title={img.fileName}>
+                    {img.fileName}
+                  </div>
+                  <div
+                    className="font-mono text-[9.5px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {formatBytes(img.sizeBytes)}
+                  </div>
+                </div>
+                {onRemoveImage ? (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveImage(img.id)}
+                    aria-label={`Remove ${img.fileName}`}
+                    title={`Remove ${img.fileName}`}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
       {referenceVideo ? (
@@ -161,6 +331,7 @@ export function ChatComposer({
             value={prompt}
             onChange={(event) => onPromptChange(event.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             rows={2}
             aria-label="Prompt"
             placeholder={`Ask ${providerDisplayName} to edit your video…`}
@@ -225,26 +396,75 @@ export function ChatComposer({
           className="flex min-w-0 items-center justify-between gap-2 border-t px-2.5 py-1.5"
           style={{ borderColor: "var(--border-subtle)" }}
         >
-          <button
-            type="button"
-            onClick={onAttachReference}
-            disabled={extracting}
-            aria-label="Attach Reference Video"
-            title="Attach a reference video to match style, motion, and pacing"
-            className={[
-              "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all disabled:opacity-50",
-              referenceVideo
-                ? "glass-pill-active"
-                : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-            ].join(" ")}
-          >
-            {extracting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{referenceVideo ? "Ref attached" : "Ref Video"}</span>
-          </button>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <input
+              ref={imageInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp,image/gif,image/*"
+              aria-label="Upload images"
+              data-testid="chat-image-input"
+              onChange={handleImageInputChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={uploadingImages || atImageLimit || !hasManifest}
+              aria-label="Attach images"
+              title={
+                atImageLimit
+                  ? `Maximum ${CHAT_IMAGE_MAX_COUNT} images attached`
+                  : `Attach images (up to ${CHAT_IMAGE_MAX_COUNT}, max 10 MB each)`
+              }
+              className={[
+                "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all disabled:opacity-50",
+                attachedImages.length > 0
+                  ? "glass-pill-active"
+                  : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+              ].join(" ")}
+            >
+              {uploadingImages ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {uploadingImages
+                  ? "Uploading…"
+                  : attachedImages.length > 0
+                    ? `Images (${attachedImages.length}/${CHAT_IMAGE_MAX_COUNT})`
+                    : "Image"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onAttachReference}
+              disabled={extracting}
+              aria-label="Attach Reference Video"
+              title="Attach a reference video to match style, motion, and pacing"
+              className={[
+                "inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[11px] font-medium transition-all disabled:opacity-50",
+                referenceVideo
+                  ? "glass-pill-active"
+                  : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+              ].join(" ")}
+            >
+              {extracting ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{referenceVideo ? "Ref attached" : "Ref Video"}</span>
+            </button>
+          </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
             {isRunning ? (
@@ -286,7 +506,7 @@ export function ChatComposer({
         className="mt-1.5 mb-0 truncate px-1 text-center text-[10.5px]"
         style={{ color: "var(--text-muted)" }}
       >
-        Enter to send · Shift+Enter newline · Drop video for reference
+        Enter to send · Shift+Enter newline · Paste/drop images or video
       </p>
     </footer>
   );

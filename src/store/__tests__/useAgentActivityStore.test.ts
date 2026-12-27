@@ -124,4 +124,42 @@ describe("useAgentActivityStore", () => {
     store.clear();
     expect(useAgentActivityStore.getState().lines).toEqual([]);
   });
+
+  it("ignores late events after a run reaches a terminal state", () => {
+    const store = useAgentActivityStore.getState();
+    store.beginRun({
+      runId: "run-term",
+      providerId: "claude",
+      prompt: "Apply fade",
+    });
+    store.handleEvent({
+      runId: "run-term",
+      providerId: "claude",
+      kind: "error",
+      text: "CLI crashed",
+      timestamp,
+    });
+    const lineCountAfterError = useAgentActivityStore.getState().lines.length;
+    expect(useAgentActivityStore.getState().activeRunIds).toEqual([]);
+
+    // Late delta & completed events must not reopen or append to the run.
+    store.handleEvent({
+      runId: "run-term",
+      providerId: "claude",
+      kind: "delta",
+      text: "Late output",
+      timestamp,
+    });
+    store.handleEvent({
+      runId: "run-term",
+      providerId: "claude",
+      kind: "completed",
+      text: "Late completed",
+      timestamp,
+    });
+    expect(useAgentActivityStore.getState().activeRunIds).toEqual([]);
+    expect(useAgentActivityStore.getState().lines).toHaveLength(
+      lineCountAfterError
+    );
+  });
 });

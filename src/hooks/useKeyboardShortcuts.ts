@@ -27,7 +27,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  *
  * - Space: play/pause
  * - J / K / L: shuttle reverse / pause / forward
- * - V / C: select / razor tools
+ * - V / C / O: select / razor / select object marquee tools
  * - S: split at playhead
  * - Ctrl/Cmd+D: duplicate selected clips
  * - Ctrl/Cmd+X, V, C: cut / paste / copy
@@ -168,6 +168,11 @@ export function useKeyboardShortcuts(
       if (lower === "c") {
         consume();
         store.setToolMode("split");
+        return;
+      }
+      if (lower === "o" && !event.shiftKey) {
+        consume();
+        store.setToolMode("box_select");
         return;
       }
       if (lower === "n") {

@@ -5,29 +5,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   agentSendPrompt,
   agentStop,
+  appendAgentHistory,
   convertFileSrc,
   detectAiProviders,
   extractReferenceVideo,
   listAiModels,
+  listLearnedSkillProposals,
   onAgentChatEvent,
   onPtyExit,
   onPtyOutput,
   openFileDialog,
   ptyKill,
   ptyWrite,
+  readAgentHistory,
+  readProjectPreferences,
+  resolveLearnedSkillProposal,
+  saveChatAttachment,
   startProviderLogin,
+  writeProjectPreferences,
 } from "../../../lib/tauriBridge";
 import { useEditorStore } from "../../../store/useEditorStore";
 import { useAgentActivityStore } from "../../../store/useAgentActivityStore";
 import type {
   AgentChatEvent,
+  AgentHistoryEntry,
   AgentPromptRequest,
   AiProviderInfo,
+  LearnedSkillEntry,
+  LearnedSkillProposal,
   PtyExitEvent,
   PtyOutputEvent,
 } from "../../../types/agent";
 import type {
   ProjectManifest,
+  ProjectPreferences,
   ReferenceVideoInfo,
 } from "../../../types/project";
 import { AiChatPane } from "../AiChatPane";
@@ -47,6 +58,14 @@ vi.mock("../../../lib/tauriBridge", () => ({
   agentStop: vi.fn(),
   onAgentChatEvent: vi.fn(),
   convertFileSrc: vi.fn((path: string) => `asset://${path}`),
+  readAgentHistory: vi.fn(),
+  appendAgentHistory: vi.fn(),
+  saveChatAttachment: vi.fn(),
+  readProjectPreferences: vi.fn(),
+  writeProjectPreferences: vi.fn(),
+  listLearnedSkillProposals: vi.fn(),
+  resolveLearnedSkillProposal: vi.fn(),
+  importMedia: vi.fn(),
 }));
 
 const mockedDetectAiProviders = vi.mocked(detectAiProviders);
@@ -62,6 +81,13 @@ const mockedAgentSendPrompt = vi.mocked(agentSendPrompt);
 const mockedAgentStop = vi.mocked(agentStop);
 const mockedOnAgentChatEvent = vi.mocked(onAgentChatEvent);
 const mockedConvertFileSrc = vi.mocked(convertFileSrc);
+const mockedReadAgentHistory = vi.mocked(readAgentHistory);
+const mockedAppendAgentHistory = vi.mocked(appendAgentHistory);
+const mockedSaveChatAttachment = vi.mocked(saveChatAttachment);
+const mockedReadProjectPreferences = vi.mocked(readProjectPreferences);
+const mockedWriteProjectPreferences = vi.mocked(writeProjectPreferences);
+const mockedListLearnedSkillProposals = vi.mocked(listLearnedSkillProposals);
+const mockedResolveLearnedSkillProposal = vi.mocked(resolveLearnedSkillProposal);
 
 function createProviders(): AiProviderInfo[] {
   return [
@@ -199,6 +225,28 @@ beforeEach(() => {
   mockedAgentSendPrompt.mockResolvedValue("run-1");
   mockedAgentStop.mockResolvedValue(undefined);
   mockedConvertFileSrc.mockImplementation((path: string) => `asset://${path}`);
+  mockedReadAgentHistory.mockResolvedValue([]);
+  mockedAppendAgentHistory.mockImplementation(async (_root, entry) => entry);
+  mockedSaveChatAttachment.mockImplementation(async (root, fileName) => ({
+    id: `att_${fileName}`,
+    fileName,
+    relativePath: `.ai-editor/attachments/${fileName}`,
+    absolutePath: `${root}/.ai-editor/attachments/${fileName}`,
+    mimeType: "image/png",
+    sizeBytes: 128,
+    createdAt: "2026-12-27T00:00:00Z",
+  }));
+  mockedReadProjectPreferences.mockResolvedValue({
+    videoFormat: "16:9",
+    voiceoverMode: "tts",
+    onboardingCompleted: true,
+  });
+  mockedWriteProjectPreferences.mockImplementation(async (_root, prefs) => ({
+    ...prefs,
+    updatedAt: "2026-12-27T00:00:00Z",
+  }));
+  mockedListLearnedSkillProposals.mockResolvedValue([]);
+  mockedResolveLearnedSkillProposal.mockResolvedValue(null);
   mockedOnAgentChatEvent.mockImplementation((handler) => {
     chatEventHandler = handler;
     return Promise.resolve(unlistenSpy as unknown as () => void);
@@ -1128,5 +1176,603 @@ describe("AiChatPane", () => {
     await waitFor(() => {
       expect(mockedStartProviderLogin).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("attaches images via picker/drop, validates size/type/count, renders thumbnails, and copies messages", async () => {
+    const user = userEvent.setup();
+    const writeTextSpy = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    });
+
+    const { container } = render(<AiChatPane />);
+    await waitFor(() => {
+      expect(mockedDetectAiProviders).toHaveBeenCalled();
+    });
+
+    // Rejects unsupported file format BEFORE calling saveChatAttachment
+    const imageInput = screen.getByTestId("chat-image-input") as HTMLInputElement;
+    const badFile = new File(["hello"], "doc.txt", { type: "text/plain" });
+    fireEvent.change(imageInput, { target: { files: [badFile] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Unsupported image format/i
+    );
+    expect(mockedSaveChatAttachment).not.toHaveBeenCalled();
+
+    // Rejects >10MB file BEFORE calling saveChatAttachment
+    const hugeFile = new File(["x"], "huge.png", { type: "image/png" });
+    Object.defineProperty(hugeFile, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(imageInput, { target: { files: [hugeFile] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/10 MB/i);
+    expect(mockedSaveChatAttachment).not.toHaveBeenCalled();
+
+    // Accepts valid image via file picker and another via drop
+    const validImg1 = new File([new Uint8Array([137, 80, 78, 71])], "frame1.png", {
+      type: "image/png",
+    });
+    fireEvent.change(imageInput, { target: { files: [validImg1] } });
+    await waitFor(() => {
+      expect(mockedSaveChatAttachment).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByTestId("chat-pending-images")).toHaveTextContent(
+      "frame1.png"
+    );
+
+    const validImg2 = new File([new Uint8Array([137, 80, 78, 71])], "frame2.webp", {
+      type: "image/webp",
+    });
+    fireEvent.drop(container.firstChild as Element, {
+      dataTransfer: {
+        files: [validImg2],
+        getData: () => "",
+        dropEffect: "copy",
+      },
+    });
+    await waitFor(() => {
+      expect(mockedSaveChatAttachment).toHaveBeenCalledTimes(2);
+    });
+
+    // Send prompt with attached images
+    await user.type(screen.getByLabelText("Prompt"), "Match these screenshots");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const req = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
+    expect(req.images).toHaveLength(2);
+    expect(req.images?.[0].fileName).toBe("frame1.png");
+
+    // User bubble renders thumbnails
+    expect(screen.getByTestId("chat-message-images")).toBeInTheDocument();
+
+    // Assistant completes -> both user & assistant messages have Copy button
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: "Matched screenshot palette.",
+        timestamp: "2026-12-27T00:00:01Z",
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T00:00:02Z",
+      });
+    });
+
+    const copyButtons = await screen.findAllByRole("button", {
+      name: /copy message/i,
+    });
+    expect(copyButtons).toHaveLength(2);
+    await user.click(copyButtons[1]);
+    expect(writeTextSpy).toHaveBeenCalledWith("Matched screenshot palette.");
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+  });
+
+  it("hydrates shared history, persists user before dispatch and assistant on terminal event, and keeps transcript across provider switches", async () => {
+    const user = userEvent.setup();
+    const initialHistory: AgentHistoryEntry[] = [
+      {
+        id: "hist-u1",
+        role: "user",
+        content: "Earlier user request",
+        providerId: "claude",
+        timestamp: "2026-12-27T00:00:00Z",
+      },
+      {
+        id: "hist-a1",
+        role: "assistant",
+        content: "Earlier Claude reply",
+        providerId: "claude",
+        model: "sonnet",
+        status: "completed",
+        timestamp: "2026-12-27T00:00:05Z",
+      },
+    ];
+    mockedReadAgentHistory.mockResolvedValueOnce(initialHistory);
+
+    const callOrder: string[] = [];
+    mockedAppendAgentHistory.mockImplementation(async (_root, entry) => {
+      callOrder.push(`append:${entry.role}`);
+      return entry;
+    });
+    mockedAgentSendPrompt.mockImplementation(async () => {
+      callOrder.push("sendPrompt");
+      return "run-shared";
+    });
+
+    render(<AiChatPane />);
+
+    expect(await screen.findByText("Earlier user request")).toBeInTheDocument();
+    expect(screen.getByText("Earlier Claude reply")).toBeInTheDocument();
+    expect(screen.getByTestId("assistant-model-badge")).toHaveTextContent(
+      "Claude Sonnet"
+    );
+
+    // Switch provider to Codex -> shared transcript remains visible!
+    await user.click(screen.getByRole("combobox", { name: /AI provider/i }));
+    await user.click(
+      screen.getByRole("option", { name: /Codex \(available\)/i })
+    );
+    expect(screen.getByText("Earlier Claude reply")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Prompt"), "Continue with captions");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(callOrder).toEqual(["append:user", "sendPrompt"]);
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-shared",
+        providerId: "codex",
+        kind: "delta",
+        text: "Added captions on top.",
+        timestamp: "2026-12-27T00:01:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-shared",
+        providerId: "codex",
+        kind: "completed",
+        timestamp: "2026-12-27T00:01:01Z",
+      });
+    });
+
+    await waitFor(() => {
+      expect(callOrder).toEqual(["append:user", "sendPrompt", "append:assistant"]);
+    });
+    expect(mockedAppendAgentHistory.mock.calls[1][1]).toMatchObject({
+      role: "assistant",
+      providerId: "codex",
+      status: "completed",
+      content: "Added captions on top.",
+    });
+  });
+
+  it("displays selectedObject chip in composer, passes it in payload, and allows removing it", async () => {
+    const user = userEvent.setup();
+    useEditorStore.getState().setSelectedObject({
+      clipId: "clip-1",
+      name: "Kinetic Lower Third",
+      stripType: "motion",
+      trackId: "track-motion",
+      trackName: "Motion GFX",
+    });
+
+    render(<AiChatPane />);
+
+    const chip = await screen.findByTestId("selected-object-chip");
+    expect(chip).toHaveTextContent(
+      "Object: Kinetic Lower Third · clip-1 (motion)"
+    );
+
+    await user.type(screen.getByLabelText("Prompt"), "Make this larger");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    const req = mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest;
+    expect(req.selectedObject).toMatchObject({
+      clipId: "clip-1",
+      name: "Kinetic Lower Third",
+      stripType: "motion",
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /clear selected object/i })
+    );
+    expect(
+      screen.queryByTestId("selected-object-chip")
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders explicit empty-completion, error with Retry, stopped states, and ignores late events after terminal state", async () => {
+    const user = userEvent.setup();
+    mockedAgentSendPrompt
+      .mockResolvedValueOnce("run-empty")
+      .mockResolvedValueOnce("run-err")
+      .mockResolvedValueOnce("run-retry");
+
+    render(<AiChatPane />);
+    await waitFor(() => expect(mockedOnAgentChatEvent).toHaveBeenCalled());
+
+    // 1. Empty completion shows explicit fallback message
+    await user.type(screen.getByLabelText("Prompt"), "Check timeline");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-empty",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T00:00:00Z",
+      });
+    });
+    expect(
+      await screen.findByText("Completed — no response text returned.")
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("assistant-status-completed")).toHaveTextContent(
+      "Completed"
+    );
+
+    // 2. Error ignores late delta/completed events and supports Retry
+    await user.type(screen.getByLabelText("Prompt"), "Build intro");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(2));
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-err",
+        providerId: "claude",
+        kind: "error",
+        text: "Provider timed out",
+        timestamp: "2026-12-27T00:00:05Z",
+      });
+      // Late events after error MUST be ignored!
+      chatEventHandler?.({
+        runId: "run-err",
+        providerId: "claude",
+        kind: "delta",
+        text: "LATE_IGNORED_DELTA",
+        timestamp: "2026-12-27T00:00:06Z",
+      });
+      chatEventHandler?.({
+        runId: "run-err",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T00:00:07Z",
+      });
+    });
+
+    expect(await screen.findByText("Provider timed out")).toBeInTheDocument();
+    expect(screen.queryByText(/LATE_IGNORED_DELTA/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("assistant-status-error")).toHaveTextContent(
+      "Error"
+    );
+
+    await user.click(screen.getByRole("button", { name: /retry/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(3));
+    expect(
+      (mockedAgentSendPrompt.mock.calls[2][0] as AgentPromptRequest).prompt
+    ).toBe("Build intro");
+  });
+
+  it("intercepts first chat send when onboarding is incomplete, keeps incomplete on dismiss, and saves prefs + canvas preset + dispatches queued prompt on Save", async () => {
+    const user = userEvent.setup();
+    const incompletePrefs: ProjectPreferences = {
+      videoFormat: null,
+      voiceoverMode: null,
+      onboardingCompleted: false,
+    };
+    mockedReadProjectPreferences.mockResolvedValue(incompletePrefs);
+
+    render(<AiChatPane />);
+    await waitFor(() => expect(mockedReadProjectPreferences).toHaveBeenCalled());
+
+    await user.type(screen.getByLabelText("Prompt"), "Create a vertical hook");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+
+    // Onboarding modal opens and prompt is NOT dispatched yet
+    expect(
+      await screen.findByTestId("onboarding-preferences-modal")
+    ).toBeInTheDocument();
+    expect(mockedAgentSendPrompt).not.toHaveBeenCalled();
+
+    // Dismissing does NOT save or mark onboarding complete
+    await user.click(screen.getByRole("button", { name: "Later" }));
+    expect(
+      screen.queryByTestId("onboarding-preferences-modal")
+    ).not.toBeInTheDocument();
+    expect(mockedWriteProjectPreferences).not.toHaveBeenCalled();
+
+    // Sending again opens the modal again
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    expect(
+      await screen.findByTestId("onboarding-preferences-modal")
+    ).toBeInTheDocument();
+
+    // Choose 9:16 + User Voiceover and Save
+    await user.click(screen.getByTestId("onboarding-format-9-16"));
+    await user.click(screen.getByTestId("onboarding-voice-user"));
+    await user.click(screen.getByTestId("onboarding-save-btn"));
+
+    await waitFor(() => {
+      expect(mockedWriteProjectPreferences).toHaveBeenCalledWith(
+        "/tmp/proj",
+        expect.objectContaining({
+          videoFormat: "9:16",
+          voiceoverMode: "user",
+          onboardingCompleted: true,
+        })
+      );
+    });
+
+    // Canvas preset updated to 1080x1920 and queued prompt dispatched automatically!
+    expect(useEditorStore.getState().manifest?.width).toBe(1080);
+    expect(useEditorStore.getState().manifest?.height).toBe(1920);
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      (mockedAgentSendPrompt.mock.calls[0][0] as AgentPromptRequest).prompt
+    ).toBe("Create a vertical hook");
+  });
+
+  it("shows learned skill proposal cards after completed run and calls resolveLearnedSkillProposal on Save / Discard", async () => {
+    const user = userEvent.setup();
+    const proposals: LearnedSkillProposal[] = [
+      {
+        id: "prop-1",
+        runId: "run-1",
+        title: "Viral Hook Lower Third",
+        summary: "Reusable punchy 2.5s intro banner with bounce easing.",
+        kind: "both",
+        aspectRatios: ["9:16"],
+        tags: ["hook", "captions"],
+      },
+      {
+        id: "prop-2",
+        runId: "run-1",
+        title: "Quick Cut Pacing",
+        summary: "Tight silence trim workflow.",
+        kind: "workflow",
+      },
+    ];
+    mockedListLearnedSkillProposals.mockResolvedValueOnce(proposals);
+    const savedEntry: LearnedSkillEntry = {
+      id: "prop-1",
+      slug: "viral-hook-lower-third",
+      title: "Viral Hook Lower Third",
+      summary: "Reusable punchy 2.5s intro banner with bounce easing.",
+      kind: "both",
+      skillPath: ".ai-editor/skills/learned/viral-hook-lower-third.md",
+      createdAt: "2026-12-27T00:00:00Z",
+    };
+    mockedResolveLearnedSkillProposal
+      .mockResolvedValueOnce(savedEntry)
+      .mockResolvedValueOnce(null);
+
+    render(<AiChatPane />);
+    await waitFor(() => expect(mockedOnAgentChatEvent).toHaveBeenCalled());
+
+    await user.type(screen.getByLabelText("Prompt"), "Build viral hook");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "delta",
+        text: "Built the hook banner.",
+        timestamp: "2026-12-27T00:00:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-1",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T00:00:01Z",
+      });
+    });
+
+    expect(
+      await screen.findByTestId("learned-skill-card-prop-1")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Viral Hook Lower Third")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("learned-skill-card-prop-2")
+    ).toBeInTheDocument();
+
+    // Save proposal 1
+    await user.click(
+      screen.getByRole("button", {
+        name: /Save learned skill Viral Hook Lower Third/i,
+      })
+    );
+    await waitFor(() => {
+      expect(mockedResolveLearnedSkillProposal).toHaveBeenCalledWith(
+        "/tmp/proj",
+        "prop-1",
+        true
+      );
+    });
+    expect(
+      await screen.findByTestId("learned-skill-saved-prop-1")
+    ).toHaveTextContent("Saved to learned skills");
+
+    // Discard proposal 2
+    await user.click(
+      screen.getByRole("button", {
+        name: /Discard learned skill Quick Cut Pacing/i,
+      })
+    );
+    await waitFor(() => {
+      expect(mockedResolveLearnedSkillProposal).toHaveBeenCalledWith(
+        "/tmp/proj",
+        "prop-2",
+        false
+      );
+    });
+    expect(
+      await screen.findByTestId("learned-skill-discarded-prop-2")
+    ).toHaveTextContent("Discarded proposal.");
+  });
+
+  it("isolates in-flight runs, image uploads, and skill proposals on project switch and persists terminal turns to the originating projectRoot", async () => {
+    const user = userEvent.setup();
+    let resolveStaleImage!: (att: {
+      id: string;
+      fileName: string;
+      relativePath: string;
+      absolutePath: string;
+      mimeType: string;
+      sizeBytes: number;
+      createdAt: string;
+    }) => void;
+    mockedSaveChatAttachment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleImage = resolve;
+        })
+    );
+    mockedListLearnedSkillProposals.mockResolvedValue([
+      {
+        id: "prop-stale-a",
+        runId: "run-proj-a",
+        title: "Stale Project A Skill",
+        summary: "Must not leak into Project B",
+        kind: "workflow",
+      },
+    ]);
+    mockedAgentSendPrompt.mockResolvedValueOnce("run-proj-a");
+
+    render(<AiChatPane />);
+    await waitFor(() => expect(mockedOnAgentChatEvent).toHaveBeenCalled());
+
+    // Start run in Project A (/tmp/proj)
+    await user.type(screen.getByLabelText("Prompt"), "Edit Project A");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1));
+
+    // Also kick off an image upload in Project A that stays pending across the switch
+    const imageInput = screen.getByTestId("chat-image-input") as HTMLInputElement;
+    const staleImg = new File([new Uint8Array([137, 80, 78, 71])], "stale.png", {
+      type: "image/png",
+    });
+    fireEvent.change(imageInput, { target: { files: [staleImg] } });
+    await waitFor(() => expect(mockedSaveChatAttachment).toHaveBeenCalledTimes(1));
+
+    // Switch to Project B (/tmp/proj-b) while run-proj-a and stale image upload are in flight
+    const manifestB: ProjectManifest = {
+      ...createManifest(),
+      id: "proj-2",
+      name: "Project B",
+      rootDir: "/tmp/proj-b",
+    };
+    act(() => {
+      useEditorStore.getState().loadProject(manifestB);
+    });
+
+    // Project B UI resets cleanly (no Stop button, no Project A messages)
+    await waitFor(() => {
+      expect(screen.queryByText("Edit Project A")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /stop agent run/i })
+      ).not.toBeInTheDocument();
+    });
+
+    // Project A's in-flight run emits delta + completed AFTER switching to Project B
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-proj-a",
+        providerId: "claude",
+        kind: "delta",
+        text: "Finished Project A edit",
+        timestamp: "2026-12-27T01:00:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-proj-a",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T01:00:01Z",
+      });
+    });
+
+    // Resolve Project A's stale image upload AFTER switching to Project B
+    act(() => {
+      resolveStaleImage({
+        id: "att-stale-a",
+        fileName: "stale.png",
+        relativePath: ".ai-editor/attachments/stale.png",
+        absolutePath: "/tmp/proj/.ai-editor/attachments/stale.png",
+        mimeType: "image/png",
+        sizeBytes: 64,
+        createdAt: "2026-12-27T01:00:01Z",
+      });
+    });
+
+    await waitFor(() => {
+      // Terminal turn MUST be persisted to Project A (/tmp/proj), NEVER Project B (/tmp/proj-b)!
+      const assistantAppendCalls = mockedAppendAgentHistory.mock.calls.filter(
+        ([, entry]) => entry.role === "assistant" && entry.runId === "run-proj-a"
+      );
+      expect(assistantAppendCalls).toHaveLength(1);
+      expect(assistantAppendCalls[0][0]).toBe("/tmp/proj");
+      expect(assistantAppendCalls[0][1].content).toBe("Finished Project A edit");
+    });
+
+    // Nothing from Project A leaked into Project B's UI or history
+    expect(
+      screen.queryByText("Finished Project A edit")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Stale Project A Skill")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-pending-images")).not.toBeInTheDocument();
+    expect(
+      mockedAppendAgentHistory.mock.calls.some(([root]) => root === "/tmp/proj-b")
+    ).toBe(false);
+  });
+
+  it("prevents concurrent double-submit while loadProjectPreferences is still pending", async () => {
+    const user = userEvent.setup();
+    let resolvePrefs!: (prefs: ProjectPreferences) => void;
+    mockedReadProjectPreferences.mockImplementation(
+      () =>
+        new Promise<ProjectPreferences>((resolve) => {
+          resolvePrefs = resolve;
+        })
+    );
+
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    await user.type(textarea, "Quick double submit");
+    const sendBtn = screen.getByRole("button", { name: /send prompt/i });
+
+    // Trigger two rapid clicks synchronously before readProjectPreferences resolves
+    fireEvent.click(sendBtn);
+    fireEvent.click(sendBtn);
+
+    act(() => {
+      resolvePrefs({
+        videoFormat: "16:9",
+        voiceoverMode: "tts",
+        onboardingCompleted: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByTestId("transcript-user-row")).toHaveLength(1);
   });
 });

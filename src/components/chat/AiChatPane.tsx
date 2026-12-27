@@ -10,15 +10,20 @@ import {
 import {
   agentSendPrompt,
   agentStop,
+  appendAgentHistory,
   detectAiProviders,
   extractReferenceVideo,
   listAiModels,
+  listLearnedSkillProposals,
   onAgentChatEvent,
   onPtyExit,
   onPtyOutput,
   openFileDialog,
   ptyKill,
   ptyWrite,
+  readAgentHistory,
+  resolveLearnedSkillProposal,
+  saveChatAttachment,
   startProviderLogin,
   type UnlistenFn,
 } from "../../lib/tauriBridge";
@@ -28,13 +33,19 @@ import {
 } from "../../lib/aiModels";
 import { useEditorStore } from "../../store/useEditorStore";
 import { useAgentActivityStore } from "../../store/useAgentActivityStore";
+import { isDemoManifest } from "../../templates/demoProject";
 import {
   AI_PROVIDER_IDS,
+  CHAT_IMAGE_EXTENSIONS,
+  CHAT_IMAGE_MAX_BYTES,
+  CHAT_IMAGE_MAX_COUNT,
   type AgentChatEvent,
+  type AgentHistoryEntry,
   type AgentPromptRequest,
   type AiModelInfo,
   type AiProviderId,
   type AiProviderInfo,
+  type ChatImageAttachment,
 } from "../../types/agent";
 import type { ReferenceVideoInfo } from "../../types/project";
 import { ChatComposer } from "./ChatComposer";
@@ -43,11 +54,13 @@ import {
   ChatMessageList,
   STARTER_PROMPTS,
   type ChatEntry,
+  type LearnedSkillCardItem,
 } from "./ChatMessageList";
 import {
   ChatSignInModal,
   type SignInModalStatus,
 } from "./ChatSignInModal";
+import { OnboardingPreferencesModal } from "./OnboardingPreferencesModal";
 import { WorkbenchOpenFileContext } from "./TranscriptRow";
 import type { TranscriptToolItem } from "./CodeTranscriptRow";
 
@@ -63,11 +76,142 @@ export interface AiChatPaneProps {
   providerId?: AiProviderId;
   /** Called whenever the selected provider changes. */
   onProviderChange?: (providerId: AiProviderId) => void;
+  /**
+   * When false, the host shell (e.g. AppShell) renders OnboardingPreferencesModal
+   * globally so duplicate modals are avoided. Defaults to true for standalone usage.
+   */
+  renderOnboardingModal?: boolean;
 }
 
 const STORAGE_KEY = "cutcode.aiProviderCustomPaths";
 const MODEL_STORAGE_KEY = "cutcode.aiModelSelections";
 const VIDEO_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "m4v", "avi"];
+const ALLOWED_IMAGE_EXT_SET = new Set<string>(CHAT_IMAGE_EXTENSIONS);
+
+function getFileExtension(name: string): string {
+  const base = name.split(/[\\/]/).pop() ?? name;
+  const idx = base.lastIndexOf(".");
+  if (idx <= 0 || idx === base.length - 1) return "";
+  return base.slice(idx + 1).toLowerCase();
+}
+
+function extensionFromMime(mime: string): string | null {
+  switch (mime.toLowerCase()) {
+    case "image/png":
+      return "png";
+    case "image/jpeg":
+    case "image/jpg":
+      return "jpg";
+    case "image/webp":
+      return "webp";
+    case "image/gif":
+      return "gif";
+    default:
+      return null;
+  }
+}
+
+function isDroppedImageFile(file: File): boolean {
+  if (typeof file.type === "string" && file.type.startsWith("image/")) {
+    return true;
+  }
+  return ALLOWED_IMAGE_EXT_SET.has(getFileExtension(file.name));
+}
+
+function normalizeImageFileName(file: File): { fileName: string; ext: string } {
+  const rawName = (file.name || "").split(/[\\/]/).pop()?.trim() || "";
+  const existingExt = getFileExtension(rawName);
+  if (existingExt) {
+    return { fileName: rawName, ext: existingExt };
+  }
+  const mimeExt = extensionFromMime(file.type || "");
+  if (mimeExt) {
+    const stem = rawName || `pasted-image-${Date.now()}`;
+    return { fileName: `${stem}.${mimeExt}`, ext: mimeExt };
+  }
+  return { fileName: rawName || "image", ext: "" };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("FileReader is unavailable in this environment."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error(`Could not read "${file.name}".`));
+      }
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error(`Could not read "${file.name}".`));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function historyEntryToChatEntry(
+  raw: unknown,
+  usedIds: Set<string>,
+  fallbackIndex: number
+): ChatEntry | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Partial<AgentHistoryEntry>;
+  const role =
+    item.role === "user" || item.role === "assistant" || item.role === "system"
+      ? item.role
+      : null;
+  if (!role) return null;
+  const baseId =
+    typeof item.id === "string" && item.id.trim().length > 0
+      ? item.id.trim()
+      : `hist_${fallbackIndex}`;
+  let uniqueId = baseId;
+  let suffix = 1;
+  while (usedIds.has(uniqueId)) {
+    suffix += 1;
+    uniqueId = `${baseId}_${suffix}`;
+  }
+  usedIds.add(uniqueId);
+
+  const status =
+    item.status === "completed" ||
+    item.status === "error" ||
+    item.status === "stopped"
+      ? item.status
+      : role === "assistant"
+        ? "completed"
+        : undefined;
+
+  return {
+    id: uniqueId,
+    kind: role,
+    ...(typeof item.runId === "string" && item.runId ? { runId: item.runId } : {}),
+    ...(item.providerId ? { providerId: item.providerId } : {}),
+    ...(typeof item.model === "string" && item.model.trim()
+      ? { model: item.model.trim() }
+      : {}),
+    content: typeof item.content === "string" ? item.content : "",
+    timestamp:
+      typeof item.timestamp === "string" && item.timestamp
+        ? item.timestamp
+        : new Date().toISOString(),
+    ...(status ? { status } : {}),
+    ...(typeof item.error === "string" && item.error.trim()
+      ? { errorText: item.error.trim() }
+      : {}),
+    ...(Array.isArray(item.images) && item.images.length > 0
+      ? { images: item.images }
+      : {}),
+    ...(item.selectedObject ? { selectedObject: item.selectedObject } : {}),
+    ...(typeof item.referenceVideoName === "string" && item.referenceVideoName
+      ? { referenceVideoName: item.referenceVideoName }
+      : {}),
+  };
+}
 
 const PROVIDER_FALLBACKS: Record<
   AiProviderId,
@@ -208,6 +352,7 @@ export function AiChatPane({
   onOpenFile,
   providerId,
   onProviderChange,
+  renderOnboardingModal = true,
 }: AiChatPaneProps) {
   const contextOpenFile = useContext(WorkbenchOpenFileContext);
   const requestOpenCodeFile = useEditorStore((s) => s.requestOpenCodeFile);
@@ -218,12 +363,35 @@ export function AiChatPane({
   const storeProjectRoot = useEditorStore((s) => s.projectRoot);
   const currentTime = useEditorStore((s) => s.currentTime);
   const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
+  const selectedObject = useEditorStore((s) => s.selectedObject);
+  const clearSelectedObject = useEditorStore((s) => s.clearSelectedObject);
   const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
   const pendingAiPrompt = useEditorStore((s) => s.pendingAiPrompt);
   const clearPendingAiPrompt = useEditorStore((s) => s.clearPendingAiPrompt);
+  const projectPreferences = useEditorStore((s) => s.projectPreferences);
+  const projectPreferencesLoaded = useEditorStore(
+    (s) => s.projectPreferencesLoaded
+  );
+  const projectPreferencesRoot = useEditorStore(
+    (s) => s.projectPreferencesRoot
+  );
+  const onboardingModalOpen = useEditorStore((s) => s.onboardingModalOpen);
+  const onboardingTriggerSource = useEditorStore(
+    (s) => s.onboardingTriggerSource
+  );
+  const loadProjectPreferences = useEditorStore(
+    (s) => s.loadProjectPreferences
+  );
+  const saveProjectPreferences = useEditorStore(
+    (s) => s.saveProjectPreferences
+  );
+  const requestOnboarding = useEditorStore((s) => s.requestOnboarding);
+  const closeOnboardingModal = useEditorStore((s) => s.closeOnboardingModal);
 
   const effectiveProjectRoot =
     projectRoot ?? (storeProjectRoot || manifest?.rootDir || "");
+  const isRealProject =
+    Boolean(effectiveProjectRoot.trim()) && !isDemoManifest(manifest);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -581,27 +749,135 @@ export function AiChatPane({
     setSignInModal(null);
   };
 
-  // --- Reference video ---
+  // --- Reference video & image attachments ---
   const [referenceVideo, setReferenceVideo] =
     useState<ReferenceVideoInfo | null>(null);
+  const [attachedImages, setAttachedImages] = useState<ChatImageAttachment[]>(
+    []
+  );
+  const [imagePreviewUrls, setImagePreviewUrls] = useState<
+    Record<string, string>
+  >({});
+  const [uploadingImages, setUploadingImages] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const [isDraggingVideo, setIsDraggingVideo] = useState(false);
+  const [isDraggingMedia, setIsDraggingMedia] = useState(false);
+
+  const handleAddImageFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const originRoot = effectiveProjectRootRef.current.trim();
+    setAttachmentError(null);
+
+    const remaining = CHAT_IMAGE_MAX_COUNT - attachedImages.length;
+    if (remaining <= 0) {
+      setAttachmentError(
+        `Up to ${CHAT_IMAGE_MAX_COUNT} images can be attached per prompt.`
+      );
+      return;
+    }
+
+    const errors: string[] = [];
+    let filesToProcess = files;
+    if (files.length > remaining) {
+      errors.push(
+        `Up to ${CHAT_IMAGE_MAX_COUNT} images per prompt are allowed; extra files were skipped.`
+      );
+      filesToProcess = files.slice(0, remaining);
+    }
+
+    setUploadingImages(true);
+    const added: ChatImageAttachment[] = [];
+    const previews: Record<string, string> = {};
+
+    try {
+      for (const file of filesToProcess) {
+        if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+          return;
+        }
+        const { fileName, ext } = normalizeImageFileName(file);
+        if (!ALLOWED_IMAGE_EXT_SET.has(ext)) {
+          errors.push(
+            `Unsupported image format "${fileName}". Allowed: ${CHAT_IMAGE_EXTENSIONS.join(", ")}.`
+          );
+          continue;
+        }
+        if (file.size <= 0) {
+          errors.push(`"${fileName}" is empty.`);
+          continue;
+        }
+        if (file.size > CHAT_IMAGE_MAX_BYTES) {
+          errors.push(`"${fileName}" exceeds the 10 MB image size limit.`);
+          continue;
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file);
+          if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
+          const commaIndex = dataUrl.indexOf(",");
+          const base64 =
+            commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+          if (typeof saveChatAttachment !== "function") {
+            throw new Error("Image attachment service is unavailable.");
+          }
+          const saved = await saveChatAttachment(originRoot, fileName, base64);
+          if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
+          added.push(saved);
+          previews[saved.id] = dataUrl;
+        } catch (err) {
+          errors.push(
+            `Could not attach "${fileName}": ${toErrorMessage(err)}`
+          );
+        }
+      }
+
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
+      if (added.length > 0) {
+        setAttachedImages((prev) =>
+          [...prev, ...added].slice(0, CHAT_IMAGE_MAX_COUNT)
+        );
+        setImagePreviewUrls((prev) => ({ ...prev, ...previews }));
+      }
+      if (errors.length > 0) {
+        setAttachmentError(errors.join(" "));
+      }
+    } finally {
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
+        setUploadingImages(false);
+      }
+    }
+  };
+
+  const handleRemoveImage = (imageId: string) => {
+    setAttachedImages((prev) => prev.filter((img) => img.id !== imageId));
+    setAttachmentError(null);
+  };
 
   const handleReferencePath = async (path: string) => {
+    const originRoot = effectiveProjectRootRef.current.trim();
     setAttachmentError(null);
     setExtracting(true);
     try {
-      const info = await extractReferenceVideo(effectiveProjectRoot, path);
-      if (!mountedRef.current) return;
+      const info = await extractReferenceVideo(originRoot, path);
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
       setReferenceVideo(info);
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
       setAttachmentError(
         `Could not extract reference video: ${toErrorMessage(error)}`
       );
     } finally {
-      if (mountedRef.current) setExtracting(false);
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
+        setExtracting(false);
+      }
     }
   };
 
@@ -628,24 +904,30 @@ export function AiChatPane({
   const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-    if (!isDraggingVideo) setIsDraggingVideo(true);
+    if (!isDraggingMedia) setIsDraggingMedia(true);
   };
 
   const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     const related = event.relatedTarget as Node | null;
     if (!related || !event.currentTarget.contains(related)) {
-      setIsDraggingVideo(false);
+      setIsDraggingMedia(false);
     }
   };
 
   const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    setIsDraggingVideo(false);
+    setIsDraggingMedia(false);
+    const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+    const imageFiles = droppedFiles.filter(isDroppedImageFile);
+    if (imageFiles.length > 0) {
+      void handleAddImageFiles(imageFiles);
+      return;
+    }
     const droppedPath = extractDroppedPath(event.dataTransfer);
     if (!droppedPath) {
       setAttachmentError(
-        "Could not read a file path from the drop. Use Ref Video instead."
+        "Could not read a file from the drop. Use Image or Ref Video instead."
       );
       return;
     }
@@ -668,129 +950,404 @@ export function AiChatPane({
     clearPendingAiPrompt();
   }, [pendingAiPrompt, clearPendingAiPrompt]);
 
-  // --- Transcript & run lifecycle ---
+  // --- Transcript, shared history, learned skill cards & run lifecycle ---
   const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [skillProposals, setSkillProposals] = useState<LearnedSkillCardItem[]>(
+    []
+  );
   const [sending, setSending] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [waitingForOnboarding, setWaitingForOnboarding] = useState(false);
 
+  const pendingOnboardingPromptRef = useRef<string | null>(null);
+  const effectiveProjectRootRef = useRef(effectiveProjectRoot);
+  effectiveProjectRootRef.current = effectiveProjectRoot;
+  const isRealProjectRef = useRef(isRealProject);
+  isRealProjectRef.current = isRealProject;
+
+  const dispatchingRef = useRef(false);
   const activeRunIdRef = useRef<string | null>(null);
   const activeRunProviderRef = useRef<AiProviderId>("claude");
   const runPromptsRef = useRef<Map<string, string>>(new Map());
+  const runMetaRef = useRef<
+    Map<
+      string,
+      {
+        prompt: string;
+        providerId: AiProviderId;
+        model?: string;
+        content: string;
+        assistantEntryId?: string;
+        projectRoot: string;
+        isRealProject: boolean;
+      }
+    >
+  >(new Map());
   const allowedRunIdsRef = useRef<Set<string>>(new Set());
   const finishedRunIdsRef = useRef<Set<string>>(new Set());
   const stoppedRunIdsRef = useRef<Set<string>>(new Set());
+  const persistedAssistantRunsRef = useRef<Set<string>>(new Set());
 
-  const handleChatEvent = useCallback((event: AgentChatEvent) => {
-    if (!allowedRunIdsRef.current.has(event.runId)) return;
+  // Hydrate shared conversation history and project preferences when the active project changes.
+  // Detaches active UI run state while preserving runMetaRef/allowedRunIdsRef so any
+  // background run still persists its terminal turn to its originating projectRoot.
+  useEffect(() => {
+    let cancelled = false;
+    activeRunIdRef.current = null;
+    dispatchingRef.current = false;
+    pendingOnboardingPromptRef.current = null;
+    setActiveRunId(null);
+    setSending(false);
+    setStopping(false);
+    setUploadingImages(false);
+    setExtracting(false);
+    setWaitingForOnboarding(false);
+    setEntries([]);
+    setSkillProposals([]);
+    setAttachedImages([]);
+    setImagePreviewUrls({});
+    setReferenceVideo(null);
+    setAttachmentError(null);
+    setComposerError(null);
 
-    const updateAssistant = (updater: (entry: ChatEntry) => ChatEntry) => {
-      setEntries((previous) => {
-        const index = previous.findIndex(
-          (entry) => entry.kind === "assistant" && entry.runId === event.runId
-        );
-        if (index >= 0) {
-          const next = [...previous];
-          next[index] = updater(next[index]);
-          return next;
+    if (!isRealProject) return;
+
+    void loadProjectPreferences(effectiveProjectRoot);
+
+    if (typeof readAgentHistory !== "function") return;
+    void readAgentHistory(effectiveProjectRoot)
+      .then((history) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          effectiveProjectRootRef.current.trim() !== effectiveProjectRoot.trim()
+        ) {
+          return;
         }
-        const base: ChatEntry = {
-          id: nextId("assistant"),
-          kind: "assistant",
-          runId: event.runId,
-          providerId: event.providerId,
-          content: "",
-          timestamp: event.timestamp || new Date().toISOString(),
-          status: "streaming",
-          tools: [],
-          filePaths: [],
-          retryPrompt: runPromptsRef.current.get(event.runId),
-        };
-        return [...previous, updater(base)];
+        if (!Array.isArray(history)) return;
+        const usedIds = new Set<string>();
+        const hydrated = history
+          .map((item, idx) => historyEntryToChatEntry(item, usedIds, idx))
+          .filter((item): item is ChatEntry => item !== null);
+        setEntries(hydrated);
+      })
+      .catch(() => {
+        // Corrupt or missing history degrades cleanly to an empty transcript.
       });
-    };
 
-    const finish = () => {
-      finishedRunIdsRef.current.add(event.runId);
-      if (activeRunIdRef.current === event.runId) {
-        activeRunIdRef.current = null;
-        setActiveRunId(null);
-        setSending(false);
-        setStopping(false);
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveProjectRoot, isRealProject, manifest?.id, loadProjectPreferences]);
+
+  const persistAssistantTurn = useCallback(
+    (
+      runId: string,
+      status: "completed" | "error" | "stopped",
+      options?: {
+        providerId?: AiProviderId;
+        model?: string;
+        content?: string;
+        errorText?: string;
+        entryId?: string;
+        timestamp?: string;
+        projectRoot?: string;
+        isRealProject?: boolean;
       }
-    };
+    ) => {
+      if (persistedAssistantRunsRef.current.has(runId)) return;
+      persistedAssistantRunsRef.current.add(runId);
 
-    switch (event.kind) {
-      case "started":
-        updateAssistant((entry) => ({ ...entry, status: "streaming" }));
-        break;
-      case "delta":
-        updateAssistant((entry) => ({
-          ...entry,
-          content: entry.content + (event.text ?? ""),
-          status: "streaming",
-        }));
-        break;
-      case "tool_use":
-        updateAssistant((entry) => {
-          const summary =
-            typeof event.text === "string" && event.text.trim().length > 0
-              ? event.text.trim()
-              : undefined;
-          const nextTool: TranscriptToolItem = {
-            id: nextId("tool"),
-            name: event.toolName ?? "Tool",
-            ...(summary ? { summary } : {}),
-          };
-          return { ...entry, tools: [...(entry.tools ?? []), nextTool] };
+      const meta = runMetaRef.current.get(runId);
+      // Always persist to the run's originating projectRoot, never to a newly switched project.
+      const root = (options?.projectRoot ?? meta?.projectRoot ?? "").trim();
+      const shouldPersist =
+        options?.isRealProject ?? meta?.isRealProject ?? false;
+      if (
+        !root ||
+        !shouldPersist ||
+        typeof appendAgentHistory !== "function"
+      ) {
+        return;
+      }
+      const historyEntry: AgentHistoryEntry = {
+        id: options?.entryId ?? meta?.assistantEntryId ?? nextId("assistant"),
+        runId,
+        role: "assistant",
+        content: options?.content ?? meta?.content ?? "",
+        providerId: options?.providerId ?? meta?.providerId,
+        ...((options?.model ?? meta?.model)
+          ? { model: options?.model ?? meta?.model }
+          : {}),
+        status,
+        ...(options?.errorText ? { error: options.errorText } : {}),
+        timestamp: options?.timestamp || new Date().toISOString(),
+      };
+      void Promise.resolve(appendAgentHistory(root, historyEntry)).catch(
+        () => {}
+      );
+    },
+    []
+  );
+
+  const refreshLearnedSkillProposals = useCallback(
+    async (originRoot?: string) => {
+      const root = (originRoot ?? effectiveProjectRootRef.current).trim();
+      if (
+        !root ||
+        effectiveProjectRootRef.current.trim() !== root ||
+        !isRealProjectRef.current ||
+        typeof listLearnedSkillProposals !== "function"
+      ) {
+        return;
+      }
+      try {
+        const list = await listLearnedSkillProposals(root);
+        if (
+          !mountedRef.current ||
+          effectiveProjectRootRef.current.trim() !== root ||
+          !Array.isArray(list) ||
+          list.length === 0
+        ) {
+          return;
+        }
+        setSkillProposals((prev) => {
+          const existingById = new Map(
+            prev.map((item) => [item.proposal.id, item])
+          );
+          const next = [...prev];
+          for (const proposal of list) {
+            if (!proposal || typeof proposal.id !== "string" || !proposal.id) {
+              continue;
+            }
+            if (!existingById.has(proposal.id)) {
+              next.push({ proposal });
+            }
+          }
+          return next;
         });
-        break;
-      case "file_changed":
-        updateAssistant((entry) => ({
-          ...entry,
-          filePaths: [
-            ...(entry.filePaths ?? []),
-            { id: nextId("file"), path: event.filePath ?? "Unknown file" },
-          ],
-        }));
-        break;
-      case "question":
-        if (event.questions && event.questions.length > 0) {
+      } catch {
+        // Non-blocking: failure to check proposals never interrupts chat.
+      }
+    },
+    []
+  );
+
+  const handleResolveSkillProposal = async (
+    proposalId: string,
+    accept: boolean
+  ) => {
+    const root = effectiveProjectRootRef.current.trim();
+    if (!root || typeof resolveLearnedSkillProposal !== "function") return;
+    setSkillProposals((prev) =>
+      prev.map((item) =>
+        item.proposal.id === proposalId
+          ? { ...item, busy: true, error: null }
+          : item
+      )
+    );
+    try {
+      const savedEntry = await resolveLearnedSkillProposal(
+        root,
+        proposalId,
+        accept
+      );
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== root) {
+        return;
+      }
+      setSkillProposals((prev) =>
+        prev.map((item) =>
+          item.proposal.id === proposalId
+            ? {
+                ...item,
+                busy: false,
+                error: null,
+                resolvedState: accept ? "saved" : "discarded",
+                savedEntry: accept ? savedEntry : null,
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== root) {
+        return;
+      }
+      setSkillProposals((prev) =>
+        prev.map((item) =>
+          item.proposal.id === proposalId
+            ? { ...item, busy: false, error: toErrorMessage(err) }
+            : item
+        )
+      );
+    }
+  };
+
+  const handleChatEvent = useCallback(
+    (event: AgentChatEvent) => {
+      if (!allowedRunIdsRef.current.has(event.runId)) return;
+      // Ignore any late events after a run has reached a terminal state.
+      if (finishedRunIdsRef.current.has(event.runId)) return;
+
+      const meta = runMetaRef.current.get(event.runId);
+      const isCurrentProject =
+        !meta || meta.projectRoot === effectiveProjectRootRef.current.trim();
+
+      const updateAssistant = (updater: (entry: ChatEntry) => ChatEntry) => {
+        if (!isCurrentProject) return;
+        setEntries((previous) => {
+          const index = previous.findIndex(
+            (entry) => entry.kind === "assistant" && entry.runId === event.runId
+          );
+          if (index >= 0) {
+            const next = [...previous];
+            next[index] = updater(next[index]);
+            return next;
+          }
+          const assistantId = meta?.assistantEntryId ?? nextId("assistant");
+          if (meta && !meta.assistantEntryId) {
+            meta.assistantEntryId = assistantId;
+          }
+          const base: ChatEntry = {
+            id: assistantId,
+            kind: "assistant",
+            runId: event.runId,
+            providerId: event.providerId ?? meta?.providerId,
+            ...(meta?.model ? { model: meta.model } : {}),
+            content: "",
+            timestamp: event.timestamp || new Date().toISOString(),
+            status: "streaming",
+            tools: [],
+            filePaths: [],
+            retryPrompt:
+              meta?.prompt ?? runPromptsRef.current.get(event.runId),
+          };
+          return [...previous, updater(base)];
+        });
+      };
+
+      const finish = () => {
+        finishedRunIdsRef.current.add(event.runId);
+        if (activeRunIdRef.current === event.runId) {
+          activeRunIdRef.current = null;
+          setActiveRunId(null);
+          setSending(false);
+          setStopping(false);
+        }
+      };
+
+      switch (event.kind) {
+        case "started":
+          updateAssistant((entry) => ({ ...entry, status: "streaming" }));
+          break;
+        case "delta":
+          if (meta) {
+            meta.content += event.text ?? "";
+          }
           updateAssistant((entry) => ({
             ...entry,
-            questions: event.questions,
+            content: entry.content + (event.text ?? ""),
+            status: "streaming",
           }));
+          break;
+        case "tool_use":
+          updateAssistant((entry) => {
+            const summary =
+              typeof event.text === "string" && event.text.trim().length > 0
+                ? event.text.trim()
+                : undefined;
+            const nextTool: TranscriptToolItem = {
+              id: nextId("tool"),
+              name: event.toolName ?? "Tool",
+              ...(summary ? { summary } : {}),
+            };
+            return { ...entry, tools: [...(entry.tools ?? []), nextTool] };
+          });
+          break;
+        case "file_changed":
+          updateAssistant((entry) => ({
+            ...entry,
+            filePaths: [
+              ...(entry.filePaths ?? []),
+              { id: nextId("file"), path: event.filePath ?? "Unknown file" },
+            ],
+          }));
+          break;
+        case "question":
+          if (event.questions && event.questions.length > 0) {
+            updateAssistant((entry) => ({
+              ...entry,
+              questions: event.questions,
+            }));
+          }
+          break;
+        case "completed": {
+          const finalContent =
+            event.text && (!meta || meta.content.length === 0)
+              ? event.text
+              : (meta?.content ?? "");
+          if (meta) meta.content = finalContent;
+          updateAssistant((entry) => ({
+            ...entry,
+            content:
+              event.text && entry.content.length === 0
+                ? event.text
+                : entry.content,
+            status: "completed",
+          }));
+          finish();
+          persistAssistantTurn(event.runId, "completed", {
+            providerId: event.providerId ?? meta?.providerId,
+            model: meta?.model,
+            content: finalContent,
+            timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
+          });
+          if (isCurrentProject) {
+            void refreshLearnedSkillProposals(meta?.projectRoot);
+          }
+          break;
         }
-        break;
-      case "completed":
-        updateAssistant((entry) => ({
-          ...entry,
-          content:
-            event.text && entry.content.length === 0
-              ? event.text
-              : entry.content,
-          status: "completed",
-        }));
-        finish();
-        break;
-      case "error":
-        updateAssistant((entry) => ({
-          ...entry,
-          status: "error",
-          errorText:
+        case "error": {
+          const errorText =
             event.text && event.text.trim().length > 0
-              ? event.text
-              : "Agent run failed.",
-        }));
-        finish();
-        break;
-      case "stopped":
-        updateAssistant((entry) => ({ ...entry, status: "stopped" }));
-        finish();
-        break;
-    }
-  }, []);
+              ? event.text.trim()
+              : "Agent run failed.";
+          updateAssistant((entry) => ({
+            ...entry,
+            status: "error",
+            errorText,
+          }));
+          finish();
+          persistAssistantTurn(event.runId, "error", {
+            providerId: event.providerId ?? meta?.providerId,
+            model: meta?.model,
+            content: meta?.content ?? "",
+            errorText,
+            timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
+          });
+          break;
+        }
+        case "stopped":
+          updateAssistant((entry) => ({ ...entry, status: "stopped" }));
+          finish();
+          persistAssistantTurn(event.runId, "stopped", {
+            providerId: event.providerId ?? meta?.providerId,
+            model: meta?.model,
+            content: meta?.content ?? "",
+            timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
+          });
+          break;
+      }
+    },
+    [persistAssistantTurn, refreshLearnedSkillProposals]
+  );
 
   const handleChatEventRef = useRef(handleChatEvent);
   handleChatEventRef.current = handleChatEvent;
@@ -817,126 +1374,312 @@ export function AiChatPane({
   }, []);
 
   const isRunning = sending || activeRunId !== null;
-  const canSend = prompt.trim().length > 0 && manifest !== null && !isRunning;
+  const canSend =
+    prompt.trim().length > 0 &&
+    manifest !== null &&
+    !isRunning &&
+    !uploadingImages;
 
-  const dispatchPrompt = async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text || !manifest || isRunning) return;
+  const dispatchPrompt = useCallback(
+    async (
+      rawText: string,
+      opts?: { skipOnboardingCheck?: boolean }
+    ) => {
+      const text = rawText.trim();
+      const latestManifest = useEditorStore.getState().manifest;
+      if (
+        dispatchingRef.current ||
+        activeRunIdRef.current !== null ||
+        !text ||
+        !latestManifest ||
+        isRunning
+      ) {
+        return;
+      }
 
-    const runId = nextId("run");
-    const targetProvider = selectedProviderId;
-    const referenceSnapshot = referenceVideo ?? undefined;
-    const customPath = customPaths[targetProvider]?.trim() || undefined;
-    const request: AgentPromptRequest = {
-      runId,
-      providerId: targetProvider,
-      projectRoot: effectiveProjectRoot,
-      prompt: text,
-      manifest,
-      playheadTime: currentTime,
-      selectedClipIds: [...selectedClipIds],
+      dispatchingRef.current = true;
+      const originRoot = effectiveProjectRoot.trim();
+      const originIsReal = isRealProject;
+
+      try {
+        // Intercept first chat send on real projects when onboarding is incomplete.
+        if (!opts?.skipOnboardingCheck && originIsReal) {
+          const prefs =
+            projectPreferencesLoaded &&
+            projectPreferencesRoot === effectiveProjectRoot
+              ? projectPreferences
+              : await loadProjectPreferences(effectiveProjectRoot);
+          if (
+            !mountedRef.current ||
+            effectiveProjectRootRef.current.trim() !== originRoot
+          ) {
+            return;
+          }
+          if (prefs && !prefs.onboardingCompleted) {
+            pendingOnboardingPromptRef.current = text;
+            setWaitingForOnboarding(true);
+            requestOnboarding("chat");
+            return;
+          }
+        }
+
+        const runId = nextId("run");
+        const targetProvider = selectedProviderId;
+        const modelToSend = selectedModelId.trim() || undefined;
+        const referenceSnapshot = referenceVideo ?? undefined;
+        const imagesSnapshot = [...attachedImages];
+        const selectedObjectSnapshot = selectedObject ?? undefined;
+        const customPath = customPaths[targetProvider]?.trim() || undefined;
+        const userTimestamp = new Date().toISOString();
+        const userEntryId = nextId("user");
+        const assistantEntryId = nextId("assistant");
+
+        const request: AgentPromptRequest = {
+          runId,
+          providerId: targetProvider,
+          projectRoot: originRoot,
+          prompt: text,
+          manifest: latestManifest,
+          playheadTime: currentTime,
+          selectedClipIds: [...selectedClipIds],
+          includePlayheadContext,
+          includeSelectedClipContext,
+          includeTemplatesContext,
+          ...(referenceSnapshot ? { referenceVideo: referenceSnapshot } : {}),
+          ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+          ...(selectedObjectSnapshot
+            ? { selectedObject: selectedObjectSnapshot }
+            : {}),
+          ...(customPath ? { customBinaryPath: customPath } : {}),
+          ...(modelToSend ? { model: modelToSend } : {}),
+        };
+
+        setComposerError(null);
+        setPrompt("");
+        setAttachedImages([]);
+        runPromptsRef.current.set(runId, text);
+        runMetaRef.current.set(runId, {
+          prompt: text,
+          providerId: targetProvider,
+          model: modelToSend,
+          content: "",
+          assistantEntryId,
+          projectRoot: originRoot,
+          isRealProject: originIsReal,
+        });
+        allowedRunIdsRef.current.add(runId);
+        activeRunProviderRef.current = targetProvider;
+        activeRunIdRef.current = runId;
+        setActiveRunId(runId);
+        setSending(true);
+        useAgentActivityStore
+          .getState()
+          .beginRun({ runId, providerId: targetProvider, prompt: text });
+
+        setEntries((previous) => [
+          ...previous,
+          {
+            id: userEntryId,
+            kind: "user",
+            runId,
+            providerId: targetProvider,
+            ...(modelToSend ? { model: modelToSend } : {}),
+            content: text,
+            timestamp: userTimestamp,
+            referenceVideo: referenceSnapshot,
+            ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+            ...(selectedObjectSnapshot
+              ? { selectedObject: selectedObjectSnapshot }
+              : {}),
+          },
+        ]);
+
+        // Persist user turn BEFORE dispatching so Rust's CONVERSATION.md sees it.
+        if (originIsReal && typeof appendAgentHistory === "function") {
+          const userHistoryEntry: AgentHistoryEntry = {
+            id: userEntryId,
+            runId,
+            role: "user",
+            content: text,
+            providerId: targetProvider,
+            ...(modelToSend ? { model: modelToSend } : {}),
+            ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+            ...(selectedObjectSnapshot
+              ? { selectedObject: selectedObjectSnapshot }
+              : {}),
+            ...(referenceSnapshot
+              ? { referenceVideoName: referenceSnapshot.fileName }
+              : {}),
+            timestamp: userTimestamp,
+          };
+          try {
+            await appendAgentHistory(originRoot, userHistoryEntry);
+          } catch {
+            // History write failure should not block dispatching the prompt.
+          }
+          if (
+            !mountedRef.current ||
+            effectiveProjectRootRef.current.trim() !== originRoot
+          ) {
+            return;
+          }
+        }
+
+        try {
+          const resolvedRunId = await agentSendPrompt(request);
+          if (!mountedRef.current) return;
+          const responseRunId =
+            typeof resolvedRunId === "string" && resolvedRunId.trim().length > 0
+              ? resolvedRunId
+              : runId;
+          runPromptsRef.current.set(responseRunId, text);
+          allowedRunIdsRef.current.add(responseRunId);
+          if (responseRunId !== runId) {
+            const existingMeta = runMetaRef.current.get(runId);
+            if (existingMeta) {
+              runMetaRef.current.set(responseRunId, existingMeta);
+            }
+            useAgentActivityStore.getState().remapRunId(runId, responseRunId);
+          }
+
+          const stillOnOriginProject =
+            effectiveProjectRootRef.current.trim() === originRoot;
+          if (!stillOnOriginProject) {
+            return;
+          }
+
+          if (stoppedRunIdsRef.current.has(runId)) {
+            stoppedRunIdsRef.current.add(responseRunId);
+            finishedRunIdsRef.current.add(responseRunId);
+          } else if (!finishedRunIdsRef.current.has(responseRunId)) {
+            activeRunIdRef.current = responseRunId;
+            setActiveRunId(responseRunId);
+          } else if (
+            activeRunIdRef.current === runId ||
+            activeRunIdRef.current === responseRunId
+          ) {
+            activeRunIdRef.current = null;
+            setActiveRunId(null);
+          }
+          setSending(false);
+        } catch (error) {
+          if (!mountedRef.current) return;
+          const message = toErrorMessage(error);
+          const errorText = `Could not start agent: ${message}`;
+          const errTimestamp = new Date().toISOString();
+          useAgentActivityStore
+            .getState()
+            .failRun(runId, targetProvider, message);
+          finishedRunIdsRef.current.add(runId);
+          persistAssistantTurn(runId, "error", {
+            entryId: assistantEntryId,
+            providerId: targetProvider,
+            model: modelToSend,
+            content: "",
+            errorText,
+            timestamp: errTimestamp,
+            projectRoot: originRoot,
+            isRealProject: originIsReal,
+          });
+          if (effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
+          setComposerError(errorText);
+          setEntries((previous) => [
+            ...previous,
+            {
+              id: assistantEntryId,
+              kind: "assistant",
+              runId,
+              providerId: targetProvider,
+              ...(modelToSend ? { model: modelToSend } : {}),
+              content: "",
+              timestamp: errTimestamp,
+              status: "error",
+              errorText,
+              retryPrompt: text,
+              tools: [],
+              filePaths: [],
+            },
+          ]);
+          if (activeRunIdRef.current === runId) {
+            activeRunIdRef.current = null;
+            setActiveRunId(null);
+          }
+          setSending(false);
+          setPrompt((current) => (current.trim().length > 0 ? current : text));
+        }
+      } finally {
+        dispatchingRef.current = false;
+      }
+    },
+    [
+      attachedImages,
+      currentTime,
+      customPaths,
+      effectiveProjectRoot,
       includePlayheadContext,
       includeSelectedClipContext,
       includeTemplatesContext,
-      ...(referenceSnapshot ? { referenceVideo: referenceSnapshot } : {}),
-      ...(customPath ? { customBinaryPath: customPath } : {}),
-      ...(selectedModelId.trim() ? { model: selectedModelId.trim() } : {}),
-    };
+      isRealProject,
+      isRunning,
+      loadProjectPreferences,
+      persistAssistantTurn,
+      projectPreferences,
+      projectPreferencesLoaded,
+      projectPreferencesRoot,
+      referenceVideo,
+      requestOnboarding,
+      selectedClipIds,
+      selectedModelId,
+      selectedObject,
+      selectedProviderId,
+    ]
+  );
 
-    setComposerError(null);
-    setPrompt("");
-    runPromptsRef.current.set(runId, text);
-    allowedRunIdsRef.current.add(runId);
-    activeRunProviderRef.current = targetProvider;
-    activeRunIdRef.current = runId;
-    setActiveRunId(runId);
-    setSending(true);
-    useAgentActivityStore
-      .getState()
-      .beginRun({ runId, providerId: targetProvider, prompt: text });
-
-    setEntries((previous) => [
-      ...previous,
-      {
-        id: nextId("user"),
-        kind: "user",
-        runId,
-        providerId: targetProvider,
-        content: text,
-        timestamp: new Date().toISOString(),
-        referenceVideo: referenceSnapshot,
-      },
-    ]);
-
-    try {
-      const resolvedRunId = await agentSendPrompt(request);
-      if (!mountedRef.current) return;
-      const responseRunId =
-        typeof resolvedRunId === "string" && resolvedRunId.trim().length > 0
-          ? resolvedRunId
-          : runId;
-      runPromptsRef.current.set(responseRunId, text);
-      allowedRunIdsRef.current.add(responseRunId);
-      if (responseRunId !== runId) {
-        useAgentActivityStore.getState().remapRunId(runId, responseRunId);
+  // Resume queued prompt automatically after onboarding preferences are saved.
+  useEffect(() => {
+    if (!waitingForOnboarding) return;
+    if (projectPreferences?.onboardingCompleted) {
+      const queued = pendingOnboardingPromptRef.current;
+      pendingOnboardingPromptRef.current = null;
+      setWaitingForOnboarding(false);
+      if (queued) {
+        void dispatchPrompt(queued, { skipOnboardingCheck: true });
       }
-
-      if (stoppedRunIdsRef.current.has(runId)) {
-        stoppedRunIdsRef.current.add(responseRunId);
-        finishedRunIdsRef.current.add(responseRunId);
-      } else if (!finishedRunIdsRef.current.has(responseRunId)) {
-        activeRunIdRef.current = responseRunId;
-        setActiveRunId(responseRunId);
-      } else if (
-        activeRunIdRef.current === runId ||
-        activeRunIdRef.current === responseRunId
-      ) {
-        activeRunIdRef.current = null;
-        setActiveRunId(null);
-      }
-      setSending(false);
-    } catch (error) {
-      if (!mountedRef.current) return;
-      const message = toErrorMessage(error);
-      useAgentActivityStore.getState().failRun(runId, targetProvider, message);
-      setComposerError(`Could not start agent: ${message}`);
-      setEntries((previous) => [
-        ...previous,
-        {
-          id: nextId("system"),
-          kind: "system",
-          runId,
-          providerId: targetProvider,
-          content: `Could not start agent: ${message}`,
-          timestamp: new Date().toISOString(),
-          status: "error",
-        },
-      ]);
-      finishedRunIdsRef.current.add(runId);
-      if (activeRunIdRef.current === runId) {
-        activeRunIdRef.current = null;
-        setActiveRunId(null);
-      }
-      setSending(false);
-      setPrompt((current) => (current.trim().length > 0 ? current : text));
+    } else if (!onboardingModalOpen) {
+      // User dismissed onboarding without saving; keep draft prompt in composer.
+      pendingOnboardingPromptRef.current = null;
+      setWaitingForOnboarding(false);
     }
-  };
+  }, [
+    waitingForOnboarding,
+    projectPreferences?.onboardingCompleted,
+    onboardingModalOpen,
+    dispatchPrompt,
+  ]);
 
   const handleStop = async () => {
     const runId = activeRunIdRef.current ?? activeRunId;
     if (!runId || stopping) return;
+    const originRoot = effectiveProjectRootRef.current.trim();
     setStopping(true);
     stoppedRunIdsRef.current.add(runId);
     try {
       await agentStop(runId);
     } catch (error) {
-      if (mountedRef.current) {
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
         setComposerError(`Failed to stop agent: ${toErrorMessage(error)}`);
       }
     } finally {
       finishedRunIdsRef.current.add(runId);
       useAgentActivityStore.getState().markStopped(runId);
-      if (mountedRef.current) {
+      const meta = runMetaRef.current.get(runId);
+      const stopTimestamp = new Date().toISOString();
+      const stillOnOrigin =
+        effectiveProjectRootRef.current.trim() ===
+        (meta?.projectRoot ?? originRoot);
+      if (mountedRef.current && stillOnOrigin) {
         setEntries((previous) => {
           const index = previous.findIndex(
             (entry) => entry.kind === "assistant" && entry.runId === runId
@@ -949,12 +1692,13 @@ export function AiChatPane({
           return [
             ...previous,
             {
-              id: nextId("assistant"),
+              id: meta?.assistantEntryId ?? nextId("assistant"),
               kind: "assistant",
               runId,
-              providerId: activeRunProviderRef.current,
-              content: "",
-              timestamp: new Date().toISOString(),
+              providerId: meta?.providerId ?? activeRunProviderRef.current,
+              ...(meta?.model ? { model: meta.model } : {}),
+              content: meta?.content ?? "",
+              timestamp: stopTimestamp,
               status: "stopped",
               tools: [],
               filePaths: [],
@@ -962,12 +1706,22 @@ export function AiChatPane({
           ];
         });
       }
+      persistAssistantTurn(runId, "stopped", {
+        providerId: meta?.providerId ?? activeRunProviderRef.current,
+        model: meta?.model,
+        content: meta?.content ?? "",
+        timestamp: stopTimestamp,
+        projectRoot: meta?.projectRoot ?? originRoot,
+        isRealProject: meta?.isRealProject ?? isRealProjectRef.current,
+      });
       if (activeRunIdRef.current === runId) {
         activeRunIdRef.current = null;
         setActiveRunId(null);
       }
-      setSending(false);
-      if (mountedRef.current) setStopping(false);
+      if (mountedRef.current && stillOnOrigin) {
+        setSending(false);
+        setStopping(false);
+      }
     }
   };
 
@@ -980,17 +1734,18 @@ export function AiChatPane({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {isDraggingVideo ? (
+      {isDraggingMedia ? (
         <div
           className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-[var(--radius-md)] border-2 border-dashed p-4 text-center"
           style={{
             borderColor: "var(--accent-crimson-hover)",
-            backgroundColor: "rgba(159, 18, 57, 0.22)",
-            color: "#FFFFFF",
+            backgroundColor:
+              "color-mix(in srgb, var(--accent-crimson-dark) 26%, var(--bg-crust))",
+            color: "var(--text-primary)",
           }}
         >
           <span className="text-xs font-semibold">
-            Drop video to use as reference
+            Drop images to attach or video for reference
           </span>
         </div>
       ) : null}
@@ -1032,6 +1787,8 @@ export function AiChatPane({
       <ChatMessageList
         entries={entries}
         providers={providerItems}
+        imagePreviewUrls={imagePreviewUrls}
+        skillProposals={skillProposals}
         onStarterPrompt={(starter) => {
           setPrompt(starter);
           setFocusNonce((n) => n + 1);
@@ -1040,6 +1797,10 @@ export function AiChatPane({
         onJumpToTime={(secs) => setCurrentTime(secs)}
         onAnswerQuestion={(answer) => void dispatchPrompt(answer)}
         onRetry={(retryText) => void dispatchPrompt(retryText)}
+        onSaveSkillProposal={(id) => void handleResolveSkillProposal(id, true)}
+        onDiscardSkillProposal={(id) =>
+          void handleResolveSkillProposal(id, false)
+        }
       />
 
       <ChatComposer
@@ -1051,6 +1812,10 @@ export function AiChatPane({
         includeSelectedClipContext={includeSelectedClipContext}
         includeTemplatesContext={includeTemplatesContext}
         referenceVideo={referenceVideo}
+        attachedImages={attachedImages}
+        imagePreviewUrls={imagePreviewUrls}
+        uploadingImages={uploadingImages}
+        selectedObject={selectedObject}
         projectRoot={effectiveProjectRoot || undefined}
         extracting={extracting}
         isRunning={isRunning}
@@ -1065,9 +1830,25 @@ export function AiChatPane({
         onToggleTemplates={() => setIncludeTemplatesContext((v) => !v)}
         onAttachReference={() => void handleAttachClick()}
         onRemoveReference={() => setReferenceVideo(null)}
+        onAddImages={(files) => void handleAddImageFiles(files)}
+        onRemoveImage={handleRemoveImage}
+        onClearSelectedObject={clearSelectedObject}
         onSend={() => void dispatchPrompt(prompt)}
         onStop={() => void handleStop()}
       />
+
+      {renderOnboardingModal ? (
+        <OnboardingPreferencesModal
+          open={onboardingModalOpen}
+          initialVideoFormat={projectPreferences?.videoFormat}
+          initialVoiceoverMode={projectPreferences?.voiceoverMode}
+          triggerSource={onboardingTriggerSource}
+          onSave={async (prefs) => {
+            await saveProjectPreferences(prefs);
+          }}
+          onDismiss={closeOnboardingModal}
+        />
+      ) : null}
 
       {signInModal ? (
         <ChatSignInModal

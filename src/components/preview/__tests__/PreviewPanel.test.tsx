@@ -12,6 +12,7 @@ import {
 import { PreviewPanel } from "../PreviewPanel";
 import {
   VideoStage,
+  drawMotionFrame,
   findActiveClipsAtTime,
   resolveActiveClips,
   resolveMotionSource,
@@ -1310,6 +1311,186 @@ describe("ExportModal", () => {
       toBlobSpy.mockRestore();
     }
   });
+
+  it("renders channel-track stripType:'motion' and metaClips motion children in drawMotionFrame and forwards createOverlayDir/cleanupOverlayDir through PreviewPanel", async () => {
+    const channelTrack: Track = {
+      id: "track-ch-5",
+      kind: "channel",
+      name: "Channel 5",
+      muted: false,
+      hidden: false,
+      locked: false,
+      order: 0,
+      channel: 5,
+    };
+    const metaTrack: Track = {
+      id: "track-ch-6",
+      kind: "channel",
+      name: "Channel 6",
+      muted: false,
+      hidden: false,
+      locked: false,
+      order: 1,
+      channel: 6,
+    };
+    const hiddenTrack: Track = {
+      id: "track-hidden",
+      kind: "channel",
+      name: "Hidden",
+      muted: false,
+      hidden: true,
+      locked: false,
+      order: 2,
+      channel: 7,
+    };
+
+    const drawOrder: string[] = [];
+    const motionManifest: ProjectManifest = {
+      ...makeManifest([]),
+      tracks: [channelTrack, metaTrack, hiddenTrack],
+      clips: [
+        makeClip({
+          id: "ch-motion",
+          trackId: "track-ch-5",
+          kind: "channel",
+          stripType: "motion",
+          name: "Channel Title",
+          motionModule: "motion/channel-title.ts",
+          timelineStart: 0,
+          duration: 4,
+        }),
+        makeClip({
+          id: "meta-wrap",
+          trackId: "track-ch-6",
+          kind: "channel",
+          stripType: "meta",
+          name: "Meta Container",
+          timelineStart: 1,
+          duration: 3,
+          metaClips: [
+            makeClip({
+              id: "meta-motion-child",
+              trackId: "track-ch-5",
+              kind: "channel",
+              stripType: "motion",
+              name: "Nested Badge",
+              motionModule: "motion/meta-badge.ts",
+              timelineStart: 0.5,
+              duration: 2,
+            }),
+          ],
+        }),
+        makeClip({
+          id: "hidden-motion",
+          trackId: "track-hidden",
+          kind: "channel",
+          stripType: "motion",
+          name: "Hidden Motion",
+          motionModule: "motion/hidden.ts",
+          timelineStart: 0,
+          duration: 4,
+        }),
+      ],
+    };
+
+    const fillRectCalls: Array<[number, number, number, number]> = [];
+    const fakeCtx = {
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      fillRect: vi.fn((x: number, y: number, w: number, h: number) => {
+        fillRectCalls.push([x, y, w, h]);
+        drawOrder.push(`${x},${y}`);
+      }),
+      globalAlpha: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    const motionSources = {
+      "motion/channel-title.ts":
+        "export function render(ctx) { ctx.fillRect(10, 20, 100, 40); }",
+      "motion/meta-badge.ts":
+        "export function render(ctx) { ctx.fillRect(30, 40, 80, 30); }",
+      "motion/hidden.ts":
+        "export function render(ctx) { ctx.fillRect(999, 999, 50, 50); }",
+    };
+
+    // At t = 2.0s: ch-motion is active (ch 5), meta-wrap localTime=1.0s so meta-motion-child [0.5..2.5) is active (ch 6), hidden-motion is excluded.
+    const diags = drawMotionFrame({
+      ctx: fakeCtx,
+      manifest: motionManifest,
+      time: 2.0,
+      motionSources,
+      drawPlaceholders: false,
+    });
+    expect(diags.map((d) => d.clipId)).toEqual([
+      "ch-motion",
+      "meta-motion-child",
+    ]);
+    expect(diags.every((d) => d.ok)).toBe(true);
+    expect(fillRectCalls).toEqual([
+      [10, 20, 100, 40],
+      [30, 40, 80, 30],
+    ]);
+    expect(drawOrder).toEqual(["10,20", "30,40"]);
+
+    // Verify PreviewPanel forwards custom createOverlayDir / cleanupOverlayDir to ExportModal
+    const customCreate = vi.fn(
+      async (root: string, runId?: string) =>
+        `${root}/.ai-editor/export_overlays/custom_${runId ?? "1"}`
+    );
+    const customCleanup = vi.fn(async () => {});
+    const customWrite = vi.fn(async () => {});
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71, 7, 8])], {
+      type: "image/png",
+    });
+    const toBlobSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((cb) => cb(pngBlob));
+    getContextSpy.mockRestore();
+    getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(fakeCtx);
+    mockExportVideo.mockResolvedValueOnce("/tmp/project/exports/ch.mp4");
+
+    try {
+      const shortChannelManifest: ProjectManifest = {
+        ...motionManifest,
+        fps: 5,
+        clips: [
+          makeClip({
+            id: "ch-short",
+            trackId: "track-ch-5",
+            kind: "channel",
+            stripType: "motion",
+            name: "Channel Title",
+            motionModule: "motion/channel-title.ts",
+            timelineStart: 0,
+            duration: 0.4,
+          }),
+        ],
+      };
+      render(
+        <PreviewPanel
+          manifest={shortChannelManifest}
+          motionSources={motionSources}
+          createOverlayDir={customCreate}
+          writeOverlayFrame={customWrite}
+          cleanupOverlayDir={customCleanup}
+        />
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Export" }));
+      fireEvent.click(screen.getByRole("button", { name: "Start Export" }));
+      await waitFor(() => expect(mockExportVideo).toHaveBeenCalledTimes(1));
+      expect(customCreate).toHaveBeenCalledTimes(1);
+      expect(customWrite).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(customCleanup).toHaveBeenCalledTimes(1));
+    } finally {
+      toBlobSpy.mockRestore();
+    }
+  });
 });
 
 describe("VideoStage Select Object marquee tool (Task 2D)", () => {
@@ -1391,6 +1572,71 @@ describe("VideoStage Select Object marquee tool (Task 2D)", () => {
     fireEvent.mouseUp(window, { clientX: 25, clientY: 25 });
     expect(useEditorStore.getState().selectedClipIds).toEqual([]);
     expect(useEditorStore.getState().selectedObject).toBeNull();
+  });
+
+  it("ignores right-click / middle-click in Select Object mode and releases pointer capture on Escape cancel", () => {
+    loadProject(
+      [
+        makeClip({
+          id: "motion-target",
+          trackId: "track-motion",
+          kind: "motion_gfx",
+          stripType: "motion",
+          name: "Target",
+          timelineStart: 0,
+          duration: 5,
+        }),
+      ],
+      { width: 1920, height: 1080 }
+    );
+    useEditorStore.getState().setToolMode("box_select");
+    render(<VideoStage />);
+
+    const canvas = screen.getByTestId("preview-canvas") as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 960,
+        bottom: 540,
+        width: 960,
+        height: 540,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const setCaptureSpy = vi.fn();
+    const releaseCaptureSpy = vi.fn();
+    const hasCaptureSpy = vi.fn(() => true);
+    canvas.setPointerCapture = setCaptureSpy;
+    canvas.releasePointerCapture = releaseCaptureSpy;
+    canvas.hasPointerCapture = hasCaptureSpy;
+
+    // Right-click and middle-click must NOT start a marquee
+    fireEvent.mouseDown(canvas, { button: 2, clientX: 200, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 400, clientY: 300 });
+    expect(screen.queryByTestId("preview-marquee-box")).not.toBeInTheDocument();
+
+    fireEvent.mouseDown(canvas, { button: 1, clientX: 200, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 400, clientY: 300 });
+    expect(screen.queryByTestId("preview-marquee-box")).not.toBeInTheDocument();
+
+    // Primary-button pointerdown captures pointer; Escape cancels and releases capture
+    const ptrDown = new MouseEvent("pointerdown", {
+      bubbles: true,
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+    });
+    Object.defineProperty(ptrDown, "pointerId", { value: 7 });
+    fireEvent(canvas, ptrDown);
+    expect(setCaptureSpy).toHaveBeenCalledWith(7);
+    expect(screen.getByTestId("preview-marquee-box")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("preview-marquee-box")).not.toBeInTheDocument();
+    expect(releaseCaptureSpy).toHaveBeenCalledWith(7);
   });
 });
 

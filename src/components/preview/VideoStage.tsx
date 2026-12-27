@@ -427,6 +427,95 @@ function drawMotionPlaceholder(
   }
 }
 
+interface ActiveMotionDrawItem {
+  clip: Clip;
+  localTime: number;
+  channel: number;
+  nestedChannel: number;
+  orderIndex: number;
+  parentOpacity: number;
+}
+
+/**
+ * Collect all active visible motion strips at `time` (including `channel`-track
+ * strips with `stripType === "motion"` and motion children nested inside
+ * visible `meta` strips), sorted bottom-to-top in compositor channel order.
+ */
+export function collectActiveMotionClipsAtTime(
+  manifest: ProjectManifest,
+  time: number
+): ActiveMotionDrawItem[] {
+  const tracksById = new Map(manifest.tracks.map((t) => [t.id, t] as const));
+  const results: ActiveMotionDrawItem[] = [];
+  let orderCounter = 0;
+
+  const visit = (
+    clips: readonly Clip[],
+    evalTime: number,
+    parentHidden: boolean,
+    parentChannel: number | null,
+    parentOpacity: number,
+    visiting: Set<string>
+  ) => {
+    for (const clip of clips) {
+      if (!clip || typeof clip !== "object") continue;
+      if (!Number.isFinite(clip.duration) || clip.duration <= 0) continue;
+      if (evalTime < clip.timelineStart || evalTime >= clip.timelineStart + clip.duration) {
+        continue;
+      }
+      const hidden = parentHidden || isClipOnHiddenTrack(clip, manifest);
+      if (hidden) continue;
+
+      const track = tracksById.get(clip.trackId);
+      const ownChannel = track ? channelOfTrack(track, manifest.tracks) : 0;
+      const effectiveChannel = parentChannel ?? ownChannel;
+      const nestedChannel = parentChannel !== null ? ownChannel : 0;
+      const localTime = clamp(evalTime - clip.timelineStart, 0, clip.duration);
+      const st = stripTypeOf(clip);
+
+      if (st === "motion" || clip.kind === "motion_gfx") {
+        results.push({
+          clip,
+          localTime,
+          channel: effectiveChannel,
+          nestedChannel,
+          orderIndex: orderCounter++,
+          parentOpacity,
+        });
+      } else if (
+        st === "meta" &&
+        Array.isArray(clip.metaClips) &&
+        !visiting.has(clip.id)
+      ) {
+        const metaResolved = resolveClipStateAtTime(clip, localTime);
+        const metaOpacity = clamp(metaResolved.transform.opacity, 0, 1);
+        visiting.add(clip.id);
+        visit(
+          clip.metaClips,
+          localTime,
+          hidden,
+          effectiveChannel,
+          parentOpacity * metaOpacity,
+          visiting
+        );
+        visiting.delete(clip.id);
+      }
+    }
+  };
+
+  visit(manifest.clips, time, false, null, 1, new Set());
+
+  results.sort((a, b) => {
+    if (a.channel !== b.channel) return a.channel - b.channel;
+    if (a.nestedChannel !== b.nestedChannel) {
+      return a.nestedChannel - b.nestedChannel;
+    }
+    return a.orderIndex - b.orderIndex;
+  });
+
+  return results;
+}
+
 /**
  * Clear and render one compositor overlay frame (motion graphics, safe zones
  * and selection outline) at `time` on the supplied Canvas2D context.
@@ -467,13 +556,9 @@ export function drawMotionFrame(
   const activeClips = resolveActiveClips(manifest.clips, time).filter(
     (clip) => !isClipOnHiddenTrack(clip, manifest)
   );
-  const motionClips = activeClips.filter((clip) => clip.kind === "motion_gfx");
+  const motionItems = collectActiveMotionClipsAtTime(manifest, time);
 
-  for (const clip of motionClips) {
-    const localTime = Math.max(
-      0,
-      Math.min(clip.duration, time - clip.timelineStart)
-    );
+  for (const { clip, localTime, parentOpacity } of motionItems) {
     const resolved = resolveClipStateAtTime(clip, localTime);
     const transform = {
       x: Number.isFinite(resolved.transform.x) ? resolved.transform.x : 0,
@@ -484,7 +569,7 @@ export function drawMotionFrame(
       rotation: Number.isFinite(resolved.transform.rotation)
         ? resolved.transform.rotation
         : 0,
-      opacity: clamp(resolved.transform.opacity, 0, 1),
+      opacity: clamp(resolved.transform.opacity, 0, 1) * clamp(parentOpacity, 0, 1),
     };
     const source = resolveMotionSource(clip, motionSources, manifest);
     const modulePath = clip.motionModule ?? "";
@@ -1122,6 +1207,8 @@ export function VideoStage({
     currentClientY: number;
     stageRect: StageViewportRect;
     mode: "pointer" | "mouse";
+    pointerId?: number;
+    element: HTMLCanvasElement;
   } | null>(null);
   const marqueeListenersRef = useRef<{
     move: (event: MouseEvent) => void;
@@ -1766,8 +1853,35 @@ export function VideoStage({
     marqueeListenersRef.current = null;
   };
 
+  const releaseMarqueeCapture = (
+    marquee: {
+      mode: "pointer" | "mouse";
+      pointerId?: number;
+      element: HTMLCanvasElement;
+    } | null
+  ) => {
+    if (!marquee || marquee.mode !== "pointer" || typeof marquee.pointerId !== "number") {
+      return;
+    }
+    try {
+      const el = marquee.element;
+      if (typeof el.releasePointerCapture === "function") {
+        if (
+          typeof el.hasPointerCapture !== "function" ||
+          el.hasPointerCapture(marquee.pointerId)
+        ) {
+          el.releasePointerCapture(marquee.pointerId);
+        }
+      }
+    } catch {
+      // pointer capture release is best-effort
+    }
+  };
+
   const cancelMarquee = () => {
+    const active = marqueeRef.current;
     marqueeRef.current = null;
+    releaseMarqueeCapture(active);
     setMarqueeBox(null);
     detachMarqueeListeners();
   };
@@ -1799,6 +1913,7 @@ export function VideoStage({
   const finishMarquee = (rawClientX?: number, rawClientY?: number) => {
     const m = marqueeRef.current;
     marqueeRef.current = null;
+    releaseMarqueeCapture(m);
     setMarqueeBox(null);
     detachMarqueeListeners();
     if (!m || !manifest) return;
@@ -1883,6 +1998,8 @@ export function VideoStage({
       currentClientY: clientY,
       stageRect,
       mode,
+      pointerId,
+      element,
     };
     setMarqueeBox({
       left: Math.max(0, clientX - stageRect.left),
@@ -2073,6 +2190,7 @@ export function VideoStage({
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (isBoxSelectMode) {
+      if (event.button !== 0) return;
       startMarquee(
         event.clientX,
         event.clientY,
@@ -2091,6 +2209,7 @@ export function VideoStage({
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (isBoxSelectMode) {
+      if (event.button !== 0) return;
       startMarquee(event.clientX, event.clientY, canvas, "mouse");
       return;
     }

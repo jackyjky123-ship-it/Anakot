@@ -132,11 +132,19 @@ describe("OnboardingPreferencesModal & first footage import trigger (Task 2F)", 
       await screen.findByTestId("onboarding-preferences-modal")
     ).toBeInTheDocument();
 
-    // Default selections are 16:9 and generated TTS
+    // Default selections are 16:9 and generated TTS, exposed via accessible radiogroups,
+    // and opening moves keyboard focus inside the dialog.
+    expect(
+      screen.getByRole("radiogroup", { name: /1\. Video format/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("radiogroup", { name: /2\. Voiceover mode/i })
+    ).toBeInTheDocument();
     expect(screen.getByTestId("onboarding-format-16-9")).toHaveAttribute(
       "aria-checked",
       "true"
     );
+    expect(screen.getByTestId("onboarding-format-16-9")).toHaveFocus();
     expect(screen.getByTestId("onboarding-voice-tts")).toHaveAttribute(
       "aria-checked",
       "true"

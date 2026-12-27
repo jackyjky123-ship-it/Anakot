@@ -131,20 +131,28 @@ function formatError(error: unknown): string {
 function collectVisibleMotionClips(
   manifest: ProjectManifest,
   clips: readonly Clip[] = manifest.clips,
-  parentHidden = false
+  parentHidden = false,
+  visiting: Set<string> = new Set()
 ): Clip[] {
   const result: Clip[] = [];
   for (const clip of clips) {
+    if (!clip || typeof clip !== "object") continue;
     if (!Number.isFinite(clip.duration) || clip.duration <= 0) continue;
     const hidden = parentHidden || isClipOnHiddenTrack(clip, manifest);
     if (hidden) continue;
     const st = stripTypeOf(clip);
     if (st === "motion" || clip.kind === "motion_gfx") {
       result.push(clip);
-    } else if (st === "meta" && Array.isArray(clip.metaClips)) {
+    } else if (
+      st === "meta" &&
+      Array.isArray(clip.metaClips) &&
+      !visiting.has(clip.id)
+    ) {
+      visiting.add(clip.id);
       result.push(
-        ...collectVisibleMotionClips(manifest, clip.metaClips, hidden)
+        ...collectVisibleMotionClips(manifest, clip.metaClips, hidden, visiting)
       );
+      visiting.delete(clip.id);
     }
   }
   return result;

@@ -1625,4 +1625,154 @@ describe("AiChatPane", () => {
       await screen.findByTestId("learned-skill-discarded-prop-2")
     ).toHaveTextContent("Discarded proposal.");
   });
+
+  it("isolates in-flight runs, image uploads, and skill proposals on project switch and persists terminal turns to the originating projectRoot", async () => {
+    const user = userEvent.setup();
+    let resolveStaleImage!: (att: {
+      id: string;
+      fileName: string;
+      relativePath: string;
+      absolutePath: string;
+      mimeType: string;
+      sizeBytes: number;
+      createdAt: string;
+    }) => void;
+    mockedSaveChatAttachment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleImage = resolve;
+        })
+    );
+    mockedListLearnedSkillProposals.mockResolvedValue([
+      {
+        id: "prop-stale-a",
+        runId: "run-proj-a",
+        title: "Stale Project A Skill",
+        summary: "Must not leak into Project B",
+        kind: "workflow",
+      },
+    ]);
+    mockedAgentSendPrompt.mockResolvedValueOnce("run-proj-a");
+
+    render(<AiChatPane />);
+    await waitFor(() => expect(mockedOnAgentChatEvent).toHaveBeenCalled());
+
+    // Start run in Project A (/tmp/proj)
+    await user.type(screen.getByLabelText("Prompt"), "Edit Project A");
+    await user.click(screen.getByRole("button", { name: /send prompt/i }));
+    await waitFor(() => expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1));
+
+    // Also kick off an image upload in Project A that stays pending across the switch
+    const imageInput = screen.getByTestId("chat-image-input") as HTMLInputElement;
+    const staleImg = new File([new Uint8Array([137, 80, 78, 71])], "stale.png", {
+      type: "image/png",
+    });
+    fireEvent.change(imageInput, { target: { files: [staleImg] } });
+    await waitFor(() => expect(mockedSaveChatAttachment).toHaveBeenCalledTimes(1));
+
+    // Switch to Project B (/tmp/proj-b) while run-proj-a and stale image upload are in flight
+    const manifestB: ProjectManifest = {
+      ...createManifest(),
+      id: "proj-2",
+      name: "Project B",
+      rootDir: "/tmp/proj-b",
+    };
+    act(() => {
+      useEditorStore.getState().loadProject(manifestB);
+    });
+
+    // Project B UI resets cleanly (no Stop button, no Project A messages)
+    await waitFor(() => {
+      expect(screen.queryByText("Edit Project A")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /stop agent run/i })
+      ).not.toBeInTheDocument();
+    });
+
+    // Project A's in-flight run emits delta + completed AFTER switching to Project B
+    act(() => {
+      chatEventHandler?.({
+        runId: "run-proj-a",
+        providerId: "claude",
+        kind: "delta",
+        text: "Finished Project A edit",
+        timestamp: "2026-12-27T01:00:00Z",
+      });
+      chatEventHandler?.({
+        runId: "run-proj-a",
+        providerId: "claude",
+        kind: "completed",
+        timestamp: "2026-12-27T01:00:01Z",
+      });
+    });
+
+    // Resolve Project A's stale image upload AFTER switching to Project B
+    act(() => {
+      resolveStaleImage({
+        id: "att-stale-a",
+        fileName: "stale.png",
+        relativePath: ".ai-editor/attachments/stale.png",
+        absolutePath: "/tmp/proj/.ai-editor/attachments/stale.png",
+        mimeType: "image/png",
+        sizeBytes: 64,
+        createdAt: "2026-12-27T01:00:01Z",
+      });
+    });
+
+    await waitFor(() => {
+      // Terminal turn MUST be persisted to Project A (/tmp/proj), NEVER Project B (/tmp/proj-b)!
+      const assistantAppendCalls = mockedAppendAgentHistory.mock.calls.filter(
+        ([, entry]) => entry.role === "assistant" && entry.runId === "run-proj-a"
+      );
+      expect(assistantAppendCalls).toHaveLength(1);
+      expect(assistantAppendCalls[0][0]).toBe("/tmp/proj");
+      expect(assistantAppendCalls[0][1].content).toBe("Finished Project A edit");
+    });
+
+    // Nothing from Project A leaked into Project B's UI or history
+    expect(
+      screen.queryByText("Finished Project A edit")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Stale Project A Skill")
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-pending-images")).not.toBeInTheDocument();
+    expect(
+      mockedAppendAgentHistory.mock.calls.some(([root]) => root === "/tmp/proj-b")
+    ).toBe(false);
+  });
+
+  it("prevents concurrent double-submit while loadProjectPreferences is still pending", async () => {
+    const user = userEvent.setup();
+    let resolvePrefs!: (prefs: ProjectPreferences) => void;
+    mockedReadProjectPreferences.mockImplementation(
+      () =>
+        new Promise<ProjectPreferences>((resolve) => {
+          resolvePrefs = resolve;
+        })
+    );
+
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    await user.type(textarea, "Quick double submit");
+    const sendBtn = screen.getByRole("button", { name: /send prompt/i });
+
+    // Trigger two rapid clicks synchronously before readProjectPreferences resolves
+    fireEvent.click(sendBtn);
+    fireEvent.click(sendBtn);
+
+    act(() => {
+      resolvePrefs({
+        videoFormat: "16:9",
+        voiceoverMode: "tts",
+        onboardingCompleted: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByTestId("transcript-user-row")).toHaveLength(1);
+  });
 });

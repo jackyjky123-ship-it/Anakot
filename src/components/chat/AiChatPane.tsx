@@ -765,6 +765,7 @@ export function AiChatPane({
 
   const handleAddImageFiles = async (files: File[]) => {
     if (files.length === 0) return;
+    const originRoot = effectiveProjectRootRef.current.trim();
     setAttachmentError(null);
 
     const remaining = CHAT_IMAGE_MAX_COUNT - attachedImages.length;
@@ -790,6 +791,9 @@ export function AiChatPane({
 
     try {
       for (const file of filesToProcess) {
+        if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+          return;
+        }
         const { fileName, ext } = normalizeImageFileName(file);
         if (!ALLOWED_IMAGE_EXT_SET.has(ext)) {
           errors.push(
@@ -807,17 +811,19 @@ export function AiChatPane({
         }
         try {
           const dataUrl = await readFileAsDataUrl(file);
+          if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
           const commaIndex = dataUrl.indexOf(",");
           const base64 =
             commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
           if (typeof saveChatAttachment !== "function") {
             throw new Error("Image attachment service is unavailable.");
           }
-          const saved = await saveChatAttachment(
-            effectiveProjectRoot,
-            fileName,
-            base64
-          );
+          const saved = await saveChatAttachment(originRoot, fileName, base64);
+          if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
           added.push(saved);
           previews[saved.id] = dataUrl;
         } catch (err) {
@@ -827,7 +833,9 @@ export function AiChatPane({
         }
       }
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
       if (added.length > 0) {
         setAttachedImages((prev) =>
           [...prev, ...added].slice(0, CHAT_IMAGE_MAX_COUNT)
@@ -838,7 +846,9 @@ export function AiChatPane({
         setAttachmentError(errors.join(" "));
       }
     } finally {
-      if (mountedRef.current) setUploadingImages(false);
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
+        setUploadingImages(false);
+      }
     }
   };
 
@@ -848,19 +858,26 @@ export function AiChatPane({
   };
 
   const handleReferencePath = async (path: string) => {
+    const originRoot = effectiveProjectRootRef.current.trim();
     setAttachmentError(null);
     setExtracting(true);
     try {
-      const info = await extractReferenceVideo(effectiveProjectRoot, path);
-      if (!mountedRef.current) return;
+      const info = await extractReferenceVideo(originRoot, path);
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
       setReferenceVideo(info);
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== originRoot) {
+        return;
+      }
       setAttachmentError(
         `Could not extract reference video: ${toErrorMessage(error)}`
       );
     } finally {
-      if (mountedRef.current) setExtracting(false);
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
+        setExtracting(false);
+      }
     }
   };
 
@@ -950,6 +967,7 @@ export function AiChatPane({
   const isRealProjectRef = useRef(isRealProject);
   isRealProjectRef.current = isRealProject;
 
+  const dispatchingRef = useRef(false);
   const activeRunIdRef = useRef<string | null>(null);
   const activeRunProviderRef = useRef<AiProviderId>("claude");
   const runPromptsRef = useRef<Map<string, string>>(new Map());
@@ -962,6 +980,8 @@ export function AiChatPane({
         model?: string;
         content: string;
         assistantEntryId?: string;
+        projectRoot: string;
+        isRealProject: boolean;
       }
     >
   >(new Map());
@@ -971,13 +991,26 @@ export function AiChatPane({
   const persistedAssistantRunsRef = useRef<Set<string>>(new Set());
 
   // Hydrate shared conversation history and project preferences when the active project changes.
+  // Detaches active UI run state while preserving runMetaRef/allowedRunIdsRef so any
+  // background run still persists its terminal turn to its originating projectRoot.
   useEffect(() => {
     let cancelled = false;
+    activeRunIdRef.current = null;
+    dispatchingRef.current = false;
+    pendingOnboardingPromptRef.current = null;
+    setActiveRunId(null);
+    setSending(false);
+    setStopping(false);
+    setUploadingImages(false);
+    setExtracting(false);
+    setWaitingForOnboarding(false);
     setEntries([]);
     setSkillProposals([]);
     setAttachedImages([]);
+    setImagePreviewUrls({});
+    setReferenceVideo(null);
     setAttachmentError(null);
-    persistedAssistantRunsRef.current.clear();
+    setComposerError(null);
 
     if (!isRealProject) return;
 
@@ -986,7 +1019,13 @@ export function AiChatPane({
     if (typeof readAgentHistory !== "function") return;
     void readAgentHistory(effectiveProjectRoot)
       .then((history) => {
-        if (cancelled || !mountedRef.current) return;
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          effectiveProjectRootRef.current.trim() !== effectiveProjectRoot.trim()
+        ) {
+          return;
+        }
         if (!Array.isArray(history)) return;
         const usedIds = new Set<string>();
         const hydrated = history
@@ -1014,20 +1053,25 @@ export function AiChatPane({
         errorText?: string;
         entryId?: string;
         timestamp?: string;
+        projectRoot?: string;
+        isRealProject?: boolean;
       }
     ) => {
       if (persistedAssistantRunsRef.current.has(runId)) return;
       persistedAssistantRunsRef.current.add(runId);
 
-      const root = effectiveProjectRootRef.current.trim();
+      const meta = runMetaRef.current.get(runId);
+      // Always persist to the run's originating projectRoot, never to a newly switched project.
+      const root = (options?.projectRoot ?? meta?.projectRoot ?? "").trim();
+      const shouldPersist =
+        options?.isRealProject ?? meta?.isRealProject ?? false;
       if (
         !root ||
-        !isRealProjectRef.current ||
+        !shouldPersist ||
         typeof appendAgentHistory !== "function"
       ) {
         return;
       }
-      const meta = runMetaRef.current.get(runId);
       const historyEntry: AgentHistoryEntry = {
         id: options?.entryId ?? meta?.assistantEntryId ?? nextId("assistant"),
         runId,
@@ -1048,37 +1092,48 @@ export function AiChatPane({
     []
   );
 
-  const refreshLearnedSkillProposals = useCallback(async () => {
-    const root = effectiveProjectRootRef.current.trim();
-    if (
-      !root ||
-      !isRealProjectRef.current ||
-      typeof listLearnedSkillProposals !== "function"
-    ) {
-      return;
-    }
-    try {
-      const list = await listLearnedSkillProposals(root);
-      if (!mountedRef.current || !Array.isArray(list) || list.length === 0) {
+  const refreshLearnedSkillProposals = useCallback(
+    async (originRoot?: string) => {
+      const root = (originRoot ?? effectiveProjectRootRef.current).trim();
+      if (
+        !root ||
+        effectiveProjectRootRef.current.trim() !== root ||
+        !isRealProjectRef.current ||
+        typeof listLearnedSkillProposals !== "function"
+      ) {
         return;
       }
-      setSkillProposals((prev) => {
-        const existingById = new Map(prev.map((item) => [item.proposal.id, item]));
-        const next = [...prev];
-        for (const proposal of list) {
-          if (!proposal || typeof proposal.id !== "string" || !proposal.id) {
-            continue;
-          }
-          if (!existingById.has(proposal.id)) {
-            next.push({ proposal });
-          }
+      try {
+        const list = await listLearnedSkillProposals(root);
+        if (
+          !mountedRef.current ||
+          effectiveProjectRootRef.current.trim() !== root ||
+          !Array.isArray(list) ||
+          list.length === 0
+        ) {
+          return;
         }
-        return next;
-      });
-    } catch {
-      // Non-blocking: failure to check proposals never interrupts chat.
-    }
-  }, []);
+        setSkillProposals((prev) => {
+          const existingById = new Map(
+            prev.map((item) => [item.proposal.id, item])
+          );
+          const next = [...prev];
+          for (const proposal of list) {
+            if (!proposal || typeof proposal.id !== "string" || !proposal.id) {
+              continue;
+            }
+            if (!existingById.has(proposal.id)) {
+              next.push({ proposal });
+            }
+          }
+          return next;
+        });
+      } catch {
+        // Non-blocking: failure to check proposals never interrupts chat.
+      }
+    },
+    []
+  );
 
   const handleResolveSkillProposal = async (
     proposalId: string,
@@ -1099,7 +1154,9 @@ export function AiChatPane({
         proposalId,
         accept
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== root) {
+        return;
+      }
       setSkillProposals((prev) =>
         prev.map((item) =>
           item.proposal.id === proposalId
@@ -1114,7 +1171,9 @@ export function AiChatPane({
         )
       );
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || effectiveProjectRootRef.current.trim() !== root) {
+        return;
+      }
       setSkillProposals((prev) =>
         prev.map((item) =>
           item.proposal.id === proposalId
@@ -1132,8 +1191,11 @@ export function AiChatPane({
       if (finishedRunIdsRef.current.has(event.runId)) return;
 
       const meta = runMetaRef.current.get(event.runId);
+      const isCurrentProject =
+        !meta || meta.projectRoot === effectiveProjectRootRef.current.trim();
 
       const updateAssistant = (updater: (entry: ChatEntry) => ChatEntry) => {
+        if (!isCurrentProject) return;
         setEntries((previous) => {
           const index = previous.findIndex(
             (entry) => entry.kind === "assistant" && entry.runId === event.runId
@@ -1240,8 +1302,12 @@ export function AiChatPane({
             model: meta?.model,
             content: finalContent,
             timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
           });
-          void refreshLearnedSkillProposals();
+          if (isCurrentProject) {
+            void refreshLearnedSkillProposals(meta?.projectRoot);
+          }
           break;
         }
         case "error": {
@@ -1261,6 +1327,8 @@ export function AiChatPane({
             content: meta?.content ?? "",
             errorText,
             timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
           });
           break;
         }
@@ -1272,6 +1340,8 @@ export function AiChatPane({
             model: meta?.model,
             content: meta?.content ?? "",
             timestamp: event.timestamp,
+            projectRoot: meta?.projectRoot,
+            isRealProject: meta?.isRealProject,
           });
           break;
       }
@@ -1317,191 +1387,230 @@ export function AiChatPane({
     ) => {
       const text = rawText.trim();
       const latestManifest = useEditorStore.getState().manifest;
-      if (!text || !latestManifest || isRunning) return;
-
-      // Intercept first chat send on real projects when onboarding is incomplete.
-      if (!opts?.skipOnboardingCheck && isRealProject) {
-        const prefs =
-          projectPreferencesLoaded &&
-          projectPreferencesRoot === effectiveProjectRoot
-            ? projectPreferences
-            : await loadProjectPreferences(effectiveProjectRoot);
-        if (!mountedRef.current) return;
-        if (prefs && !prefs.onboardingCompleted) {
-          pendingOnboardingPromptRef.current = text;
-          setWaitingForOnboarding(true);
-          requestOnboarding("chat");
-          return;
-        }
+      if (
+        dispatchingRef.current ||
+        activeRunIdRef.current !== null ||
+        !text ||
+        !latestManifest ||
+        isRunning
+      ) {
+        return;
       }
 
-      const runId = nextId("run");
-      const targetProvider = selectedProviderId;
-      const modelToSend = selectedModelId.trim() || undefined;
-      const referenceSnapshot = referenceVideo ?? undefined;
-      const imagesSnapshot = [...attachedImages];
-      const selectedObjectSnapshot = selectedObject ?? undefined;
-      const customPath = customPaths[targetProvider]?.trim() || undefined;
-      const userTimestamp = new Date().toISOString();
-      const userEntryId = nextId("user");
-      const assistantEntryId = nextId("assistant");
-
-      const request: AgentPromptRequest = {
-        runId,
-        providerId: targetProvider,
-        projectRoot: effectiveProjectRoot,
-        prompt: text,
-        manifest: latestManifest,
-        playheadTime: currentTime,
-        selectedClipIds: [...selectedClipIds],
-        includePlayheadContext,
-        includeSelectedClipContext,
-        includeTemplatesContext,
-        ...(referenceSnapshot ? { referenceVideo: referenceSnapshot } : {}),
-        ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
-        ...(selectedObjectSnapshot
-          ? { selectedObject: selectedObjectSnapshot }
-          : {}),
-        ...(customPath ? { customBinaryPath: customPath } : {}),
-        ...(modelToSend ? { model: modelToSend } : {}),
-      };
-
-      setComposerError(null);
-      setPrompt("");
-      setAttachedImages([]);
-      runPromptsRef.current.set(runId, text);
-      runMetaRef.current.set(runId, {
-        prompt: text,
-        providerId: targetProvider,
-        model: modelToSend,
-        content: "",
-        assistantEntryId,
-      });
-      allowedRunIdsRef.current.add(runId);
-      activeRunProviderRef.current = targetProvider;
-      activeRunIdRef.current = runId;
-      setActiveRunId(runId);
-      setSending(true);
-      useAgentActivityStore
-        .getState()
-        .beginRun({ runId, providerId: targetProvider, prompt: text });
-
-      setEntries((previous) => [
-        ...previous,
-        {
-          id: userEntryId,
-          kind: "user",
-          runId,
-          providerId: targetProvider,
-          ...(modelToSend ? { model: modelToSend } : {}),
-          content: text,
-          timestamp: userTimestamp,
-          referenceVideo: referenceSnapshot,
-          ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
-          ...(selectedObjectSnapshot
-            ? { selectedObject: selectedObjectSnapshot }
-            : {}),
-        },
-      ]);
-
-      // Persist user turn BEFORE dispatching so Rust's CONVERSATION.md sees it.
-      if (isRealProject && typeof appendAgentHistory === "function") {
-        const userHistoryEntry: AgentHistoryEntry = {
-          id: userEntryId,
-          runId,
-          role: "user",
-          content: text,
-          providerId: targetProvider,
-          ...(modelToSend ? { model: modelToSend } : {}),
-          ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
-          ...(selectedObjectSnapshot
-            ? { selectedObject: selectedObjectSnapshot }
-            : {}),
-          ...(referenceSnapshot
-            ? { referenceVideoName: referenceSnapshot.fileName }
-            : {}),
-          timestamp: userTimestamp,
-        };
-        try {
-          await appendAgentHistory(effectiveProjectRoot, userHistoryEntry);
-        } catch {
-          // History write failure should not block dispatching the prompt.
-        }
-        if (!mountedRef.current) return;
-      }
+      dispatchingRef.current = true;
+      const originRoot = effectiveProjectRoot.trim();
+      const originIsReal = isRealProject;
 
       try {
-        const resolvedRunId = await agentSendPrompt(request);
-        if (!mountedRef.current) return;
-        const responseRunId =
-          typeof resolvedRunId === "string" && resolvedRunId.trim().length > 0
-            ? resolvedRunId
-            : runId;
-        runPromptsRef.current.set(responseRunId, text);
-        allowedRunIdsRef.current.add(responseRunId);
-        if (responseRunId !== runId) {
-          const existingMeta = runMetaRef.current.get(runId);
-          if (existingMeta) {
-            runMetaRef.current.set(responseRunId, existingMeta);
+        // Intercept first chat send on real projects when onboarding is incomplete.
+        if (!opts?.skipOnboardingCheck && originIsReal) {
+          const prefs =
+            projectPreferencesLoaded &&
+            projectPreferencesRoot === effectiveProjectRoot
+              ? projectPreferences
+              : await loadProjectPreferences(effectiveProjectRoot);
+          if (
+            !mountedRef.current ||
+            effectiveProjectRootRef.current.trim() !== originRoot
+          ) {
+            return;
           }
-          useAgentActivityStore.getState().remapRunId(runId, responseRunId);
+          if (prefs && !prefs.onboardingCompleted) {
+            pendingOnboardingPromptRef.current = text;
+            setWaitingForOnboarding(true);
+            requestOnboarding("chat");
+            return;
+          }
         }
 
-        if (stoppedRunIdsRef.current.has(runId)) {
-          stoppedRunIdsRef.current.add(responseRunId);
-          finishedRunIdsRef.current.add(responseRunId);
-        } else if (!finishedRunIdsRef.current.has(responseRunId)) {
-          activeRunIdRef.current = responseRunId;
-          setActiveRunId(responseRunId);
-        } else if (
-          activeRunIdRef.current === runId ||
-          activeRunIdRef.current === responseRunId
-        ) {
-          activeRunIdRef.current = null;
-          setActiveRunId(null);
-        }
-        setSending(false);
-      } catch (error) {
-        if (!mountedRef.current) return;
-        const message = toErrorMessage(error);
-        const errorText = `Could not start agent: ${message}`;
-        const errTimestamp = new Date().toISOString();
-        useAgentActivityStore
-          .getState()
-          .failRun(runId, targetProvider, message);
-        setComposerError(errorText);
-        setEntries((previous) => [
-          ...previous,
-          {
-            id: assistantEntryId,
-            kind: "assistant",
-            runId,
-            providerId: targetProvider,
-            ...(modelToSend ? { model: modelToSend } : {}),
-            content: "",
-            timestamp: errTimestamp,
-            status: "error",
-            errorText,
-            retryPrompt: text,
-            tools: [],
-            filePaths: [],
-          },
-        ]);
-        finishedRunIdsRef.current.add(runId);
-        persistAssistantTurn(runId, "error", {
-          entryId: assistantEntryId,
+        const runId = nextId("run");
+        const targetProvider = selectedProviderId;
+        const modelToSend = selectedModelId.trim() || undefined;
+        const referenceSnapshot = referenceVideo ?? undefined;
+        const imagesSnapshot = [...attachedImages];
+        const selectedObjectSnapshot = selectedObject ?? undefined;
+        const customPath = customPaths[targetProvider]?.trim() || undefined;
+        const userTimestamp = new Date().toISOString();
+        const userEntryId = nextId("user");
+        const assistantEntryId = nextId("assistant");
+
+        const request: AgentPromptRequest = {
+          runId,
+          providerId: targetProvider,
+          projectRoot: originRoot,
+          prompt: text,
+          manifest: latestManifest,
+          playheadTime: currentTime,
+          selectedClipIds: [...selectedClipIds],
+          includePlayheadContext,
+          includeSelectedClipContext,
+          includeTemplatesContext,
+          ...(referenceSnapshot ? { referenceVideo: referenceSnapshot } : {}),
+          ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+          ...(selectedObjectSnapshot
+            ? { selectedObject: selectedObjectSnapshot }
+            : {}),
+          ...(customPath ? { customBinaryPath: customPath } : {}),
+          ...(modelToSend ? { model: modelToSend } : {}),
+        };
+
+        setComposerError(null);
+        setPrompt("");
+        setAttachedImages([]);
+        runPromptsRef.current.set(runId, text);
+        runMetaRef.current.set(runId, {
+          prompt: text,
           providerId: targetProvider,
           model: modelToSend,
           content: "",
-          errorText,
-          timestamp: errTimestamp,
+          assistantEntryId,
+          projectRoot: originRoot,
+          isRealProject: originIsReal,
         });
-        if (activeRunIdRef.current === runId) {
-          activeRunIdRef.current = null;
-          setActiveRunId(null);
+        allowedRunIdsRef.current.add(runId);
+        activeRunProviderRef.current = targetProvider;
+        activeRunIdRef.current = runId;
+        setActiveRunId(runId);
+        setSending(true);
+        useAgentActivityStore
+          .getState()
+          .beginRun({ runId, providerId: targetProvider, prompt: text });
+
+        setEntries((previous) => [
+          ...previous,
+          {
+            id: userEntryId,
+            kind: "user",
+            runId,
+            providerId: targetProvider,
+            ...(modelToSend ? { model: modelToSend } : {}),
+            content: text,
+            timestamp: userTimestamp,
+            referenceVideo: referenceSnapshot,
+            ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+            ...(selectedObjectSnapshot
+              ? { selectedObject: selectedObjectSnapshot }
+              : {}),
+          },
+        ]);
+
+        // Persist user turn BEFORE dispatching so Rust's CONVERSATION.md sees it.
+        if (originIsReal && typeof appendAgentHistory === "function") {
+          const userHistoryEntry: AgentHistoryEntry = {
+            id: userEntryId,
+            runId,
+            role: "user",
+            content: text,
+            providerId: targetProvider,
+            ...(modelToSend ? { model: modelToSend } : {}),
+            ...(imagesSnapshot.length > 0 ? { images: imagesSnapshot } : {}),
+            ...(selectedObjectSnapshot
+              ? { selectedObject: selectedObjectSnapshot }
+              : {}),
+            ...(referenceSnapshot
+              ? { referenceVideoName: referenceSnapshot.fileName }
+              : {}),
+            timestamp: userTimestamp,
+          };
+          try {
+            await appendAgentHistory(originRoot, userHistoryEntry);
+          } catch {
+            // History write failure should not block dispatching the prompt.
+          }
+          if (
+            !mountedRef.current ||
+            effectiveProjectRootRef.current.trim() !== originRoot
+          ) {
+            return;
+          }
         }
-        setSending(false);
-        setPrompt((current) => (current.trim().length > 0 ? current : text));
+
+        try {
+          const resolvedRunId = await agentSendPrompt(request);
+          if (!mountedRef.current) return;
+          const responseRunId =
+            typeof resolvedRunId === "string" && resolvedRunId.trim().length > 0
+              ? resolvedRunId
+              : runId;
+          runPromptsRef.current.set(responseRunId, text);
+          allowedRunIdsRef.current.add(responseRunId);
+          if (responseRunId !== runId) {
+            const existingMeta = runMetaRef.current.get(runId);
+            if (existingMeta) {
+              runMetaRef.current.set(responseRunId, existingMeta);
+            }
+            useAgentActivityStore.getState().remapRunId(runId, responseRunId);
+          }
+
+          const stillOnOriginProject =
+            effectiveProjectRootRef.current.trim() === originRoot;
+          if (!stillOnOriginProject) {
+            return;
+          }
+
+          if (stoppedRunIdsRef.current.has(runId)) {
+            stoppedRunIdsRef.current.add(responseRunId);
+            finishedRunIdsRef.current.add(responseRunId);
+          } else if (!finishedRunIdsRef.current.has(responseRunId)) {
+            activeRunIdRef.current = responseRunId;
+            setActiveRunId(responseRunId);
+          } else if (
+            activeRunIdRef.current === runId ||
+            activeRunIdRef.current === responseRunId
+          ) {
+            activeRunIdRef.current = null;
+            setActiveRunId(null);
+          }
+          setSending(false);
+        } catch (error) {
+          if (!mountedRef.current) return;
+          const message = toErrorMessage(error);
+          const errorText = `Could not start agent: ${message}`;
+          const errTimestamp = new Date().toISOString();
+          useAgentActivityStore
+            .getState()
+            .failRun(runId, targetProvider, message);
+          finishedRunIdsRef.current.add(runId);
+          persistAssistantTurn(runId, "error", {
+            entryId: assistantEntryId,
+            providerId: targetProvider,
+            model: modelToSend,
+            content: "",
+            errorText,
+            timestamp: errTimestamp,
+            projectRoot: originRoot,
+            isRealProject: originIsReal,
+          });
+          if (effectiveProjectRootRef.current.trim() !== originRoot) {
+            return;
+          }
+          setComposerError(errorText);
+          setEntries((previous) => [
+            ...previous,
+            {
+              id: assistantEntryId,
+              kind: "assistant",
+              runId,
+              providerId: targetProvider,
+              ...(modelToSend ? { model: modelToSend } : {}),
+              content: "",
+              timestamp: errTimestamp,
+              status: "error",
+              errorText,
+              retryPrompt: text,
+              tools: [],
+              filePaths: [],
+            },
+          ]);
+          if (activeRunIdRef.current === runId) {
+            activeRunIdRef.current = null;
+            setActiveRunId(null);
+          }
+          setSending(false);
+          setPrompt((current) => (current.trim().length > 0 ? current : text));
+        }
+      } finally {
+        dispatchingRef.current = false;
       }
     },
     [
@@ -1553,12 +1662,13 @@ export function AiChatPane({
   const handleStop = async () => {
     const runId = activeRunIdRef.current ?? activeRunId;
     if (!runId || stopping) return;
+    const originRoot = effectiveProjectRootRef.current.trim();
     setStopping(true);
     stoppedRunIdsRef.current.add(runId);
     try {
       await agentStop(runId);
     } catch (error) {
-      if (mountedRef.current) {
+      if (mountedRef.current && effectiveProjectRootRef.current.trim() === originRoot) {
         setComposerError(`Failed to stop agent: ${toErrorMessage(error)}`);
       }
     } finally {
@@ -1566,7 +1676,10 @@ export function AiChatPane({
       useAgentActivityStore.getState().markStopped(runId);
       const meta = runMetaRef.current.get(runId);
       const stopTimestamp = new Date().toISOString();
-      if (mountedRef.current) {
+      const stillOnOrigin =
+        effectiveProjectRootRef.current.trim() ===
+        (meta?.projectRoot ?? originRoot);
+      if (mountedRef.current && stillOnOrigin) {
         setEntries((previous) => {
           const index = previous.findIndex(
             (entry) => entry.kind === "assistant" && entry.runId === runId
@@ -1598,13 +1711,17 @@ export function AiChatPane({
         model: meta?.model,
         content: meta?.content ?? "",
         timestamp: stopTimestamp,
+        projectRoot: meta?.projectRoot ?? originRoot,
+        isRealProject: meta?.isRealProject ?? isRealProjectRef.current,
       });
       if (activeRunIdRef.current === runId) {
         activeRunIdRef.current = null;
         setActiveRunId(null);
       }
-      setSending(false);
-      if (mountedRef.current) setStopping(false);
+      if (mountedRef.current && stillOnOrigin) {
+        setSending(false);
+        setStopping(false);
+      }
     }
   };
 

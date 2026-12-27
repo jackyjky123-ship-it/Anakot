@@ -198,16 +198,43 @@ function getClipLocalHalfSize(
   return { halfW: canvasWidth / 2, halfH: canvasHeight / 2 };
 }
 
+function getClipLocalCroppedBounds(
+  clip: Clip,
+  canvasWidth: number,
+  canvasHeight: number
+): { minX: number; maxX: number; minY: number; maxY: number } | null {
+  const { halfW, halfH } = getClipLocalHalfSize(clip, canvasWidth, canvasHeight);
+  const fullW = halfW * 2;
+  const fullH = halfH * 2;
+  const left = clamp(finiteOr(clip.crop?.left, 0), 0, 1);
+  const right = clamp(finiteOr(clip.crop?.right, 0), 0, 1);
+  const top = clamp(finiteOr(clip.crop?.top, 0), 0, 1);
+  const bottom = clamp(finiteOr(clip.crop?.bottom, 0), 0, 1);
+  if (left + right >= 1 || top + bottom >= 1) {
+    return null;
+  }
+  return {
+    minX: -halfW + left * fullW,
+    maxX: halfW - right * fullW,
+    minY: -halfH + top * fullH,
+    maxY: halfH - bottom * fullH,
+  };
+}
+
 /**
  * Compute the 4 transformed canvas-space corners of a clip's oriented bounding
- * box at `currentTime`.
+ * box at `currentTime`, accounting for clip transform and `crop`.
+ * Returns an empty array if the clip is completely cropped away.
  */
 export function getClipTransformedCorners(
   clip: Clip,
   currentTime: number,
   canvasWidth: number,
   canvasHeight: number
-): [CanvasPoint, CanvasPoint, CanvasPoint, CanvasPoint] {
+): CanvasPoint[] {
+  const bounds = getClipLocalCroppedBounds(clip, canvasWidth, canvasHeight);
+  if (!bounds) return [];
+
   const localTime = clamp(currentTime - clip.timelineStart, 0, clip.duration);
   const resolved = resolveClipStateAtTime(clip, localTime);
   const tx = finiteOr(resolved.transform.x, 0);
@@ -221,9 +248,10 @@ export function getClipTransformedCorners(
 
   const cx = canvasWidth / 2 + tx;
   const cy = canvasHeight / 2 + ty;
-  const { halfW, halfH } = getClipLocalHalfSize(clip, canvasWidth, canvasHeight);
-  const sx = halfW * scaleX;
-  const sy = halfH * scaleY;
+  const minX = bounds.minX * scaleX;
+  const maxX = bounds.maxX * scaleX;
+  const minY = bounds.minY * scaleY;
+  const maxY = bounds.maxY * scaleY;
 
   const transformLocal = (lx: number, ly: number): CanvasPoint => ({
     x: cx + lx * cos - ly * sin,
@@ -231,14 +259,14 @@ export function getClipTransformedCorners(
   });
 
   return [
-    transformLocal(-sx, -sy),
-    transformLocal(sx, -sy),
-    transformLocal(sx, sy),
-    transformLocal(-sx, sy),
+    transformLocal(minX, minY),
+    transformLocal(maxX, minY),
+    transformLocal(maxX, maxY),
+    transformLocal(minX, maxY),
   ];
 }
 
-/** Test if a canvas-space point lies inside a clip's transformed bounds. */
+/** Test if a canvas-space point lies inside a clip's transformed & cropped bounds. */
 export function pointHitsClip(
   point: CanvasPoint,
   clip: Clip,
@@ -246,6 +274,9 @@ export function pointHitsClip(
   canvasWidth: number,
   canvasHeight: number
 ): boolean {
+  const bounds = getClipLocalCroppedBounds(clip, canvasWidth, canvasHeight);
+  if (!bounds) return false;
+
   const localTime = clamp(currentTime - clip.timelineStart, 0, clip.duration);
   const resolved = resolveClipStateAtTime(clip, localTime);
   const tx = finiteOr(resolved.transform.x, 0);
@@ -261,8 +292,12 @@ export function pointHitsClip(
   const sin = Math.sin(-rotRad);
   const localX = (dx * cos - dy * sin) / scaleX;
   const localY = (dx * sin + dy * cos) / scaleY;
-  const { halfW, halfH } = getClipLocalHalfSize(clip, canvasWidth, canvasHeight);
-  return Math.abs(localX) <= halfW && Math.abs(localY) <= halfH;
+  return (
+    localX >= bounds.minX &&
+    localX <= bounds.maxX &&
+    localY >= bounds.minY &&
+    localY <= bounds.maxY
+  );
 }
 
 function projectPolygon(

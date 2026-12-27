@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Loader2,
@@ -39,13 +39,19 @@ export function OnboardingPreferencesModal({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const format16x9Ref = useRef<HTMLButtonElement | null>(null);
+  const format9x16Ref = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setVideoFormat(initialVideoFormat ?? "16:9");
+    const nextFormat = initialVideoFormat ?? "16:9";
+    setVideoFormat(nextFormat);
     setVoiceoverMode(initialVoiceoverMode ?? "tts");
     setSaving(false);
     setError(null);
+    const target =
+      nextFormat === "9:16" ? format9x16Ref.current : format16x9Ref.current;
+    target?.focus();
   }, [open, initialVideoFormat, initialVoiceoverMode]);
 
   useEffect(() => {
@@ -144,13 +150,19 @@ export function OnboardingPreferencesModal({
           {/* 1. Video format */}
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
             <legend
+              id="onboarding-format-label"
               className="mb-1 text-[11.5px] font-semibold"
               style={{ color: "var(--text-primary)" }}
             >
               1. Video format
             </legend>
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              role="radiogroup"
+              aria-labelledby="onboarding-format-label"
+              className="grid grid-cols-2 gap-2"
+            >
               <button
+                ref={format16x9Ref}
                 type="button"
                 role="radio"
                 aria-checked={videoFormat === "16:9"}
@@ -177,6 +189,7 @@ export function OnboardingPreferencesModal({
               </button>
 
               <button
+                ref={format9x16Ref}
                 type="button"
                 role="radio"
                 aria-checked={videoFormat === "9:16"}
@@ -207,12 +220,17 @@ export function OnboardingPreferencesModal({
           {/* 2. Voiceover preference */}
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
             <legend
+              id="onboarding-voice-label"
               className="mb-1 text-[11.5px] font-semibold"
               style={{ color: "var(--text-primary)" }}
             >
               2. Voiceover mode
             </legend>
-            <div className="grid grid-cols-2 gap-2">
+            <div
+              role="radiogroup"
+              aria-labelledby="onboarding-voice-label"
+              className="grid grid-cols-2 gap-2"
+            >
               <button
                 type="button"
                 role="radio"

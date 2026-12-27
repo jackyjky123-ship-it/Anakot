@@ -218,4 +218,61 @@ describe("selectObjectGeometry", () => {
     });
     expect(miss).toBeNull();
   });
+
+  it("accounts for clip crop (left/right/top/bottom) in bounding corners, point hits, and marquee hits", () => {
+    const croppedClip = makeClip({
+      id: "cropped-right",
+      trackId: "track-bcut",
+      kind: "b_cut",
+      name: "Right Half Only",
+      // Crops away the left 50% and top 50% -> only bottom-right quadrant [960..1920] x [540..1080] is visible
+      crop: { left: 0.5, right: 0, top: 0.5, bottom: 0 },
+    });
+    const fullyCropped = makeClip({
+      id: "cropped-empty",
+      trackId: "track-motion",
+      kind: "motion_gfx",
+      stripType: "motion",
+      name: "Fully Cropped",
+      crop: { left: 0.6, right: 0.5, top: 0, bottom: 0 },
+    });
+    const manifest = makeManifest([croppedClip, fullyCropped]);
+
+    expect(getClipTransformedCorners(fullyCropped, 1, 1920, 1080)).toEqual([]);
+
+    const corners = getClipTransformedCorners(croppedClip, 1, 1920, 1080);
+    expect(corners).toEqual([
+      { x: 960, y: 540 },
+      { x: 1920, y: 540 },
+      { x: 1920, y: 1080 },
+      { x: 960, y: 1080 },
+    ]);
+
+    // Click in cropped-away top-left quadrant misses
+    expect(
+      hitTestSelectObject(manifest, 1, 1920, 1080, {
+        start: { x: 300, y: 200 },
+        end: { x: 300, y: 200 },
+        isPoint: true,
+      })
+    ).toBeNull();
+
+    // Marquee in cropped-away left half misses
+    expect(
+      hitTestSelectObject(manifest, 1, 1920, 1080, {
+        start: { x: 100, y: 600 },
+        end: { x: 800, y: 900 },
+        isPoint: false,
+      })
+    ).toBeNull();
+
+    // Click inside visible bottom-right quadrant hits croppedClip
+    expect(
+      hitTestSelectObject(manifest, 1, 1920, 1080, {
+        start: { x: 1400, y: 800 },
+        end: { x: 1400, y: 800 },
+        isPoint: true,
+      })?.clipId
+    ).toBe("cropped-right");
+  });
 });

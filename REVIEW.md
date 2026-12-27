@@ -285,3 +285,26 @@
 ### Verdict
 
 **PASS** — `feat/native-nori-ui` (`f40a7be`) is ready for L to merge into `native-rust` and proceed to the Final Gate!
+
+
+---
+
+# Final Gate — Merged `native-rust` (`96eedca`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Workspace:** `/media/spiderweb/DATA/AiVideoEditor-native` (`native-rust` @ `96eedca`)
+- **Verdict:** **PASS**
+
+## Final Gate Verification Matrix
+
+| Gate Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **78 / 78 unit tests passed** across all 10 crates (`anakot-agents`: 8, `anakot-core`: 20, `anakot-editor`: 11, `anakot-export`: 4, `anakot-gpu`: 3, `anakot-media`: 6, `anakot-project`: 8, `anakot-slang-build`: 4, `anakot-tts`: 10, `anakot-ui`: 4), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| `cargo build --release` | **PASS** | Completed cleanly in 2m 36s |
+| Release binary size (`target/release/anakot`) | **PASS** | **22 MB** unstripped pure-Rust native binary (zero WebView/Tauri/Node) |
+| Headless `./target/release/anakot --tts-cli --status` | **PASS** | Exit 0 without `DISPLAY`/`WAYLAND_DISPLAY`; returned `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Release 1440×900 AI streaming snapshot | **PASS** | Saved `/tmp/anakot-final-gate.png` (510 KB); visually verified crisp across all 5 zones, Live Code Preview, audio title strips, waveforms, and stereo dB meter |
+| Live Vulkan/X11 release launch (`DISPLAY=:0`) | **PASS** | `timeout 2s ./target/release/anakot --width 1280 --height 720` ran cleanly (exit `124`, zero `wgpu` validation errors or panics) |
+| `main` branch safety | **PASS** | `/media/spiderweb/DATA/AiVideoEditor` remains untouched on `main` (`c3ccea1`) |

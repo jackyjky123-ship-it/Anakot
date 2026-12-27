@@ -68,6 +68,35 @@ jobs:
           cargo test --workspace
           cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Resolve and validate release tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          RAW_TAG=""
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
+            RAW_TAG="${REF_NAME#refs/tags/}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RAW_TAG="$INPUT_TAG"
+          fi
+
+          if [[ -n "$RAW_TAG" ]]; then
+            if [[ ! "$RAW_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Error: invalid semver release tag: '$RAW_TAG'" >&2
+              exit 1
+            fi
+            VERSION="${RAW_TAG#v}"
+            NORM_TAG="v${VERSION}"
+            echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=${NORM_TAG}" >> "$GITHUB_ENV"
+            echo "Resolved normalized release tag: ${NORM_TAG} (version ${VERSION})"
+          else
+            echo "RELEASE_VERSION=" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "No release tag provided; running build-only packaging dry run."
+          fi
+
       - name: Package portable Linux release artifacts
         env:
           ANAKOT_REPO_OWNER: ${{ github.repository_owner }}
@@ -75,14 +104,8 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x scripts/package-linux.sh scripts/install-linux.sh
-          RELEASE_TAG=""
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            RELEASE_TAG="${{ inputs.tag }}"
-          fi
-          if [[ -n "$RELEASE_TAG" ]]; then
-            ./scripts/package-linux.sh --version "${RELEASE_TAG#v}"
+          if [[ -n "${RELEASE_VERSION:-}" ]]; then
+            ./scripts/package-linux.sh --version "$RELEASE_VERSION"
           else
             ./scripts/package-linux.sh
           fi
@@ -100,15 +123,12 @@ jobs:
             dist/latest.json
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [[ -z "$TAG" ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="$RELEASE_TAG"
           ASSETS=(
             dist/anakot-linux-x86_64
             dist/anakot-v*-linux-x86_64.tar.gz

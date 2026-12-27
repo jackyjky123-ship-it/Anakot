@@ -24,8 +24,13 @@ pub mod types;
 
 pub use archive::extract_binary_from_tar_gz;
 pub use handle::UpdaterHandle;
-pub use installer::{atomic_install_binary, verify_sha256_file};
-pub use manifest::{parse_release_payload, parse_sha256sums};
+pub use installer::{
+    atomic_install_binary, ensure_install_dir_writable, resolve_executable_target,
+    verify_sha256_file,
+};
+pub use manifest::{
+    is_loopback_url, parse_release_payload, parse_sha256sums, validate_download_url,
+};
 pub use restart::{preserve_restart_args, restart_into_updated_binary};
 pub use semver::{is_newer_version, normalize_version, parse_semver, PreIdent, SemVer};
 pub use state::{load_updater_state, save_updater_state, UpdaterState};

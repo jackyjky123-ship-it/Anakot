@@ -102,15 +102,26 @@ trap - EXIT
 
 echo "Installed Anakot binary -> $TARGET_BIN"
 
+escape_desktop_exec_arg() {
+    local raw="$1"
+    raw="${raw//\\/\\\\}"
+    raw="${raw//\"/\\\"}"
+    raw="${raw//\$/\\\$}"
+    raw="${raw//\`/\\\`}"
+    raw="${raw//%/%%}"
+    printf '"%s"' "$raw"
+}
+
 if [[ "$INSTALL_DESKTOP" -eq 1 ]]; then
     mkdir -p "$APP_DIR"
+    EXEC_QUOTED="$(escape_desktop_exec_arg "$TARGET_BIN")"
     cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Anakot
 GenericName=AI Video Editor
 Comment=GPU-native AI video & motion graphics editor
-Exec=$TARGET_BIN %U
+Exec=${EXEC_QUOTED} %U
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true

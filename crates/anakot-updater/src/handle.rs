@@ -2,10 +2,13 @@
 //! instant cancellation, SHA-256 verification, atomic binary installation, and skipped-version state.
 
 use crate::archive::{extract_binary_from_tar_gz, is_tar_gz_asset};
-use crate::installer::{atomic_install_binary, ensure_install_dir_writable, verify_sha256_file};
+use crate::installer::{
+    atomic_install_binary, ensure_install_dir_writable, resolve_executable_target,
+    verify_sha256_file,
+};
 use crate::manifest::{
-    parse_release_payload, parse_sha256sums, validate_download_url, validate_sha256_hex,
-    ParsedReleasePayload,
+    is_loopback_url, parse_release_payload, parse_sha256sums, validate_download_url,
+    validate_sha256_hex, ParsedReleasePayload,
 };
 use crate::restart::restart_into_updated_binary as do_restart_into_updated_binary;
 use crate::semver::{is_newer_version, normalize_version};
@@ -237,15 +240,6 @@ impl UpdaterHandle {
     }
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]")
-        || url.starts_with("https://127.0.0.1")
-        || url.starts_with("https://localhost")
-        || url.starts_with("https://[::1]")
-}
-
 fn build_http_client(
     current_version: &str,
     url: &str,
@@ -255,6 +249,9 @@ fn build_http_client(
     let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 10 {
             return attempt.error("too many HTTP redirects");
+        }
+        if !attempt.url().username().is_empty() || attempt.url().password().is_some() {
+            return attempt.error("refusing HTTP redirect containing embedded userinfo");
         }
         if !allow_http && attempt.url().scheme() != "https" {
             return attempt.error("refusing insecure HTTP redirect from HTTPS update URL");
@@ -298,7 +295,7 @@ async fn run_check_async(
     include_skipped: bool,
 ) -> Result<UpdateCheckResult, UpdateError> {
     let check_url = config.resolved_check_url();
-    let allow_http = config.manifest_url_override.is_some() || is_loopback_url(&check_url);
+    let allow_http = is_loopback_url(&check_url);
     validate_download_url(&check_url, allow_http)?;
 
     let client = build_http_client(
@@ -308,7 +305,11 @@ async fn run_check_async(
         Some(Duration::from_secs(20)),
     )?;
     let mut req = client.get(&check_url);
-    if check_url.contains("api.github.com") {
+    let is_github_api = reqwest::Url::parse(&check_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("api.github.com")))
+        .unwrap_or(false);
+    if is_github_api {
         req = req.header("Accept", "application/vnd.github+json");
     }
 
@@ -436,10 +437,12 @@ async fn wait_cancelled(flag: &AtomicBool, notify: &Notify) {
 }
 
 fn resolve_target_exe(config: &UpdateConfig) -> Result<PathBuf, UpdateError> {
-    if let Some(ref custom) = config.target_exe_override {
-        return Ok(custom.clone());
-    }
-    std::env::current_exe().map_err(UpdateError::Io)
+    let raw = if let Some(ref custom) = config.target_exe_override {
+        custom.clone()
+    } else {
+        std::env::current_exe().map_err(UpdateError::Io)?
+    };
+    Ok(resolve_executable_target(&raw))
 }
 
 fn run_download_and_install_blocking(
@@ -471,8 +474,7 @@ async fn run_download_and_install_async(
     }
 
     let expected_sha = validate_sha256_hex(&release.sha256)?;
-    let allow_http =
-        config.manifest_url_override.is_some() || is_loopback_url(&release.download_url);
+    let allow_http = is_loopback_url(&release.download_url);
     validate_download_url(&release.download_url, allow_http)?;
 
     let target_exe = resolve_target_exe(config)?;
@@ -1312,5 +1314,95 @@ mod tests {
             } if msg.contains("503")
         ));
         assert!(!handle_err.is_checking());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mock_server_symlink_in_readonly_dir_updates_writable_real_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        // Skip only if running as root (bypasses 0o555 POSIX directory bits).
+        if std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .and_then(|l| l.split_whitespace().nth(2))
+                    .map(|euid| euid == "0")
+            })
+            .unwrap_or(false)
+        {
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ro_link_dir = tmp.path().join("ro_links");
+        let rw_real_dir = tmp.path().join("rw_real");
+        fs::create_dir_all(&ro_link_dir).unwrap();
+        fs::create_dir_all(&rw_real_dir).unwrap();
+
+        let real_exe = rw_real_dir.join("anakot");
+        let link_exe = ro_link_dir.join("anakot");
+        fs::write(&real_exe, b"old-real-v0.1.0").unwrap();
+        symlink(&real_exe, &link_exe).unwrap();
+        fs::set_permissions(&ro_link_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let new_binary = b"#!/bin/sh\necho symlink-updated-v0.2.0\n".to_vec();
+        let new_sha = sha256_hex(&new_binary);
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/anakot-linux-x86_64".to_string(),
+            MockRoute {
+                status: 200,
+                content_type: "application/octet-stream",
+                body: new_binary.clone(),
+                chunk_delay: None,
+            },
+        );
+        let server = MockHttpServer::start(routes);
+
+        let cfg = UpdateConfig {
+            current_version: "0.1.0".to_string(),
+            repo_owner: "jackyjky123-ship-it".to_string(),
+            repo_name: "anakot".to_string(),
+            manifest_url_override: Some(server.url("/latest.json")),
+            state_path: tmp.path().join("updater.json"),
+            target_exe_override: Some(link_exe.clone()),
+            fallback_install_dir: None,
+        };
+        let handle = UpdaterHandle::new(cfg);
+
+        let release = ReleaseInfo {
+            version: "0.2.0".to_string(),
+            tag_name: "v0.2.0".to_string(),
+            notes: String::new(),
+            asset_name: "anakot-linux-x86_64".to_string(),
+            download_url: server.url("/anakot-linux-x86_64"),
+            sha256: new_sha,
+            size_bytes: new_binary.len() as u64,
+            published_at: None,
+        };
+
+        handle.start_download_and_install(release);
+        let evs = wait_for_event(&handle, Duration::from_secs(10), |ev| {
+            matches!(
+                ev,
+                UpdateEvent::Progress(
+                    UpdateProgress::ReadyToRestart { .. } | UpdateProgress::Failed(_)
+                )
+            )
+        });
+
+        // Restore dir permissions before assertions so tempdir cleanup always succeeds.
+        fs::set_permissions(&ro_link_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let canonical_real = fs::canonicalize(&real_exe).unwrap();
+        assert!(matches!(
+            evs.last().unwrap(),
+            UpdateEvent::Progress(UpdateProgress::ReadyToRestart { exe_path, version })
+                if exe_path == &canonical_real && version == "0.2.0"
+        ));
+        assert_eq!(fs::read(&real_exe).unwrap(), new_binary);
+        assert_eq!(fs::read(&link_exe).unwrap(), new_binary);
     }
 }

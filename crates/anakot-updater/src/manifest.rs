@@ -16,24 +16,53 @@ pub fn validate_sha256_hex(raw: &str) -> Result<String, UpdateError> {
     }
 }
 
+/// Returns `true` strictly when `url` parses as an `http://` or `https://` URL
+/// without embedded userinfo whose exact host is loopback (`localhost`, `127.0.0.1`, or `[::1]`).
+///
+/// Rejects spoofed hosts such as `http://localhost.attacker.com/...`,
+/// `http://127.0.0.1.attacker.com/...`, `http://localhost@attacker.com/...`,
+/// and `http://[::1].attacker.com/...`.
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    )
+}
+
 /// Validate a download URL scheme (`https://` required for remote hosts;
-/// `http://` permitted for loopback mock servers or explicit URL overrides).
+/// `http://` permitted strictly for exact loopback hosts or explicit `allow_http`).
+/// Rejects malformed URLs and URLs containing embedded userinfo (`user@host`).
 pub fn validate_download_url(url: &str, allow_http: bool) -> Result<(), UpdateError> {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
-        return Ok(());
+    let parsed = reqwest::Url::parse(trimmed).map_err(|err| {
+        UpdateError::InvalidManifest(format!("invalid download URL `{trimmed}`: {err}"))
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(UpdateError::InvalidManifest(format!(
+            "download URL `{trimmed}` must not contain embedded userinfo"
+        )));
     }
-    if trimmed.starts_with("http://") {
-        let is_loopback = trimmed.starts_with("http://127.0.0.1")
-            || trimmed.starts_with("http://localhost")
-            || trimmed.starts_with("http://[::1]");
-        if allow_http || is_loopback {
-            return Ok(());
-        }
+    if parsed.host_str().is_none() {
+        return Err(UpdateError::InvalidManifest(format!(
+            "download URL `{trimmed}` is missing a host"
+        )));
     }
-    Err(UpdateError::InvalidManifest(format!(
-        "unsupported or insecure download URL `{trimmed}` (HTTPS required)"
-    )))
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if allow_http || is_loopback_url(trimmed) => Ok(()),
+        _ => Err(UpdateError::InvalidManifest(format!(
+            "unsupported or insecure download URL `{trimmed}` (HTTPS required)"
+        ))),
+    }
 }
 
 /// Parse standard `sha256sum` output (`<hash>  <filename>` or `<hash> *<filename>`)
@@ -403,5 +432,53 @@ mod tests {
             parse_release_payload(json, false),
             Err(UpdateError::MissingChecksum(_))
         ));
+    }
+
+    #[test]
+    fn rejects_spoofed_loopback_and_userinfo_urls() {
+        let spoofed = [
+            "http://localhost.attacker.com/anakot-linux-x86_64",
+            "http://127.0.0.1.attacker.com/anakot-linux-x86_64",
+            "http://localhost@attacker.com/anakot-linux-x86_64",
+            "http://[::1].attacker.com/anakot-linux-x86_64",
+            "http://127.0.0.1:80@attacker.com/anakot-linux-x86_64",
+            "https://localhost@attacker.com/anakot-linux-x86_64",
+            "http://example.com/anakot-linux-x86_64",
+            "file:///etc/passwd",
+        ];
+        for url in spoofed {
+            assert!(
+                !is_loopback_url(url),
+                "spoofed URL `{url}` must not be treated as loopback"
+            );
+            assert!(
+                matches!(
+                    validate_download_url(url, false),
+                    Err(UpdateError::InvalidManifest(_))
+                ),
+                "spoofed/insecure URL `{url}` must be rejected"
+            );
+        }
+
+        let valid_loopback = [
+            "http://localhost/latest.json",
+            "http://localhost:8080/anakot-linux-x86_64",
+            "http://127.0.0.1:4242/anakot-linux-x86_64",
+            "http://[::1]:4242/anakot-linux-x86_64",
+            "https://localhost:8443/latest.json",
+        ];
+        for url in valid_loopback {
+            assert!(is_loopback_url(url), "expected loopback for `{url}`");
+            assert!(
+                validate_download_url(url, false).is_ok(),
+                "expected valid loopback URL `{url}`"
+            );
+        }
+
+        assert!(validate_download_url(
+            "https://github.com/jackyjky123-ship-it/anakot/releases/download/v0.1.0/anakot-linux-x86_64",
+            false
+        )
+        .is_ok());
     }
 }

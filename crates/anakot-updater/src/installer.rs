@@ -36,14 +36,27 @@ pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<String, Upd
     Ok(actual)
 }
 
-/// Probe whether `target_dir` is writable by creating and immediately deleting a tiny temp file.
+/// Resolve `target_exe` through any symlinks so upfront writability probes,
+/// download staging, and atomic replacement all operate on the real binary's directory.
+pub fn resolve_executable_target(target_exe: &Path) -> PathBuf {
+    match fs::symlink_metadata(target_exe) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(target_exe).unwrap_or_else(|_| target_exe.to_path_buf())
+        }
+        _ => target_exe.to_path_buf(),
+    }
+}
+
+/// Probe whether the real install directory of `target_exe` (resolving symlinks first)
+/// is writable by creating and immediately deleting a tiny temp file.
 /// Returns `UpdateError::ReadOnlyInstallDir` with actionable guidance when permission is denied
 /// or the filesystem is mounted read-only.
 pub fn ensure_install_dir_writable(
     target_exe: &Path,
     fallback_install_dir: Option<&Path>,
 ) -> Result<PathBuf, UpdateError> {
-    let target_dir = target_exe
+    let resolved_target = resolve_executable_target(target_exe);
+    let target_dir = resolved_target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
@@ -88,12 +101,7 @@ pub fn atomic_install_binary(
     }
 
     // If `target_exe` is a symlink, replace the symlink target so launchers keep working.
-    let resolved_target = match fs::symlink_metadata(target_exe) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(target_exe).unwrap_or_else(|_| target_exe.to_path_buf())
-        }
-        _ => target_exe.to_path_buf(),
-    };
+    let resolved_target = resolve_executable_target(target_exe);
 
     let target_dir = ensure_install_dir_writable(&resolved_target, fallback_install_dir)?;
 
@@ -295,5 +303,48 @@ mod tests {
             other => panic!("expected ReadOnlyInstallDir, got {other:?}"),
         }
         assert_eq!(fs::read(&target).unwrap(), b"old-binary");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_install_dir_writable_resolves_symlink_to_readonly_real_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        if std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("Uid:"))
+                    .and_then(|l| l.split_whitespace().nth(2))
+                    .map(|euid| euid == "0")
+            })
+            .unwrap_or(false)
+        {
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let rw_link_dir = tmp.path().join("rw_links");
+        let ro_real_dir = tmp.path().join("ro_real");
+        fs::create_dir_all(&rw_link_dir).unwrap();
+        fs::create_dir_all(&ro_real_dir).unwrap();
+
+        let real_target = ro_real_dir.join("anakot");
+        let link_path = rw_link_dir.join("anakot");
+        fs::write(&real_target, b"real-old").unwrap();
+        symlink(&real_target, &link_path).unwrap();
+        fs::set_permissions(&ro_real_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let res = ensure_install_dir_writable(&link_path, None);
+
+        fs::set_permissions(&ro_real_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let canonical_ro_dir = fs::canonicalize(&ro_real_dir).unwrap();
+        match res {
+            Err(UpdateError::ReadOnlyInstallDir { target_dir, .. }) => {
+                assert_eq!(target_dir, canonical_ro_dir);
+            }
+            other => panic!("expected ReadOnlyInstallDir on real target dir, got {other:?}"),
+        }
     }
 }

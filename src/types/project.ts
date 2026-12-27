@@ -511,3 +511,25 @@ export interface ExportProgress {
   message?: string;
   outputPath?: string;
 }
+
+export const VIDEO_FORMATS = ["16:9", "9:16"] as const;
+export type VideoFormat = (typeof VIDEO_FORMATS)[number];
+
+export const VOICEOVER_MODES = ["tts", "user"] as const;
+export type VoiceoverMode = (typeof VOICEOVER_MODES)[number];
+
+export interface ProjectPreferences {
+  videoFormat: VideoFormat | null;
+  voiceoverMode: VoiceoverMode | null;
+  onboardingCompleted: boolean;
+  updatedAt?: string;
+}
+
+export interface SelectedObjectRef {
+  clipId: string;
+  name: string;
+  stripType: StripType;
+  trackId: string;
+  trackName?: string;
+  motionModule?: string;
+}

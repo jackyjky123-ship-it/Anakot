@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   AI_PROVIDER_IDS,
+  CHAT_IMAGE_EXTENSIONS,
+  CHAT_IMAGE_MAX_BYTES,
+  CHAT_IMAGE_MAX_COUNT,
+  LEARNED_SKILL_KINDS,
   type AgentChatEvent,
+  type AgentHistoryEntry,
   type AgentPromptRequest,
+  type ChatImageAttachment,
+  type LearnedSkillEntry,
+  type LearnedSkillProposal,
   type PtyOutputEvent,
+  type SelectedObjectRef,
 } from "../agent";
 import { IPC_COMMANDS, IPC_EVENTS } from "../ipc";
 import {
@@ -19,12 +28,15 @@ import {
   TEXT_ALIGNS,
   TEXT_VALIGNS,
   TRACK_KIND_ORDER,
+  VIDEO_FORMATS,
+  VOICEOVER_MODES,
   WIPE_TRANSITIONS,
   type BlendMode,
   type Clip,
   type EffectStripType,
   type Marker,
   type ProjectManifest,
+  type ProjectPreferences,
   type PropSchemaField,
   type StripColorTag,
   type StripCrop,
@@ -238,12 +250,12 @@ describe("Canonical Data Contracts", () => {
     expect(JSON.parse(raw)).toEqual(manifest);
   });
 
-  it("pins all 21 IPC command names and all 6 IPC event names", () => {
+  it("pins all 28 IPC command names and all 6 IPC event names", () => {
     const commands = Object.values(IPC_COMMANDS);
     const events = Object.values(IPC_EVENTS);
 
-    expect(commands).toHaveLength(21);
-    expect(new Set(commands).size).toBe(21);
+    expect(commands).toHaveLength(28);
+    expect(new Set(commands).size).toBe(28);
     expect(commands).toEqual(
       expect.arrayContaining([
         "create_project",
@@ -263,6 +275,13 @@ describe("Canonical Data Contracts", () => {
         "pty_kill",
         "agent_send_prompt",
         "agent_stop",
+        "read_agent_history",
+        "append_agent_history",
+        "save_chat_attachment",
+        "read_project_preferences",
+        "write_project_preferences",
+        "list_learned_skill_proposals",
+        "resolve_learned_skill_proposal",
         "tts_synthesize",
         "tts_get_quota",
         "tts_save_api_key",
@@ -381,9 +400,110 @@ describe("Canonical Data Contracts", () => {
       ".ai-editor/reference_frames/",
       "## Available Templates",
       "## Reference Video Blueprint",
+      "learned-skills.md",
+      ".ai-editor/CONVERSATION.md",
+      "## Editorial Preferences",
+      "## Selected Object",
+      "## Attached Images",
+      "## Learned Skills & Templates",
+      "ANAKOT_RUN_ID",
     ]) {
       expect(guide).toContain(needle);
     }
+  });
+
+  it("pins Phase 2 shared AI contracts, constants, and non-Tauri bridge fallbacks", async () => {
+    expect(VIDEO_FORMATS).toEqual(["16:9", "9:16"]);
+    expect(VOICEOVER_MODES).toEqual(["tts", "user"]);
+    expect(LEARNED_SKILL_KINDS).toEqual(["workflow", "template", "both"]);
+    expect(CHAT_IMAGE_MAX_COUNT).toBe(4);
+    expect(CHAT_IMAGE_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(CHAT_IMAGE_EXTENSIONS).toEqual([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+    ]);
+
+    const selectedObj: SelectedObjectRef = {
+      clipId: "clip-1",
+      name: "Title Reveal",
+      stripType: "motion",
+      trackId: "track-motion",
+      trackName: "Motion GFX",
+      motionModule: "motion/title-reveal.ts",
+    };
+
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const savedImage: ChatImageAttachment = await tauriBridge.saveChatAttachment(
+      "/tmp/proj",
+      "ref.png",
+      pngBase64
+    );
+    expect(savedImage.fileName).toBe("ref.png");
+    expect(savedImage.mimeType).toBe("image/png");
+    expect(savedImage.relativePath).toMatch(/^\.ai-editor\/attachments\/.+\.png$/);
+    expect(savedImage.sizeBytes).toBeGreaterThan(0);
+
+    await expect(
+      tauriBridge.saveChatAttachment("/tmp/proj", "evil.svg", pngBase64)
+    ).rejects.toThrow(/Unsupported image format/);
+
+    const historyEntry: AgentHistoryEntry = {
+      id: "msg-1",
+      runId: "run-1",
+      role: "user",
+      content: "Make this glow",
+      providerId: "opencode",
+      model: "anthropic/claude-sonnet-4-5",
+      status: "completed",
+      images: [savedImage],
+      selectedObject: selectedObj,
+      timestamp: "2026-12-27T00:00:00Z",
+    };
+    const appended = await tauriBridge.appendAgentHistory("/tmp/proj", historyEntry);
+    expect(appended).toEqual(historyEntry);
+    expect(await tauriBridge.readAgentHistory("/tmp/proj")).toEqual([]);
+
+    const defaultPrefs: ProjectPreferences =
+      await tauriBridge.readProjectPreferences("/tmp/proj");
+    expect(defaultPrefs).toEqual({
+      videoFormat: null,
+      voiceoverMode: null,
+      onboardingCompleted: false,
+    });
+    const writtenPrefs = await tauriBridge.writeProjectPreferences("/tmp/proj", {
+      videoFormat: "9:16",
+      voiceoverMode: "tts",
+      onboardingCompleted: true,
+    });
+    expect(writtenPrefs.videoFormat).toBe("9:16");
+    expect(writtenPrefs.voiceoverMode).toBe("tts");
+    expect(writtenPrefs.onboardingCompleted).toBe(true);
+    expect(typeof writtenPrefs.updatedAt).toBe("string");
+
+    const proposals: LearnedSkillProposal[] =
+      await tauriBridge.listLearnedSkillProposals("/tmp/proj");
+    expect(proposals).toEqual([]);
+    const resolved: LearnedSkillEntry | null =
+      await tauriBridge.resolveLearnedSkillProposal("/tmp/proj", "prop-1", true);
+    expect(resolved).toBeNull();
+
+    const overlayDir = await tauriBridge.createExportOverlayDir(
+      "/tmp/proj",
+      "run 123"
+    );
+    expect(overlayDir).toBe("/tmp/proj/.ai-editor/export_overlays/run_123");
+    await expect(
+      tauriBridge.writeOverlayFrameFile(
+        `${overlayDir}/frame_000000.png`,
+        new Uint8Array([137, 80, 78, 71])
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      tauriBridge.cleanupExportOverlayDir(overlayDir)
+    ).resolves.toBeUndefined();
   });
 
   it("validates agent and TTS contracts plus non-Tauri browser/jsdom safe bridge fallbacks", async () => {

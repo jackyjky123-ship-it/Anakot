@@ -1,4 +1,86 @@
-import type { ProjectManifest, ReferenceVideoInfo } from "./project";
+import type {
+  ProjectManifest,
+  ReferenceVideoInfo,
+  SelectedObjectRef,
+  TemplateMeta,
+} from "./project";
+
+export type { SelectedObjectRef };
+
+export const CHAT_IMAGE_MAX_COUNT = 4;
+export const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const CHAT_IMAGE_EXTENSIONS = [
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+] as const;
+
+export interface ChatImageAttachment {
+  id: string;
+  fileName: string;
+  relativePath: string;
+  absolutePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export type AgentHistoryRole = "user" | "assistant" | "system";
+export type AgentHistoryStatus = "completed" | "error" | "stopped";
+
+export interface AgentHistoryEntry {
+  id: string;
+  runId?: string;
+  role: AgentHistoryRole;
+  content: string;
+  providerId?: AiProviderId;
+  model?: string;
+  status?: AgentHistoryStatus;
+  error?: string;
+  images?: ChatImageAttachment[];
+  selectedObject?: SelectedObjectRef;
+  referenceVideoName?: string;
+  timestamp: string;
+}
+
+export const LEARNED_SKILL_KINDS = ["workflow", "template", "both"] as const;
+export type LearnedSkillKind = (typeof LEARNED_SKILL_KINDS)[number];
+
+export interface LearnedSkillProposal {
+  id: string;
+  runId?: string;
+  slug?: string;
+  title: string;
+  summary: string;
+  kind: LearnedSkillKind;
+  category?: string;
+  tags?: string[];
+  aspectRatios?: string[];
+  defaultDuration?: number;
+  workflowMarkdown?: string;
+  templateMeta?: TemplateMeta;
+  motionModuleSource?: string;
+  createdAt?: string;
+  proposalPath?: string;
+}
+
+export interface LearnedSkillEntry {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  kind: LearnedSkillKind;
+  category?: string;
+  tags?: string[];
+  aspectRatios?: string[];
+  defaultDuration?: number;
+  skillPath: string;
+  templateMetaPath?: string;
+  motionModulePath?: string;
+  createdAt: string;
+}
 
 export type AiProviderId = "claude" | "codex" | "agy" | "opencode";
 
@@ -58,6 +140,8 @@ export interface AgentPromptRequest {
   /** Provider-specific model id; omitted or empty uses the CLI default. */
   model?: string;
   ptySessionId?: string;
+  images?: ChatImageAttachment[];
+  selectedObject?: SelectedObjectRef;
 }
 
 export type AgentChatEventKind =
@@ -103,9 +187,12 @@ export interface AgentChatMessage {
   runId?: string;
   role: "user" | "assistant" | "system";
   providerId?: AiProviderId;
+  model?: string;
   content: string;
   toolActivities?: AgentToolActivity[];
   referenceVideo?: ReferenceVideoInfo;
+  images?: ChatImageAttachment[];
+  selectedObject?: SelectedObjectRef;
   status?: "streaming" | "completed" | "error" | "stopped";
   timestamp: string;
 }

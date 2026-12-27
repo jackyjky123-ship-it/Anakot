@@ -1,242 +1,191 @@
-# Anakot — Phase 2 Plan: Export Fix, Shared AI Chat, Select Object, Onboarding & Learned Skills
+# Anakot — Phase 3 Plan: Native Studio Timeline & Zero-Lag Playback Rebuild
 
-> **Lead:** L (OpenCode, `t1p`) — planning, review/merge, final gate
-> **Architect/Backend:** Light (OpenCode, `t1r`)
-> **Frontend:** Misa (to start after Light's contracts land)
-> **Tester/Reviewer:** Near (to start after implementation branches)
+> **Lead:** L (`t20`) — planning, worktree orchestration, review/merge, final gate
+> **Architect / Engine & Store:** Light (`feat/studio-timeline-engine` in `../AiVideoEditor-light-v3`)
+> **Frontend / Timeline & Studio UI:** Misa (`feat/studio-timeline-ui` in `../AiVideoEditor-misa-v3`)
+> **Tester & Reviewer:** Near (reviews Light branch → Misa branch → final `main` verification)
 > **Date:** 2026-12-27
-> **Status:** Complete — merged to `main` (`b305b3f`, `e84bee3`) and verified by Near (PASS).
+> **Status:** Approved by user (with Remotion Studio layer/color/frame-audio specs) — executing.
 
 ---
 
 ## 1. Goal
 
-Deliver seven user-requested improvements to Anakot without breaking the existing editor, IPC contracts, or live project sync:
+Rebuild Anakot's manual editing timeline and playback update pipeline (Approach 1 — native desktop NLE studio, keeping Tauri v2, `ProjectManifest`, AI skills, and Rust FFmpeg export intact) with **Remotion Studio's visual layer design, colors, frame + audio display, and video-up / audio-down layout**, so manual editing feels like a responsive 60fps desktop NLE instead of a laggy web page:
 
-1. **Fix export** — exported MP4 must show all scenes (including motion/text/color/image and overlay frames) and play clean, in-sync audio with no black screen, clipping, or glitch.
-2. **AI chat images + copy** — users can attach images to a chat prompt and copy any chat message.
-3. **Shared AI history** — conversation history/context is shared across agents/providers (OpenCode, agy, Claude, Codex) so switching providers continues the same plan and work.
-4. **Select Object tool** — an Adobe-style marquee tool selects an object/motion in the preview and displays its name/id in the AI chat composer.
-5. **Explicit AI feedback** — every AI run ends with a clear completion message or a clear error message with retry; never silent.
-6. **First-time onboarding** — on first footage drop or first chat prompt in a project, the AI/skill asks for video format (16:9 or 9:16) and voiceover choice (generated TTS or user voiceover).
-7. **Learned reusable skills** — the agent can learn reusable workflows/templates, save them as staged proposals under the skill folder, and asks the user after a video/motion task whether to save the skill.
-
----
-
-## 2. Confirmed Root Causes (from Light's read-only review)
-
-### Export black screen
-- `AppShell.tsx` renders `<ExportModal>` without `overlayDir`, `writeOverlayFrame`, or `overlayFrameLimit`, while `PreviewPanel.tsx` forwards them. In the desktop app the motion overlay PNG pass is skipped silently.
-- Both Rust export pipelines render `StripType::Motion` only via the optional overlay PNG input; missing overlay frames therefore drop motion-only/driven scenes and can produce black output.
-- `generateMotionOverlayFrames` caps at 3600 frames, uses synchronous `toDataURL` on the main thread, and can continue to FFmpeg after a skipped/failed overlay pass without failing visibly.
-
-### Export glitch audio
-- Audio is mixed with `amix=...:duration=longest:dropout_transition=0:normalize=0` and no limiter/headroom; summed sources clip past 0 dBFS.
-- Extended speed audio appends `atempo` after volume/fades/holds/timeline delay/resample, and mixes the original movie's full-window audio with a globally sped factor, causing overlapped, shortened, misaligned audio.
-- Extended input gathering adds audio streams for movie/sound strips without probing whether the source has audio.
-
-### Chat / skill / preview gaps
-- `AiChatPane.tsx` keeps entries in local `useState` only; providers are stateless fresh runs.
-- Composer has no image attachment; messages have no copy action; completion/error states are not explicit in all paths.
-- `TOOL_MODES` already has unused `box_select`; `VideoStage.tsx` has no marquee logic and store has no selected-object state.
-- No project preferences/onboarding trigger exists yet.
-- `ensure_project_skill_files` overwrites `.ai-editor/skills/cutcode-video-editor/`, so learned skills must live in a separate directory.
+1. **Remotion Studio timeline look & video-up / audio-down layout**:
+   - **Video / visual layers UP (top group)** and **Audio / voice layers DOWN (bottom group)**, separated by a crisp horizontal Video/Audio divider so visual tracks never mix awkwardly with audio tracks.
+   - **Remotion-style clip palette**: crisp Remotion Blue (`#0b84f3` / `#2563eb`) for primary video/movie clips, Sky/Indigo (`#38bdf8` / `#6366f1`) for Motion GFX / compositions, Teal/Amber accents for B-cut/overlays, and crisp Remotion Emerald (`#10b981`) for audio/voice clips on a clean dark studio surface.
+   - **Clip frame + audio cues**: Remotion-style frame-accurate ruler & clip frame badges (e.g. start–end frames / duration in frames `0–90f`), crisp frame-tick strip feel on video clips, and clean high-contrast audio waveform rendering on audio clips (and audio strip indicator on movie clips).
+2. **Desktop-grade selection (no browser feel)** — `user-select: none` on timeline/workspace chrome (preserving text selection in inputs, chat, and code), rubber-band marquee box-select on empty lane space, `Shift` + `Ctrl/Cmd` multi-select toggle, `Ctrl/Cmd+A` select all, `Escape` clear selection / cancel drag, and group-preserving drag when clicking an already-selected clip.
+3. **Silky-smooth drag & predictable non-override placement** — pointer-captured, `requestAnimationFrame`-throttled GPU `translate3d(dx, dy, 0)` dragging that tracks both time (X) and tracks (Y) live, supports multi-clip group drag, shows live magnetic snap guides (`computeMagneticSnap` for move, `computeTrimSnap` for trim), and previews neighbor displacement in real time. Default overlap mode switches to **`shuffle` (Push)** so moving a clip onto another clip pushes neighbors cleanly instead of stacking/overriding them, with a compact toolbar toggle (`Push` / `Auto-Track` / `Overwrite`) and single-step Undo.
+4. **Zero-lag 60fps playback & scrubbing** — decouple `currentTime` from `TimelinePanel`, `TrackRow`, `ClipBlock`, `TimeRuler` static ticks, `TimelineToolbar`, `TransportBar`, and `PreviewPanel` shells using a transient `playbackClock` subscription and direct DOM transforms, plus `React.memo` and lightweight single-path/canvas waveforms.
+5. **Fluid NLE navigation** — `Ctrl/Cmd+Wheel` cursor-anchored timeline zoom, `Shift+Wheel` horizontal scroll, middle-mouse / `Alt+drag` pan, and automatic edge scrolling when dragging clips or marquee boxes near viewport edges.
 
 ---
 
-## 3. Lead Decisions (answers to Light's open questions)
+## 2. Global Constraints
 
-1. **Ownership:** Approved as proposed. Light owns Rust/contracts/bridge/skills/types; Misa owns components/store/hooks/CSS/component tests. Light may adjust `src-tauri/src/models/project.rs` only as needed for export request/response types; keep `ProjectManifest` schema unchanged. Project preferences live in a separate JSON file.
-2. **IPC:** Approved: add the 7 new Tauri commands listed in Task 1 and update `lib.rs`, `ipc.ts`, `tauriBridge.ts`, `contracts.test.ts`. Do **not** add `clear_agent_history` now (defer). Overlay filesystem work uses existing `@tauri-apps/plugin-fs` behind `tauriBridge.ts` helpers, no new Rust command.
-3. **Onboarding:** Choosing 16:9/9:16 on Save updates the project canvas preset (16:9 → 1920×1080, 9:16 → 1080×1920). Trigger the modal once for a project on first footage import/drop (after media import) and intercept the first chat send (show modal, then dispatch the queued prompt after Save). Closing/dismissing does not mark onboarding complete, so it asks again on the next trigger. Default selections in UI: 16:9 + generated TTS, but save only on explicit Save.
-4. **Learned templates v1:** Agent-readable assets under `.ai-editor/skills/learned/` only (index + skill/template files, exposed via `CONTEXT.md`). Do **not** auto-add them to `manifest.templates` or the Templates tab in this phase.
-5. **Image upload caps:** Approved: up to 4 images per prompt, ≤10 MB each, formats `png/jpg/jpeg/webp/gif` validated by extension and magic bytes.
-6. **Transcript model:** One shared transcript per project (`.ai-editor/chat_history.json`); New Chat/multiple threads deferred.
-7. **Skill file count:** Approved: add `references/learned-skills.md`, update `SKILL_FILES` 8 → 9 and all sync/count tests.
-
----
-
-## 4. Git & Workspace Strategy
-
-- `main` is currently clean at `6e042dd`.
-- Commit this `PLAN.md` on `main` after user approval.
-- Create fresh worktrees (do not disturb old phase-1 worktrees):
-  - Light: `../AiVideoEditor-light-v2` on branch `feat/export-chat-backend`
-  - Misa: `../AiVideoEditor-misa-v2` on branch `feat/chat-ux-select-ui` (created from updated `main` after Light's contracts/backend land)
-- Strict zero-overlap file ownership. Only L merges into `main`.
-- Sequence: **Light backend/contracts + export fix → Near review of Light branch → L merge → Misa frontend → Near review of Misa branch → L merge → Near full gate + live FFmpeg/runtime check → report.**
+- **Zero backend / contract breakage:** Do NOT modify `src-tauri/**`, `skills/**`, `src/templates/agentGuide.ts`, `src/types/ipc.ts`, `src/lib/tauriBridge.ts`, or `src/types/__tests__/contracts.test.ts`.
+- **Preserve uncommitted working-tree edits on `main`:** Do NOT commit, revert, or touch the existing uncommitted changes under `skills/`, `src-tauri/`, and `src/templates/agentGuide.ts`. Worktrees branch cleanly from `HEAD` after committing only `PLAN.md`.
+- **Strict TypeScript:** `npx tsc --noEmit` must pass with `noUnusedLocals` and `noUnusedParameters`.
+- **Design tokens only:** Use CSS variables from `src/index.css` (`var(--accent-crimson)`, `var(--bg-sunken)`, `var(--track-*)`, etc.); no hardcoded hex colors in components.
+- **No new heavy dependencies:** Zero new npm packages required (pure TypeScript + React 19 + existing Lucide/Zustand/Tailwind stack).
+- **Backward compatibility:** All existing Vitest test suites must keep passing alongside new tests.
 
 ---
 
-## 5. Task 1 — Light (Architect/Backend): Contracts, Export Fix, Shared AI Services
+## 3. Review Focus (Critical Failure Modes Pinned by Tests)
 
-**Branch / worktree:** `feat/export-chat-backend` (`../AiVideoEditor-light-v2`)
+1. **Mixed locked + unlocked group drag:** Dragging a multi-selection containing both locked and unlocked clips (or dropping onto a locked track) keeps locked clips stationary, moves unlocked clips cleanly without crashing or corrupting relative offsets, and commits atomically.
+2. **Aborted drag (`Escape` / `pointercancel` / blur):** Cancelling mid-drag or mid-trim restores original clip positions immediately with zero store mutation and zero undo stack entry.
+3. **Zero 60fps timeline re-renders during playback:** Ticking `currentTime` rapidly in `useEditorStore` triggers **0** React re-renders of `TimelinePanel`, `TrackRow`, and `ClipBlock`, while the playhead line, ruler pill, and timecode readouts stay accurately synced.
+4. **No silent clip override on drop:** Dragging a clip onto an occupied range on the same track (or across tracks) in default `shuffle` (Push) mode never stacks two unlocked clips on top of each other, previews the push live before drop, and `Ctrl/Cmd+Z` reverts both the moved clip and pushed neighbors in a single undo step.
+5. **Editable text isolation:** Typing, selecting text, pressing `Ctrl/Cmd+A`, or pressing `Escape` inside track/clip rename inputs, search filter, AI chat composer, or code editor behaves normally and is never blocked by studio `user-select: none` or global NLE shortcuts.
+
+---
+
+## 4. Git & Team Execution Sequence
+
+- Commit only `PLAN.md` on `main` after user approval (leaving unrelated uncommitted edits untouched).
+- **Stage 1 — Light (`feat/studio-timeline-engine`, worktree `../AiVideoEditor-light-v3`):** Engine, store batch/overlap/selection APIs, `playbackClock`, keyboard shortcuts, and unit tests.
+- **Stage 2 — Near review of Light's branch** → report in `REVIEW.md` → Light fixes any valid findings (max 2 rounds) → L verifies diff & tests and merges into `main`.
+- **Stage 3 — Misa (`feat/studio-timeline-ui`, worktree `../AiVideoEditor-misa-v3` created from updated `main`):** Rebuilt zero-lag timeline, marquee selection, smooth X/Y group drag + live collision preview, magnetic trim, cursor-anchored wheel zoom, and preview/transport render isolation.
+- **Stage 4 — Near review of Misa's branch** → automated tests + live app/browser interactive verification of drag, selection, overlap, and playback smoothness → report in `REVIEW.md` → Misa fixes any valid findings (max 2 rounds) → L verifies diff & tests and merges into `main`.
+- **Stage 5 — Final gate on `main`:** Near runs `npx tsc --noEmit`, `npx vitest run`, `npm run build`, and `cd src-tauri && cargo test` → L reports done, not done, next step.
+
+---
+
+## 5. Task 1 — Light (Architect / Engine & Store)
+
+**Branch / worktree:** `feat/studio-timeline-engine` (`../AiVideoEditor-light-v3`)
 
 **Owned files (ONLY Light edits these):**
-- `src-tauri/src/export/mod.rs`
-- `src-tauri/src/export/ffmpeg.rs`
-- `src-tauri/src/export/filter_graph.rs`
-- `src-tauri/src/lib.rs`
-- `src-tauri/src/models/project.rs` (only export-related types if needed; no breaking manifest changes)
-- `src-tauri/src/models/agent.rs`
-- `src-tauri/src/agents/dispatcher.rs`
-- `src-tauri/src/agents/context_builder.rs`
-- `src-tauri/src/agents/skill.rs`
-- `src-tauri/src/agents/mod.rs`
-- `src-tauri/src/project/workspace.rs`
-- `skills/cutcode-video-editor/SKILL.md`
-- `skills/cutcode-video-editor/references/*.md` (new `learned-skills.md`; keep SKILL.md ~180–220 lines)
-- `src/templates/agentGuide.ts`
-- `src/types/agent.ts`
-- `src/types/project.ts`
-- `src/types/ipc.ts`
-- `src/types/__tests__/contracts.test.ts`
-- `src/lib/tauriBridge.ts`
-- Backend/Rust tests colocated in the Rust modules above
+- Create: `src/engine/timelineDrag.ts`
+- Create: `src/engine/__tests__/timelineDrag.test.ts`
+- Create: `src/lib/playbackClock.ts`
+- Create: `src/lib/__tests__/playbackClock.test.ts`
+- Modify: `src/engine/timelineOps.ts`
+- Modify: `src/engine/__tests__/timelineOps.test.ts`
+- Modify: `src/store/useEditorStore.ts`
+- Modify: `src/store/__tests__/useEditorStore.test.ts`
+- Modify: `src/hooks/useKeyboardShortcuts.ts`
+- Modify: `src/hooks/__tests__/useKeyboardShortcuts.test.tsx`
 
-### Scope
+### Interfaces Produced for Misa (Task 2)
 
-#### 1A. Export video/audio fix
-- `workspace.rs` / export: add path-safe overlay directory validation and cleanup-friendly helpers; Rust export validates that when the manifest has active `Motion` strips and `include_motion_overlays` is requested, an existing non-empty overlay sequence is present; otherwise return a clear `ExportError` instead of silently rendering black/omitting motion.
-- `ffmpeg.rs` + `filter_graph.rs`:
-  - Ensure legacy and extended pipelines render all strip types (`movie`/`image`/`color`/`text`/`adjustment`/`effect`/`motion`/`meta`) and motion overlays; cover motion-only, text/color/image-only, zero-clip, and multi-track scenes.
-  - Apply a consistent master audio chain: `aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo` and add `alimiter=limit=0.95:level=false:attack=5:release=50` after single/mix output to prevent clipping/harsh distortion.
-  - Rebuild speed-effect audio planning to mirror consumed video windows: trim source window using speed, apply `atempo` factors immediately after trim/setpts, trim to effect duration, then apply volume/fades/holds/timeline `adelay`/`apad`, pan, resample, limiter. Do not append `atempo` after delay/holds/fades. Keep original-speed audio only for unconsumed movie windows.
-  - Probe/cache `has_audio` before adding `[idx:a]` in the extended path; skip audio chains for silent movie sources.
-- Add bridge helpers in `tauriBridge.ts` for overlay directory create/write/cleanup via the existing Tauri fs plugin with non-Tauri fallbacks.
-- Rust tests: graph-string/order assertions for limiter, speed audio alignment, silent-source handling, motion overlay validation; FFmpeg integration tests where available (motion-only non-black frame, audio peak below clipping, speed-audio duration/alignment).
+1. **`src/lib/playbackClock.ts`**:
+   - `getCurrentTime(): number` — returns current `useEditorStore.getState().currentTime`.
+   - `subscribeCurrentTime(listener: (time: number, prevTime: number) => void): () => void` — subscribes to `useEditorStore` and invokes `listener` **only** when `currentTime` changes (no React re-render required by callers).
 
-#### 1B. Shared AI data services / contracts
-Add project-scoped files under `.ai-editor/` (atomic, path/symlink-safe, bounded sizes, no secrets):
-- `chat_history.json` (shared transcript, ~200-entry cap)
-- `preferences.json`
-- `attachments/<uuid>.<ext>`
-- `skills/learned/{INDEX.md,<slug>.md,templates/**,pending/**}`
-- `export_overlays/<runId>/` (temp, cleanup)
+2. **`src/engine/timelineOps.ts`**:
+   - `export interface BatchMoveClipOptions { clipIds: readonly string[]; deltaSeconds: number; channelDelta?: number; overlapMode?: OverlapMode; }`
+   - `export function moveClipsBatch(manifest: ProjectManifest, options: BatchMoveClipOptions): ProjectManifest`
+     - Moves all unlocked clips in `clipIds` by `deltaSeconds` (clamping the group's earliest moved clip to `>= 0` so relative offsets stay intact!) and shifts their channels by `channelDelta` (clamped `>= 1`, skipping/falling back cleanly if destination track is locked; creates tracks only when `overlapMode === "expand"` needs a free channel).
+     - Resolves collisions against non-dragged unlocked clips using `overlapMode` (`"shuffle"` pushes colliding clips right; `"expand"` places on nearest free channel; `"overwrite"` trims/splits/removes overlapped ranges).
+     - Never allows two moved/non-moved unlocked clips to silently stack on the same channel when `overlapMode` is `"shuffle"` or `"expand"`.
 
-New Tauri commands (all serde camelCase, `#[serde(default)]` backward-compatible, register in `lib.rs`, `ipc.ts`, `tauriBridge.ts` mock fallbacks, `contracts.test.ts`):
-1. `read_agent_history(root_dir) -> AgentHistoryEntry[]`
-2. `append_agent_history(root_dir, entry) -> AgentHistoryEntry`
-3. `save_chat_attachment(root_dir, file_name, data_base64) -> ChatImageAttachment` (magic-byte/extension validation, ≤10 MB, png/jpg/jpeg/webp/gif)
-4. `read_project_preferences(root_dir) -> ProjectPreferences`
-5. `write_project_preferences(root_dir, preferences) -> ProjectPreferences`
-6. `list_learned_skill_proposals(root_dir) -> LearnedSkillProposal[]`
-7. `resolve_learned_skill_proposal(root_dir, proposal_id, accept) -> LearnedSkillEntry | null` (accept promotes pending → active + rebuild index; reject removes pending)
+3. **`src/engine/timelineDrag.ts`**:
+   - `export interface DragPreviewInput`:
+     `{ manifest: ProjectManifest; draggedClipIds: readonly string[]; anchorClipId: string; rawDeltaSeconds: number; channelDelta: number; overlapMode: OverlapMode; magnetEnabled: boolean; playheadTime: number; snapThresholdSeconds: number; snapSettings: SnapSettings; }`
+   - `export interface ClipVisualPlacement`:
+     `{ clipId: string; start: number; duration: number; channel: number; trackId: string; kind: "dragged" | "displaced" | "trimmed"; }`
+   - `export interface DragPreviewResult`:
+     `{ effectiveDeltaSeconds: number; effectiveChannelDelta: number; snapGuideTime: number | null; placements: Record<string, ClipVisualPlacement>; overwrittenIds: string[]; hasConflict: boolean; blockedByLock: boolean; }`
+   - `export function computeDragPreview(input: DragPreviewInput): DragPreviewResult`
+     - Computes snapped `effectiveDeltaSeconds` (evaluating dragged group leading/trailing + anchor edges against non-dragged clips, playhead, markers, and `0.0s` via `computeMagneticSnap`).
+     - Simulates `moveClipsBatch` against `manifest` to produce live `placements` for **both** dragged clips and any displaced/trimmed neighbors, so Misa can render smooth real-time push/expand/overwrite previews before drop.
+   - `export interface MarqueeRect { startTime: number; endTime: number; channelMin: number; channelMax: number; }`
+   - `export function hitTestMarqueeClips(manifest: ProjectManifest, rect: MarqueeRect): string[]` — returns IDs of all clips whose `[timelineStart, timelineStart + duration]` intersects `[startTime, endTime]` and whose resolved channel is within `[channelMin, channelMax]`, ignoring hidden tracks.
+   - `export function computeCursorAnchoredZoom(params: { currentZoom: number; nextZoom: number; scrollLeft: number; cursorOffsetPx: number; }): { zoom: number; scrollLeft: number }` — pure math keeping the timeline timestamp under the mouse cursor pinned when zooming with `Ctrl/Cmd+Wheel`.
 
-Type additions in `src/types/project.ts`, `src/types/agent.ts` and mirror in Rust models:
-- `ProjectPreferences { videoFormat: "16:9" | "9:16" | null; voiceoverMode: "tts" | "user" | null; onboardingCompleted: boolean; updatedAt?: string }`
-- `SelectedObjectRef`, `ChatImageAttachment`
-- `AgentPromptRequest` optional `images` and `selectedObject`
-- `AgentHistoryEntry`, `LearnedSkillProposal`, `LearnedSkillEntry`
+4. **`src/store/useEditorStore.ts`**:
+   - Default `overlapMode`: change initial default from `"expand"` to `"shuffle"` (Push — never overrides clips on drop).
+   - **Video-up / Audio-down track ordering**: ensure `addVideoTrack` inserts new video tracks in the upper visual group (above audio tracks) and `addAudioTrack` appends audio tracks in the lower audio group (below all visual tracks), keeping `order` contiguous and `channel` values consistent. Also export a tiny pure helper `isAudioTrack(track: Track, clips?: readonly Clip[]): boolean` (in `src/engine/timelineDrag.ts`) so both engine and UI partition Video (top) vs Audio (bottom) identically!
+   - `toggleClipSelection(clipId: string): void` — toggles a single clip in/out of `selectedClipIds` (for `Ctrl/Cmd+Click`), updating `activeClipId` cleanly.
+   - `moveClip(clipId, newStart, opts?)` and `moveClipAndChannel(clipId, newStart, channel, opts?)` — accept `opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }`, and resolve overlap cleanly when `applyOverlap: true`.
+   - `moveClipsBatch(clipIds: readonly string[], deltaSeconds: number, channelDelta?: number, opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }): void` — commits the entire multi-clip move + overlap resolution as **one** Undo history entry via `commitNormalizedManifest`.
 
-#### 1C. Shared conversation history + prompt context
-- Before every run, dispatcher reads shared history and writes/refreshes `.ai-editor/CONVERSATION.md` (last ~20 turns, per-turn cap, labels with provider/model, attachment refs, selected object) and references it in the prompt preamble.
-- Preamble/SKILL/agentGuide explicitly state: shared conversation can span different providers/agents; continue prior plan/decisions unless the user redirects; no provider-native resume flags required.
-- Update `AgentPromptRequest` handling for image attachments: dispatcher adds saved attachment file paths to prompt context; skill docs explain inspecting attached images via file tools.
-- Audit dispatcher so every run emits exactly one terminal event (`Completed` or `Error`), never both/late; nonzero exit + stderr yields a descriptive Error; fatal parser errors produce Error. Add unit tests for terminal ordering and empty output.
+5. **`src/hooks/useKeyboardShortcuts.ts`**:
+   - Add `Ctrl/Cmd+A` → `store.selectAllClips()` (only when `!isEditableTarget(event.target)`).
+   - Add `Escape` → `store.clearSelection()` when `selectedClipIds.length > 0` (only when `!isEditableTarget(event.target)` and `!event.defaultPrevented`, so an active drag or modal that handles `Escape` first wins!).
 
-#### 1D. Select object + onboarding + learned skills context/skill
-- `SelectedObjectRef` in request: `context_builder.rs` validates against manifest and writes `## Selected Object` (id, name, stripType, track, time window, transform, motion module) plus a prompt line; skill docs say vague references target the selected object.
-- `ProjectPreferences`: `context_builder.rs` writes `## Editorial Preferences` (format + resolution, voiceover mode). Skill instructions: obey format for canvas/pacing/templates; `tts` → generate narration via zero-leak `anakot --tts-cli`; `user` → do not generate TTS, leave voiceover to user.
-- First-time onboarding in skill: on first footage drop/first prompt in a project with incomplete preferences, ask for 16:9 vs 9:16 and generated TTS vs user voiceover; use the `cutcode-question` block or follow prefs.
-- Learned skills:
-  - Add `references/learned-skills.md`. Agent saves reusable workflows/templates as pending proposal JSON under `.ai-editor/skills/learned/pending/<runId>-<slug>.json` (schema: id, runId, title, summary, kind workflow|template|both, category, tags, aspectRatios, defaultDuration, workflowMarkdown, template metadata, motionModuleSource). Never overwrite active learned files. Report staged proposal in final reply.
-  - Expose `ANAKOT_RUN_ID` env var to child agent runs in dispatcher.
-  - `context_builder.rs` adds `## Learned Skills & Templates` from active learned assets; preamble/skill tells agent to consult active learned skills before inventing new workflows and that pending items are not active until accepted.
-  - Bundled `ensure_project_skill_files` must keep only refreshing `.ai-editor/skills/cutcode-video-editor/`, never learned files.
-
-### Definition of Done (Task 1)
-- `cargo test` and `cargo clippy --all-targets -- -D warnings` pass.
-- `npx tsc --noEmit`, `npx vitest run` (relevant tests; coordinate baseline failing test), `npm run build` pass where applicable.
-- Live FFmpeg export verified with motion overlay + overlapping audio (sampled frames non-black, audio unclipped/aligned).
-- All 7 commands registered and covered by `contracts.test.ts`; no secrets in project files/context.
-- Committed cleanly on `feat/export-chat-backend`; report to L via `hc send t1p`.
+### Light Definition of Done
+- TDD unit tests written and passing for every new/modified function and all relevant Review Focus items (`timelineDrag.test.ts`, `playbackClock.test.ts`, `timelineOps.test.ts`, `useEditorStore.test.ts`, `useKeyboardShortcuts.test.tsx`).
+- `npx tsc --noEmit` and `npx vitest run` pass with 0 errors and 0 regressions.
+- Committed cleanly on `feat/studio-timeline-engine` and reported to L.
 
 ---
 
-## 6. Task 2 — Misa (Frontend): Export Wiring, Chat UX, Select Object, Onboarding, Learned Skill Card
+## 6. Task 2 — Misa (Frontend / Timeline & Studio UI + Performance)
 
-**Branch / worktree:** `feat/chat-ux-select-ui` (`../AiVideoEditor-misa-v2`, created from `main` after Light's branch merges)
+**Branch / worktree:** `feat/studio-timeline-ui` (`../AiVideoEditor-misa-v3`, branched from `main` after Light's branch merges)
 
 **Owned files (ONLY Misa edits these):**
-- `src/components/layout/AppShell.tsx`
-- `src/components/preview/ExportModal.tsx`
-- `src/components/preview/PreviewPanel.tsx` (only if needed)
-- `src/components/preview/VideoStage.tsx`
-- `src/components/chat/**` (including new components/modals and tests)
-- `src/store/useEditorStore.ts`
-- `src/store/useAgentActivityStore.ts` and its tests (if needed)
-- `src/hooks/**`
-- `src/index.css`
-- `src/__tests__/**` and component tests
+- Modify: `src/index.css`
+- Create: `src/components/timeline/PlayheadOverlay.tsx`
+- Modify: `src/components/timeline/TimelinePanel.tsx`
+- Modify: `src/components/timeline/TrackRow.tsx`
+- Modify: `src/components/timeline/ClipBlock.tsx`
+- Modify: `src/components/timeline/TimeRuler.tsx`
+- Modify: `src/components/timeline/TimelineToolbar.tsx`
+- Modify: `src/components/preview/PreviewPanel.tsx`
+- Modify: `src/components/preview/TransportBar.tsx`
+- Modify: `src/components/preview/VideoStage.tsx`
+- Modify / expand tests:
+  - `src/components/timeline/__tests__/ClipBlock.test.tsx`
+  - `src/components/timeline/__tests__/TimelinePanel.test.tsx`
+  - `src/components/timeline/__tests__/TimelineToolbar.test.tsx`
+  - `src/components/timeline/__tests__/TimeRuler.test.tsx`
+  - `src/components/preview/__tests__/PreviewPanel.test.tsx`
 
-### Scope
+### Deliverables
 
-#### 2A. Export wiring + failure UX
-- Pass `overlayDir`, `writeOverlayFrame`, `overlayFrameLimit` from `AppShell` to `<ExportModal>` using new bridge helpers with unique project `.ai-editor/export_overlays/<runId>` dir; always clean up in `finally` on success/error/cancel.
-- If visible motion clips exist and overlays are enabled, run overlay pass; if skipped/failed/0 frames, show clear visible error + Retry instead of silently exporting black; pass `includeMotionOverlays: true` only when frames were written. Surface missing motion-module errors.
-- Remove production silent 3600-frame truncation; render full `ceil(duration * fps)` frames; use async `canvas.toBlob`/per-frame yield (no blocking `toDataURL`), stream frames to disk without base64 accumulation, keep cancel responsive.
-- Tests: overlay dir passed when motion exists, cleanup, failure blocks export with visible error/Retry, cancel cleans up.
+1. **Remotion Studio Look, Video-Up / Audio-Down Layers, Clip Frame & Audio Visuals (`src/index.css`, `TimelinePanel.tsx`, `TrackRow.tsx`, `ClipBlock.tsx`, `TimeRuler.tsx`)**:
+   - **Remotion Studio color tokens in `src/index.css`**: update `--track-motion`, `--track-acut`, `--track-bcut`, `--track-voice` and their `-fill` tokens to Remotion Studio's crisp dark-studio palette (Remotion Blue `#0b84f3` for primary video/A-cut, Sky/Indigo `#38bdf8`/`#6366f1` for Motion GFX, Cyan/Amber `#22d3ee`/`#f59e0b` for B-cut/overlays, and Remotion Emerald `#10b981` for Audio/Voice tracks) with high-contrast white/crisp labels (`>= 4.5:1`) and refined rounded Remotion-style clip styling.
+   - **Video UP / Audio DOWN**: partition rendered tracks in `TimelinePanel.tsx` using Light's `isAudioTrack` helper so all video/visual tracks sit cleanly in the **top section** and all audio/voice tracks sit in the **bottom section**, separated by a slim, crisp **Video / Audio section divider** bar (`data-testid="timeline-av-divider"`).
+   - **Clip frame & audio presentation**:
+     - Show frame numbers on `TimeRuler` alongside time labels (e.g. Remotion-style crisp frame ticks + timecode/frame pill).
+     - Show crisp **frame span / duration readout** on clips (e.g. `0–90f` or `90f · 3.0s`) and subtle frame-strip/filmstrip visual framing on video clips (`movie`/`motion`/`image`), while audio clips (`sound`/`voice`) display clean Remotion-style high-contrast emerald waveforms (single memoized SVG `<path>` or cached Canvas) and movie clips with audio show a subtle bottom audio-strip cue.
+   - **Zero Browser Feel**: add `.studio-no-select` (`user-select: none; -webkit-user-select: none;`) on the timeline workspace and drag surfaces, while ensuring `<input>`, `<textarea>`, `[contenteditable]`, and chat/code areas remain freely selectable. Disable accidental native HTML ghost-drag on clips (`draggable={false}` / `onDragStart` prevented on clip chrome) while preserving Media Bin HTML5 drop onto track lanes.
 
-#### 2B. AI chat images + copy
-- `ChatComposer.tsx`: image picker button + hidden `<input type="file" multiple accept="image/*">`; paste/drop image support in `AiChatPane` drag zone; pending attachment chips with thumbnail/filename/remove; uploading/limit states (≤4 images, ≤10 MB each); validate before upload via bridge.
-- User bubble shows attachment thumbnails using `convertFileSrc`/bridge helper path.
-- `ChatMessageList.tsx`: copy button on every user/assistant message (hover/focus, aria-label), clipboard API with fallback, "Copied" feedback.
-- Persist attachments with history entries. Tests mock clipboard/FileReader/bridge.
+2. **Zero-Lag 60fps Playback & Render Isolation (`PlayheadOverlay.tsx`, `TimelinePanel.tsx`, `TimeRuler.tsx`, `TimelineToolbar.tsx`, `TransportBar.tsx`, `PreviewPanel.tsx`, `VideoStage.tsx`)**:
+   - Remove `useEditorStore((s) => s.currentTime)` from `TimelinePanel`, `TrackRow`, `ClipBlock`, `TimelineToolbar` root, `TransportBar` root, and `PreviewPanel` root.
+   - `PlayheadOverlay.tsx` subscribes via `subscribeCurrentTime` and moves both the 1px vertical playhead line and the ruler timecode pill via direct DOM `style.transform = translate3d(...)` and `textContent` updates (0 React re-renders per frame; also stays accurate on initial render & zoom changes).
+   - `TimeRuler.tsx` renders static ticks in a memoized layer (Canvas 2D or memoized tick strip that ONLY recomputes on `zoom`/`duration` changes) and handles pointer-captured smooth rAF scrubbing.
+   - Extract tiny leaf components `<LiveTimecode />` (in `TimelineToolbar.tsx`), `<TransportTimecode />` & `<TransportFrameInput />` (in `TransportBar.tsx`), and `<ActiveClipCountBadge />` & `<FullscreenScrubber />` (in `PreviewPanel.tsx`) so playback ticks never re-render toolbars, modals, or buttons.
+   - Wrap `TrackRow` and `ClipBlock` in `React.memo` with stable callbacks; replace 48+ `<rect>` waveform SVG nodes in `ClipBlock` with a single memoized `<path>` (or cached Canvas).
+   - Audit `VideoStage.tsx` to minimize per-frame allocations / unnecessary re-renders while preserving all existing rendering, compositor, and Select Object marquee features.
 
-#### 2C. Shared history UI
-- Hydrate chat entries from `readAgentHistory` on project open/projectRoot change.
-- On send: append user entry (await append before dispatch so Rust context sees it); on terminal event: append assistant entry (text/error/status, providerId, attachments, selectedObject).
-- Show provider/model badge per assistant turn; handle corrupt/missing history gracefully; avoid duplicate keys. Optional New Chat deferred.
-- Tests: hydrate, persist user+assistant, provider switch shows same transcript/context call.
+3. **Smooth Marquee Selection, Multi-Clip X/Y Drag & Live Non-Override Preview (`TimelinePanel.tsx`, `TrackRow.tsx`, `ClipBlock.tsx`, `TimelineToolbar.tsx`)**:
+   - **Marquee box-select**: Pointer-down and drag on empty lane space (in `select` mode) draws a crisp translucent crimson selection rectangle (`data-testid="timeline-marquee"`), live-selects intersecting clips via `hitTestMarqueeClips`, supports `Shift`/`Ctrl`/`Cmd` additive selection, and clears selection on a simple empty click.
+   - **Smart click & multi-select**:
+     - Plain click on an unselected clip selects only that clip.
+     - Plain click on an **already-selected** clip in a multi-selection keeps the group selected so you can immediately drag the whole group; if you release without dragging, it collapses selection to that clip.
+     - `Ctrl/Cmd + Click` calls `toggleClipSelection(clip.id)`.
+     - `Shift + Click` adds to selection.
+   - **Silky pointer-captured X/Y drag**:
+     - Uses Pointer Events (`onPointerDown` + `setPointerCapture` where available, with safe mouse/jsdom fallback so existing tests & all browsers work!) throttled via `requestAnimationFrame`.
+     - Calls `computeDragPreview(...)` on every animation frame, rendering:
+       - Dragged clip(s) moving smoothly in **both X and Y** via `transform: translate3d(dx, dy, 0)` with elevated shadow and live start-time pill.
+       - Displaced neighbor clips smoothly sliding via GPU `translate3d(...)` with a short CSS transition (`transform 120ms ease-out`) so the user sees Push / Auto-Track / Overwrite **before** releasing.
+       - Active snap guide line and target track highlight.
+     - Pressing `Escape` (or `pointercancel`) aborts drag cleanly with zero store commit.
+     - On drop, commits via `moveClipsBatch(..., { applyOverlap: true })` in a **single Undo entry**.
+   - **Magnetic trim handles**: Wider 8px edge grab zone with crisp 3px visual highlight on hover/select, wired to `computeTrimSnap` with live snap guide + duration pill, and `Escape` cancel.
+   - **Toolbar Overlap Mode control**: Compact segmented toggle in `TimelineToolbar.tsx` (`Push` = `shuffle` default, `Auto` = `expand`, `Overwrite` = `overwrite`) so the user always sees and controls overlap behavior.
+   - **Wheel & Pan Navigation**: `Ctrl/Cmd + Wheel` zooms anchored to cursor using `computeCursorAnchoredZoom`; `Shift + Wheel` scrolls horizontally; middle-mouse drag or `Alt + Drag` pans timeline smoothly; edge auto-scroll when dragging clips/marquee near scroll edges.
 
-#### 2D. Select Object marquee tool
-- Enable existing `"box_select"` tool mode as "Select Object" in `TimelineToolbar.tsx` (icon, shortcut `O`, label) with preview crosshair cursor.
-- `VideoStage.tsx`: when `toolMode === "box_select"`, pointerdown starts marquee (pointer capture), draw accent translucent bordered rect; convert stage CSS coords → manifest canvas coords (account letterbox/aspect/scale via pure helpers for tests); on pointerup intersect rect with active visual clips at `currentTime` using transformed bounds (include motion strips; exclude hidden/audio/adjustment/effect/meta), pick topmost by channel then order; tiny drag = point hit-test. On hit call `selectClip(id)` and set `selectedObject: SelectedObjectRef`; on miss clear both. Escape cancels; tool stays active until switched.
-- Store: `selectedObject` state + actions; clears on explicit deselect, clip deletion, project switch; updates/clears on selection via other tools.
-- `ChatComposer.tsx`: show chip `Object: <name> · <id> (<stripType>)` with remove X; include in send payload/history entry.
-- Tests: geometry/hit-test pure helpers, store, chip + payload.
-
-#### 2E. Completion/error feedback
-- Guard terminal state in `AiChatPane.tsx` (ignore late deltas/completed after error/stopped); capture prompt reliably at assistant entry creation; launch-catch creates clear error entry with retryPrompt and message.
-- `ChatMessageList.tsx`: explicit completion footer/status (including "Completed — no response text returned." when empty), clear red error card with title/detail/provider + Retry, clear "Stopped by user"; empty streaming shows indicator then terminal state.
-- Tests for completed-empty, error, retry, stop event sequences.
-
-#### 2F. First-time onboarding
-- New `OnboardingPreferencesModal` component (design tokens): two explicit choices (16:9 vs 9:16; generated TTS vs user-recorded voiceover), Save. Load prefs after project open; trigger once when prefs incomplete on first footage import/drop (after media import) and intercept first chat send (show modal, then send queued prompt after Save). Save persists prefs via bridge, applies canvas preset via `updateSceneSettings` (16:9 → 1920×1080, 9:16 → 1080×1920), marks complete. Dismiss does not mark complete.
-- Tests for both triggers, persistence, canvas update.
-
-#### 2G. Learned skill post-task card
-- On assistant `completed`, call `listLearnedSkillProposals(projectRoot)`; if proposals match current run (or pending), render post-task card in chat: "Save this workflow as a reusable skill/template?" title/summary + Save / Discard. Save/Discard call `resolveLearnedSkillProposal`; show confirmation; handle errors; do not block chat input.
-- Tests for card + accept/discard calls.
-
-#### 2H. Baseline test fix
-- Fix pre-existing failing `src/components/chat/__tests__/AiChatPane.test.tsx:220` referencing removed `"gpt-5-codex"` as part of Task 2.
-
-### Definition of Done (Task 2)
-- `npx tsc --noEmit`, `npx vitest run`, `npm run build` pass.
-- Keyboard usable and responsive; design tokens used; no hardcoded palette colors.
-- Committed cleanly on `feat/chat-ux-select-ui`; report to L via `hc send t1p` with how to see each feature.
-
----
-
-## 7. Task 3 — Near (Tester/Reviewer): Cross-Branch Audit & Live Gate
-
-- Review each branch diff against its owned-files list (zero overlap).
-- Run all gates on each branch: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `npx tsc --noEmit`, `npx vitest run`, `npm run build`.
-- Live checks: real FFmpeg export with motion/text/color/image + overlapping audio (sample frames non-black, audio peak ≤ 0 dBFS, duration/sync correct, speed effect alignment), chat image upload/copy, provider switch history continuation, select-object hit/miss/marquee + chip payload, completion/error/retry UX, onboarding triggers + canvas update, learned skill proposal accept/discard.
-- Security/robustness: no API keys leaked, path traversal/symlink safety, size caps, corrupt JSON handling.
-- Write findings in `REVIEW.md` and report PASS/FAIL to L with file/steps/expected/actual/severity.
+### Misa Definition of Done
+- All updated & new component tests pass — including a dedicated render-count test proving `TimelinePanel`, `TrackRow`, and `ClipBlock` do **0** re-renders during `currentTime` playback ticks, plus tests for marquee selection, multi-clip X/Y drag, Push non-override drop + single Undo, `Escape` drag cancel, Ctrl/Cmd toggle, trim snapping, and cursor-anchored zoom.
+- `npx tsc --noEmit`, `npx vitest run`, and `npm run build` pass cleanly.
+- Visually tested in running dev app (`npm run dev`).
+- Committed cleanly on `feat/studio-timeline-ui` and reported to L.
 
 ---
 
-## 8. Final Acceptance Criteria
+## 7. Task 3 — Near (Tester & Reviewer)
 
-- Exported MP4 renders every scene and clean synchronized audio; no black-screen or glitch/clipping output; overlay failures are visible and retryable.
-- AI chat supports image upload (validated/capped) and copy-message.
-- Shared transcript persists per project and is used by all providers on switch; both user and assistant turns recorded.
-- Select Object tool works with draggable marquee, selects topmost active visual clip, and shows object id/name chip in composer + payload/context.
-- Every AI run ends with visible completion or error + Retry; no silent hangs.
-- First-time footage drop/first prompt triggers format + voiceover onboarding; preferences persist and apply canvas preset; agent follows preferences.
-- Learned skill proposals are staged, user is asked after motion/video tasks, accept promotes to `.ai-editor/skills/learned/`, reject discards; active learned skills appear in context; bundled skill dir is never polluted.
-- All Rust/TS gates and live checks pass; Near verdict PASS.
+- **Review 1:** Review Light's branch `feat/studio-timeline-engine`, run tests, verify all Review Focus invariants, write findings in `REVIEW.md`, report PASS/FAIL to L.
+- **Review 2:** Review Misa's branch `feat/studio-timeline-ui`, run tests, launch/inspect the live studio UI (testing drag smoothness, marquee selection, non-override Push drop, multi-clip move, playback smoothness, and text selection inside inputs/chat), write findings in `REVIEW.md`, report PASS/FAIL to L.
+- **Final Verification (on merged `main`):** Run full verification gate (`npx tsc --noEmit`, `npx vitest run`, `npm run build`, `cd src-tauri && cargo test`) and report final PASS/FAIL to L.

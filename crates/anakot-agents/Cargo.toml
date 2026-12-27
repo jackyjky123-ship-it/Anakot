@@ -1,0 +1,20 @@
+[package]
+name = "anakot-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri-free multi-provider AI CLI dispatcher, upgraded NDJSON stream parser with thinking and live code preview, HybridChatController, and bundled skill"
+
+[dependencies]
+anakot-core.workspace = true
+anakot-project.workspace = true
+anakot-tts.workspace = true
+chrono.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+which.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,558 @@
+//! GPU stage compositor powered by `shaders/compositor.slang`.
+//!
+//! Renders declarative [`anakot_core::MotionScene`] frames, uploaded media
+//! textures, and intro/outro transitions cleanly onto either a windowed preview
+//! texture/surface or an offscreen target for headless FFmpeg export.
+
+use crate::context::{GpuContext, GpuError};
+use crate::COMPOSITOR_WGSL;
+use anakot_core::{
+    evaluate_scene, EvaluatedFrame, EvaluatedPrimitiveKind, MotionScene, TransitionKind,
+    TransitionPlacement,
+};
+use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
+
+/// Active intro or outro transition applied to a stage scene render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveTransition {
+    pub kind: TransitionKind,
+    pub placement: TransitionPlacement,
+    /// Normalized transition progress in `0.0..=1.0` (0 = invisible/off-stage, 1 = fully visible).
+    pub progress: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct StageGlobalsGpu {
+    stage_info: [f32; 4],
+    transition: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct StageLayerGpu {
+    bounds: [f32; 4],
+    transform: [f32; 4],
+    color_a: [f32; 4],
+    color_b: [f32; 4],
+    style: [f32; 4],
+    extra: [f32; 4],
+    shader_params: [f32; 4],
+    uv_rect: [f32; 4],
+}
+
+struct MediaTextureEntry {
+    _texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+/// Multi-layer `wgpu` compositor backed by `shaders/compositor.slang`.
+pub struct StageCompositor {
+    pipeline: wgpu::RenderPipeline,
+    globals_buffer: wgpu::Buffer,
+    layers_buffer: wgpu::Buffer,
+    layers_capacity: usize,
+    bg0_layout: wgpu::BindGroupLayout,
+    bg0: wgpu::BindGroup,
+    tex_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    fallback_tex: MediaTextureEntry,
+    media_textures: HashMap<String, MediaTextureEntry>,
+}
+
+impl StageCompositor {
+    pub fn new(ctx: &GpuContext, target_format: wgpu::TextureFormat) -> Self {
+        let device = ctx.device();
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("anakot-compositor-shader"),
+            source: wgpu::ShaderSource::Wgsl(COMPOSITOR_WGSL.into()),
+        });
+
+        let bg0_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("compositor-bg0-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("compositor-tex-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("compositor-pipeline-layout"),
+            bind_group_layouts: &[&bg0_layout, &tex_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("compositor-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compositor-globals"),
+            size: std::mem::size_of::<StageGlobalsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let layers_capacity = 128;
+        let layers_buffer = Self::create_layers_buffer(device, layers_capacity);
+        let bg0 = Self::create_bg0(device, &bg0_layout, &globals_buffer, &layers_buffer);
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("compositor-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let fallback_tex = Self::create_media_texture(ctx, &tex_layout, &sampler, 1, 1, &[255, 255, 255, 255]);
+
+        Self {
+            pipeline,
+            globals_buffer,
+            layers_buffer,
+            layers_capacity,
+            bg0_layout,
+            bg0,
+            tex_layout,
+            sampler,
+            fallback_tex,
+            media_textures: HashMap::new(),
+        }
+    }
+
+    fn create_layers_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compositor-layers"),
+            size: (capacity.max(1) * std::mem::size_of::<StageLayerGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn create_bg0(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        layers: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("compositor-bg0"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: layers.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_media_texture(
+        ctx: &GpuContext,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> MediaTextureEntry {
+        let w = width.max(1);
+        let h = height.max(1);
+        let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("compositor-media-tex"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if rgba.len() == (w * h * 4) as usize {
+            ctx.queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = ctx.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("compositor-media-bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        });
+        MediaTextureEntry {
+            _texture: texture,
+            bind_group,
+        }
+    }
+
+    /// Upload or replace an RGBA8 media frame (decoded video frame, image, or
+    /// rasterized text layer) keyed by path/layer ID.
+    pub fn upload_media_frame(
+        &mut self,
+        ctx: &GpuContext,
+        key: impl Into<String>,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) {
+        let entry =
+            Self::create_media_texture(ctx, &self.tex_layout, &self.sampler, width, height, rgba);
+        self.media_textures.insert(key.into(), entry);
+    }
+
+    pub fn remove_media_frame(&mut self, key: &str) {
+        self.media_textures.remove(key);
+    }
+
+    /// Evaluate and render a [`MotionScene`] at `time_sec` into `target_view`.
+    pub fn render_scene(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        scene: &MotionScene,
+        time_sec: f64,
+        transition: Option<ActiveTransition>,
+    ) {
+        let frame = evaluate_scene(scene, time_sec);
+        self.render_evaluated_frame(ctx, encoder, target_view, &frame, transition);
+    }
+
+    /// Render a pre-evaluated [`EvaluatedFrame`] into `target_view`.
+    pub fn render_evaluated_frame(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        frame: &EvaluatedFrame,
+        transition: Option<ActiveTransition>,
+    ) {
+        let scene_w = frame.width.max(1) as f32;
+        let scene_h = frame.height.max(1) as f32;
+
+        // Compute transition transform & shader params.
+        let (trans_code, trans_p, trans_opacity, offset_x, offset_y, zoom_scale) =
+            match transition {
+                None => (0.0_f32, 1.0_f32, 1.0_f32, 0.0_f32, 0.0_f32, 1.0_f32),
+                Some(tr) => {
+                    let p = tr.progress.clamp(0.0, 1.0);
+                    let inv = 1.0 - p;
+                    match tr.kind {
+                        TransitionKind::None => (0.0, 1.0, 1.0, 0.0, 0.0, 1.0),
+                        TransitionKind::Fade | TransitionKind::Dissolve => {
+                            (1.0, p, p, 0.0, 0.0, 1.0)
+                        }
+                        TransitionKind::SlideLeft => (0.0, p, p.sqrt(), inv * scene_w, 0.0, 1.0),
+                        TransitionKind::SlideRight => (0.0, p, p.sqrt(), -inv * scene_w, 0.0, 1.0),
+                        TransitionKind::SlideUp => (0.0, p, p.sqrt(), 0.0, inv * scene_h, 1.0),
+                        TransitionKind::SlideDown => (0.0, p, p.sqrt(), 0.0, -inv * scene_h, 1.0),
+                        TransitionKind::ZoomIn => (1.0, p, p, 0.0, 0.0, 0.85 + 0.15 * p),
+                        TransitionKind::ZoomOut => (1.0, p, p, 0.0, 0.0, 1.15 - 0.15 * p),
+                        TransitionKind::WipeLeft => (2.0, p, 1.0, 0.0, 0.0, 1.0),
+                        TransitionKind::WipeRight => (3.0, p, 1.0, 0.0, 0.0, 1.0),
+                        TransitionKind::WipeUp => (4.0, p, 1.0, 0.0, 0.0, 1.0),
+                        TransitionKind::WipeDown => (5.0, p, 1.0, 0.0, 0.0, 1.0),
+                    }
+                }
+            };
+
+        let mut gpu_layers: Vec<StageLayerGpu> = Vec::with_capacity(frame.primitives.len());
+        let mut tex_keys: Vec<Option<String>> = Vec::with_capacity(frame.primitives.len());
+
+        for prim in &frame.primitives {
+            let mut bounds = prim.bounds;
+            bounds[0] += offset_x;
+            bounds[1] += offset_y;
+            let scale = [prim.scale[0] * zoom_scale, prim.scale[1] * zoom_scale];
+
+            match &prim.kind {
+                EvaluatedPrimitiveKind::Rect {
+                    color,
+                    corner_radius,
+                    border_color,
+                    border_width,
+                } => {
+                    gpu_layers.push(StageLayerGpu {
+                        bounds,
+                        transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                        color_a: *color,
+                        color_b: *border_color,
+                        style: [0.0, *corner_radius, *border_width, prim.rotation_rad],
+                        extra: [prim.opacity, 0.0, frame.time_sec as f32, 0.0],
+                        shader_params: [0.0; 4],
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    });
+                    tex_keys.push(None);
+                }
+                EvaluatedPrimitiveKind::Circle {
+                    color,
+                    border_color,
+                    border_width,
+                } => {
+                    gpu_layers.push(StageLayerGpu {
+                        bounds,
+                        transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                        color_a: *color,
+                        color_b: *border_color,
+                        style: [1.0, 0.0, *border_width, prim.rotation_rad],
+                        extra: [prim.opacity, 0.0, frame.time_sec as f32, 0.0],
+                        shader_params: [0.0; 4],
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    });
+                    tex_keys.push(None);
+                }
+                EvaluatedPrimitiveKind::Gradient {
+                    start_color,
+                    end_color,
+                    angle_rad,
+                    corner_radius,
+                } => {
+                    gpu_layers.push(StageLayerGpu {
+                        bounds,
+                        transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                        color_a: *start_color,
+                        color_b: *end_color,
+                        style: [2.0, *corner_radius, 0.0, prim.rotation_rad],
+                        extra: [prim.opacity, *angle_rad, frame.time_sec as f32, 0.0],
+                        shader_params: [0.0; 4],
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    });
+                    tex_keys.push(None);
+                }
+                EvaluatedPrimitiveKind::Image { path, corner_radius } => {
+                    gpu_layers.push(StageLayerGpu {
+                        bounds,
+                        transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                        color_a: [1.0, 1.0, 1.0, 1.0],
+                        color_b: [0.0; 4],
+                        style: [3.0, *corner_radius, 0.0, prim.rotation_rad],
+                        extra: [prim.opacity, 0.0, frame.time_sec as f32, 0.0],
+                        shader_params: [0.0; 4],
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    });
+                    tex_keys.push(Some(path.clone()));
+                }
+                EvaluatedPrimitiveKind::Text { color, .. } => {
+                    // If the caller uploaded a rasterized text texture for `layer_id`,
+                    // sample it cleanly; otherwise skip raw box fill so `anakot-ui`
+                    // can draw crisp cosmic-text glyphs directly over the stage.
+                    if self.media_textures.contains_key(&prim.layer_id) {
+                        gpu_layers.push(StageLayerGpu {
+                            bounds,
+                            transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                            color_a: *color,
+                            color_b: [0.0; 4],
+                            style: [3.0, 0.0, 0.0, prim.rotation_rad],
+                            extra: [prim.opacity, 0.0, frame.time_sec as f32, 0.0],
+                            shader_params: [0.0; 4],
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        });
+                        tex_keys.push(Some(prim.layer_id.clone()));
+                    }
+                }
+                EvaluatedPrimitiveKind::ShaderQuad {
+                    effect,
+                    params,
+                    color_a,
+                    color_b,
+                    time_sec,
+                } => {
+                    let effect_id = match effect.to_ascii_lowercase().as_str() {
+                        "grid" => 1.0,
+                        "vignette" => 2.0,
+                        _ => 0.0,
+                    };
+                    gpu_layers.push(StageLayerGpu {
+                        bounds,
+                        transform: [prim.anchor[0], prim.anchor[1], scale[0], scale[1]],
+                        color_a: *color_a,
+                        color_b: *color_b,
+                        style: [4.0, 0.0, 0.0, prim.rotation_rad],
+                        extra: [prim.opacity, effect_id, *time_sec, 0.0],
+                        shader_params: *params,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    });
+                    tex_keys.push(None);
+                }
+            }
+        }
+
+        if gpu_layers.len() > self.layers_capacity {
+            let new_cap = gpu_layers.len().next_power_of_two();
+            self.layers_buffer = Self::create_layers_buffer(ctx.device(), new_cap);
+            self.layers_capacity = new_cap;
+            self.bg0 =
+                Self::create_bg0(ctx.device(), &self.bg0_layout, &self.globals_buffer, &self.layers_buffer);
+        }
+
+        let globals = StageGlobalsGpu {
+            stage_info: [scene_w, scene_h, frame.time_sec as f32, scene_w / scene_h],
+            transition: [trans_code, trans_p, trans_opacity, 0.0],
+        };
+        ctx.queue()
+            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        if !gpu_layers.is_empty() {
+            ctx.queue()
+                .write_buffer(&self.layers_buffer, 0, bytemuck::cast_slice(&gpu_layers));
+        }
+
+        let bg = frame.background;
+        let clear = wgpu::Color {
+            r: bg[0] as f64,
+            g: bg[1] as f64,
+            b: bg[2] as f64,
+            a: bg[3] as f64,
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("stage-compositor-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bg0, &[]);
+
+        for (idx, tex_key) in tex_keys.iter().enumerate() {
+            let bg = tex_key
+                .as_deref()
+                .and_then(|k| self.media_textures.get(k))
+                .map(|entry| &entry.bind_group)
+                .unwrap_or(&self.fallback_tex.bind_group);
+            pass.set_bind_group(1, bg, &[]);
+            pass.draw(0..6, idx as u32..(idx as u32 + 1));
+        }
+    }
+
+    /// Headlessly render a [`MotionScene`] frame to tightly-packed RGBA8 bytes
+    /// (used by `anakot-export` FFmpeg pipe and integration tests).
+    pub fn render_scene_to_rgba8(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &MotionScene,
+        time_sec: f64,
+        width: u32,
+        height: u32,
+        transition: Option<ActiveTransition>,
+    ) -> Result<Vec<u8>, GpuError> {
+        if width == 0 || height == 0 {
+            return Err(GpuError::InvalidDimensions(width, height));
+        }
+        let target = ctx.create_offscreen_target(width, height);
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("stage-offscreen-encoder"),
+            });
+        self.render_scene(ctx, &mut encoder, &target.view, scene, time_sec, transition);
+        ctx.queue().submit(Some(encoder.finish()));
+        ctx.readback_rgba8(&target)
+    }
+}

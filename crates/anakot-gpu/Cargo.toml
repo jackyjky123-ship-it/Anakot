@@ -1,0 +1,16 @@
+[package]
+name = "anakot-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust wgpu renderer with Khronos Slang shaders for UI SDF batching, MotionScene compositing, and audio waveforms/dB meter"
+
+[build-dependencies]
+anakot-slang-build.workspace = true
+
+[dependencies]
+anakot-core.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true

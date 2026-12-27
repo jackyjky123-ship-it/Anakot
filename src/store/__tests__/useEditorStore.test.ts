@@ -1567,3 +1567,155 @@ describe("Wave A — Blender VSE state, selection, operators & auto-keying", () 
     ).toBeCloseTo(1, 6);
   });
 });
+
+describe("Phase 3 — studio timeline defaults, Video-up/Audio-down tracks, toggleClipSelection, overlap & batch moves", () => {
+  it("defaults overlapMode to shuffle (Push) on fresh store and loadProject", () => {
+    expect(useEditorStore.getState().overlapMode).toBe("shuffle");
+    load();
+    expect(useEditorStore.getState().overlapMode).toBe("shuffle");
+  });
+
+  it("maintains Video-up / Audio-down ordering with contiguous order and consistent channels in addVideoTrack and addAudioTrack", () => {
+    load([]);
+
+    const audio2 = useEditorStore.getState().addAudioTrack("Music")!;
+    expect(audio2.kind).toBe("voice");
+    expect(audio2.name).toBe("Music");
+
+    const video4 = useEditorStore.getState().addVideoTrack("Overlay")!;
+    expect(video4.name).toBe("Overlay");
+
+    const audio3 = useEditorStore.getState().addAudioTrack()!;
+    expect(audio3.kind).toBe("voice");
+
+    const tracks = useEditorStore.getState().manifest!.tracks;
+    const sorted = [...tracks].sort((a, b) => a.order - b.order);
+
+    // Order is strictly contiguous 0..N-1
+    expect(sorted.map((t) => t.order)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    // Channels are strictly descending N..1 matching top-to-bottom order
+    expect(sorted.map((t) => channelOfTrack(t, tracks))).toEqual([7, 6, 5, 4, 3, 2, 1]);
+
+    // All video/visual tracks strictly precede all audio tracks
+    const audioStartIdx = sorted.findIndex((t) => t.kind === "voice");
+    expect(audioStartIdx).toBe(4);
+    expect(sorted.slice(0, audioStartIdx).every((t) => t.kind !== "voice")).toBe(true);
+    expect(sorted.slice(audioStartIdx).every((t) => t.kind === "voice")).toBe(true);
+
+    // New video track is in the upper visual group; new audio tracks are appended at the bottom
+    expect(sorted[0].id).toBe(video4.id);
+    expect(sorted[sorted.length - 2].id).toBe(audio2.id);
+    expect(sorted[sorted.length - 1].id).toBe(audio3.id);
+    expectNormalized();
+
+    // Undo cleanly restores prior state
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().manifest!.tracks).toHaveLength(6);
+  });
+
+  it("toggleClipSelection toggles clips in/out, updates activeClipId, prunes stale keyframe, and creates no history", () => {
+    load([
+      makeClip({
+        id: "a",
+        timelineStart: 0,
+        duration: 2,
+        keyframes: { opacity: [kf("k1", 0, 1)] },
+      }),
+      makeClip({ id: "b", timelineStart: 3, duration: 2 }),
+      makeClip({ id: "c", timelineStart: 6, duration: 2 }),
+    ]);
+
+    const store = useEditorStore.getState();
+    store.toggleClipSelection("a");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a"]);
+    expect(useEditorStore.getState().activeClipId).toBe("a");
+
+    store.selectKeyframe("a", "opacity", "k1");
+    store.toggleClipSelection("b");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a", "b"]);
+    expect(useEditorStore.getState().activeClipId).toBe("b");
+
+    // Toggle off "b" -> active falls back to "a"
+    store.toggleClipSelection("b");
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["a"]);
+    expect(useEditorStore.getState().activeClipId).toBe("a");
+    expect(useEditorStore.getState().selectedKeyframe?.clipId).toBe("a");
+
+    // Toggle off "a" -> selection empty, active null, stale keyframe pruned
+    store.toggleClipSelection("a");
+    expect(useEditorStore.getState().selectedClipIds).toEqual([]);
+    expect(useEditorStore.getState().activeClipId).toBeNull();
+    expect(useEditorStore.getState().selectedKeyframe).toBeNull();
+
+    // Unknown id is a safe no-op
+    store.toggleClipSelection("non-existent");
+    expect(useEditorStore.getState().selectedClipIds).toEqual([]);
+    expect(useEditorStore.getState().canUndo()).toBe(false);
+  });
+
+  it("moveClip and moveClipAndChannel support applyOverlap and explicit overlapMode in one Undo step", () => {
+    load([
+      makeClip({ id: "a", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "b", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+      makeClip({ id: "c", trackId: "track-acut", kind: "a_cut", timelineStart: 4, duration: 2 }),
+    ]);
+
+    // Default overlapMode is shuffle: moving "a" onto "b" pushes "b" right
+    useEditorStore.getState().moveClip("a", 3, { applyOverlap: true });
+    let clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "a")?.timelineStart).toBeCloseTo(3, 6);
+    expect(clips.find((c) => c.id === "b")?.timelineStart).toBeCloseTo(5, 6);
+    expect(useEditorStore.getState().history.past).toHaveLength(1);
+
+    // Single undo reverts both moved clip and pushed neighbor
+    useEditorStore.getState().undo();
+    clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "a")?.timelineStart).toBeCloseTo(0, 6);
+    expect(clips.find((c) => c.id === "b")?.timelineStart).toBeCloseTo(4, 6);
+
+    // moveClipAndChannel onto track-acut (ch 2) overlapping "c" with explicit overwrite mode
+    useEditorStore.getState().moveClipAndChannel("a", 5, 2, {
+      applyOverlap: true,
+      overlapMode: "overwrite",
+    });
+    clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "a")?.trackId).toBe("track-acut");
+    expect(clips.find((c) => c.id === "c")?.duration).toBeCloseTo(1, 6);
+    expect(useEditorStore.getState().history.past).toHaveLength(1);
+
+    // Single undo reverts both channel move and overwrite trim
+    useEditorStore.getState().undo();
+    clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "a")?.trackId).toBe("track-bcut");
+    expect(clips.find((c) => c.id === "c")?.duration).toBeCloseTo(2, 6);
+  });
+
+  it("moveClipsBatch moves mixed groups with Push non-override and reverts in a single Undo entry", () => {
+    load([
+      makeClip({ id: "locked", trackId: "track-acut", kind: "a_cut", timelineStart: 0.5, duration: 1, locked: true }),
+      makeClip({ id: "m1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "m2", trackId: "track-acut", kind: "a_cut", timelineStart: 2, duration: 2 }),
+      makeClip({ id: "neighbor", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+    ]);
+
+    useEditorStore
+      .getState()
+      .moveClipsBatch(["locked", "m1", "m2"], 3, 0, { applyOverlap: true });
+
+    let clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "locked")?.timelineStart).toBeCloseTo(0.5, 6);
+    expect(clips.find((c) => c.id === "m1")?.timelineStart).toBeCloseTo(3, 6);
+    expect(clips.find((c) => c.id === "m2")?.timelineStart).toBeCloseTo(5, 6);
+    expect(clips.find((c) => c.id === "neighbor")?.timelineStart).toBeCloseTo(5, 6);
+    expect(useEditorStore.getState().history.past).toHaveLength(1);
+    expectNormalized();
+
+    // Single Ctrl/Cmd+Z reverts moved clips AND pushed neighbor together
+    useEditorStore.getState().undo();
+    clips = useEditorStore.getState().manifest!.clips;
+    expect(clips.find((c) => c.id === "m1")?.timelineStart).toBeCloseTo(0, 6);
+    expect(clips.find((c) => c.id === "m2")?.timelineStart).toBeCloseTo(2, 6);
+    expect(clips.find((c) => c.id === "neighbor")?.timelineStart).toBeCloseTo(4, 6);
+    expect(useEditorStore.getState().history.past).toHaveLength(0);
+  });
+});

@@ -4,6 +4,7 @@ import {
   deleteClips,
   getTimelineDuration,
   moveClip,
+  moveClipsBatch,
   removeKeyframe,
   retimeKeyframe,
   splitClipAtTime,
@@ -11,11 +12,15 @@ import {
   upsertKeyframe,
 } from "../timelineOps";
 import { evaluateKeyframes, resolveClipStateAtTime } from "../keyframes";
+import { channelOfTrack } from "../normalizeManifest";
 import {
   DEFAULT_CLIP_TRANSFORM,
+  TRACK_KIND_ORDER,
   type Clip,
   type EasingType,
   type Keyframe,
+  type ProjectManifest,
+  type Track,
 } from "../../types/project";
 
 function kf(
@@ -402,5 +407,257 @@ describe("cross-module split continuity", () => {
       0
     );
     expect(leftValue).toBeCloseTo(rightValue, 6);
+  });
+});
+
+function makeBatchManifest(
+  clips: Clip[],
+  trackOverrides: Partial<Record<string, Partial<Track>>> = {}
+): ProjectManifest {
+  const ids: Record<string, string> = {
+    motion_gfx: "track-motion",
+    b_cut: "track-bcut",
+    a_cut: "track-acut",
+    voice: "track-voice",
+  };
+  const tracks: Track[] = TRACK_KIND_ORDER.map((kind, order) => {
+    const id = ids[kind];
+    return {
+      id,
+      kind,
+      name: kind,
+      muted: false,
+      hidden: false,
+      locked: false,
+      order,
+      channel: TRACK_KIND_ORDER.length - order,
+      ...(trackOverrides[id] ?? {}),
+    };
+  });
+  return {
+    version: "1.0.0",
+    id: "proj-batch",
+    name: "Batch Move Test",
+    rootDir: "/tmp/batch",
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    tracks,
+    clips,
+    templates: [],
+    createdAt: "2026-12-27T00:00:00Z",
+    updatedAt: "2026-12-27T00:00:00Z",
+  };
+}
+
+describe("moveClipsBatch", () => {
+  it("moves a group preserving relative offsets when earliest clip clamps at 0", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "a", trackId: "track-bcut", timelineStart: 2, duration: 2 }),
+      makeClip({ id: "b", trackId: "track-acut", kind: "a_cut", timelineStart: 5, duration: 2 }),
+      makeClip({ id: "c", trackId: "track-motion", kind: "motion_gfx", timelineStart: 10, duration: 2 }),
+    ]);
+    const snapshot = JSON.stringify(manifest);
+
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["a", "b"],
+      deltaSeconds: -4,
+      overlapMode: "shuffle",
+    });
+
+    expect(moved.clips.find((c) => c.id === "a")?.timelineStart).toBeCloseTo(0, 6);
+    expect(moved.clips.find((c) => c.id === "b")?.timelineStart).toBeCloseTo(3, 6);
+    expect(moved.clips.find((c) => c.id === "c")?.timelineStart).toBeCloseTo(10, 6);
+    expect(JSON.stringify(manifest)).toBe(snapshot);
+  });
+
+  it("keeps locked clips stationary in a mixed selection without corrupting unlocked offsets", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "locked", trackId: "track-acut", kind: "a_cut", timelineStart: 0.5, duration: 1, locked: true }),
+      makeClip({ id: "u1", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+      makeClip({ id: "u2", trackId: "track-motion", kind: "motion_gfx", timelineStart: 7, duration: 2 }),
+    ]);
+
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["locked", "u1", "u2"],
+      deltaSeconds: -5,
+      overlapMode: "shuffle",
+    });
+
+    // Locked clip stays stationary at 0.5; unlocked group clamps using its own minStart (4 -> 0, 7 -> 3)
+    expect(moved.clips.find((c) => c.id === "locked")?.timelineStart).toBeCloseTo(0.5, 6);
+    expect(moved.clips.find((c) => c.id === "u1")?.timelineStart).toBeCloseTo(0, 6);
+    expect(moved.clips.find((c) => c.id === "u2")?.timelineStart).toBeCloseTo(3, 6);
+  });
+
+  it("shifts channels clamped >= 1 and does not create tracks outside expand mode", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "a", trackId: "track-acut", kind: "a_cut", timelineStart: 0, duration: 2 }), // ch 2
+      makeClip({ id: "b", trackId: "track-bcut", kind: "b_cut", timelineStart: 3, duration: 2 }), // ch 3
+    ]);
+
+    // Shift down by -5 -> clamps group delta to -1 (ch 1 and ch 2)
+    const down = moveClipsBatch(manifest, {
+      clipIds: ["a", "b"],
+      deltaSeconds: 0,
+      channelDelta: -5,
+      overlapMode: "shuffle",
+    });
+    expect(down.tracks).toHaveLength(4);
+    expect(down.clips.find((c) => c.id === "a")?.trackId).toBe("track-voice");
+    expect(down.clips.find((c) => c.id === "b")?.trackId).toBe("track-acut");
+
+    // Shift up by +5 -> clamps group delta to +1 (ch 3 and ch 4), no track created
+    const up = moveClipsBatch(manifest, {
+      clipIds: ["a", "b"],
+      deltaSeconds: 0,
+      channelDelta: 5,
+      overlapMode: "shuffle",
+    });
+    expect(up.tracks).toHaveLength(4);
+    expect(up.clips.find((c) => c.id === "a")?.trackId).toBe("track-bcut");
+    expect(up.clips.find((c) => c.id === "b")?.trackId).toBe("track-motion");
+  });
+
+  it("falls back cleanly when destination track is locked while preserving horizontal movement", () => {
+    const manifest = makeBatchManifest(
+      [
+        makeClip({ id: "a", trackId: "track-voice", kind: "voice", timelineStart: 0, duration: 2 }), // ch 1
+        makeClip({ id: "b", trackId: "track-acut", kind: "a_cut", timelineStart: 3, duration: 2 }), // ch 2
+      ],
+      { "track-bcut": { locked: true } } // ch 3 is locked
+    );
+
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["a", "b"],
+      deltaSeconds: 2,
+      channelDelta: 1, // would put b on locked ch 3
+      overlapMode: "shuffle",
+    });
+
+    // Vertical shift falls back so relative channels stay intact and locked ch 3 is untouched
+    expect(moved.clips.find((c) => c.id === "a")?.trackId).toBe("track-voice");
+    expect(moved.clips.find((c) => c.id === "b")?.trackId).toBe("track-acut");
+    // Horizontal movement still succeeds
+    expect(moved.clips.find((c) => c.id === "a")?.timelineStart).toBeCloseTo(2, 6);
+    expect(moved.clips.find((c) => c.id === "b")?.timelineStart).toBeCloseTo(5, 6);
+    expect(moved.tracks).toHaveLength(4);
+  });
+
+  it("resolves shuffle collisions by pushing neighbors right and cascading without overlap", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "m1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "m2", trackId: "track-bcut", timelineStart: 3, duration: 2 }),
+      makeClip({ id: "s1", trackId: "track-bcut", timelineStart: 5, duration: 3 }),
+      makeClip({ id: "s2", trackId: "track-bcut", timelineStart: 8, duration: 2 }),
+    ]);
+
+    // Move [m1, m2] by +2 -> m1=[2,4], m2=[5,7]; s1=[5,8] collides with m2 -> pushed to [7,10], s2 cascades to [10,12]
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["m1", "m2"],
+      deltaSeconds: 2,
+      overlapMode: "shuffle",
+    });
+
+    expect(moved.clips.find((c) => c.id === "m1")?.timelineStart).toBeCloseTo(2, 6);
+    expect(moved.clips.find((c) => c.id === "m2")?.timelineStart).toBeCloseTo(5, 6);
+    expect(moved.clips.find((c) => c.id === "s1")?.timelineStart).toBeCloseTo(7, 6);
+    expect(moved.clips.find((c) => c.id === "s2")?.timelineStart).toBeCloseTo(10, 6);
+  });
+
+  it("pushes a wide stationary clip past all moved clips when it cannot fit in the gap between them", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "m1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "m2", trackId: "track-bcut", timelineStart: 3, duration: 2 }),
+      makeClip({ id: "wide", trackId: "track-bcut", timelineStart: 3, duration: 3 }),
+    ]);
+
+    // Move [m1, m2] by +2 -> m1=[2,4], m2=[5,7] (1s gap); wide=[3,6] (dur 3) overlaps m1 -> tries 4 ([4,7]) -> overlaps m2 -> jumps to [7,10]
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["m1", "m2"],
+      deltaSeconds: 2,
+      overlapMode: "shuffle",
+    });
+
+    expect(moved.clips.find((c) => c.id === "m1")?.timelineStart).toBeCloseTo(2, 6);
+    expect(moved.clips.find((c) => c.id === "m2")?.timelineStart).toBeCloseTo(5, 6);
+    expect(moved.clips.find((c) => c.id === "wide")?.timelineStart).toBeCloseTo(7, 6);
+  });
+
+  it("keeps locked stationary clips in place and routes pushed unlocked clips past them in shuffle mode", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "m", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "s", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+      makeClip({ id: "l", trackId: "track-bcut", timelineStart: 6, duration: 2, locked: true }),
+    ]);
+
+    // m moves to [3, 5], colliding with s=[4,6]. s pushes to 5 ([5,7]), which hits locked l=[6,8] -> skips to [8,10].
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["m"],
+      deltaSeconds: 3,
+      overlapMode: "shuffle",
+    });
+
+    expect(moved.clips.find((c) => c.id === "m")?.timelineStart).toBeCloseTo(3, 6);
+    expect(moved.clips.find((c) => c.id === "l")?.timelineStart).toBeCloseTo(6, 6);
+    expect(moved.clips.find((c) => c.id === "s")?.timelineStart).toBeCloseTo(8, 6);
+  });
+
+  it("resolves expand mode by moving colliding clips to nearest free channel and creates tracks only when needed", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "m", trackId: "track-motion", kind: "motion_gfx", timelineStart: 0, duration: 2 }), // ch 4 (topmost)
+      makeClip({ id: "s", trackId: "track-motion", kind: "motion_gfx", timelineStart: 3, duration: 3 }), // ch 4
+    ]);
+
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["m"],
+      deltaSeconds: 3.5, // lands at [3.5, 5.5] colliding with s=[3,6] on ch 4
+      overlapMode: "expand",
+    });
+
+    expect(moved.tracks.length).toBe(5);
+    const relocated = moved.clips.find((c) => c.id === "m")!;
+    const relocatedTrack = moved.tracks.find((t) => t.id === relocated.trackId)!;
+    expect(channelOfTrack(relocatedTrack, moved.tracks)).toBe(5);
+    expect(moved.clips.find((c) => c.id === "s")?.trackId).toBe("track-motion");
+  });
+
+  it("resolves overwrite mode by trimming, splitting, or dropping overlapped unlocked clips", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "m1", trackId: "track-bcut", timelineStart: 0, duration: 2 }),
+      makeClip({ id: "m2", trackId: "track-bcut", timelineStart: 4, duration: 2 }),
+      makeClip({ id: "bg", trackId: "track-bcut", timelineStart: 10, duration: 10 }),
+      makeClip({ id: "covered", trackId: "track-acut", kind: "a_cut", timelineStart: 12, duration: 2 }),
+      makeClip({ id: "m3", trackId: "track-acut", kind: "a_cut", timelineStart: 0, duration: 3 }),
+    ]);
+
+    // Move [m1, m2, m3] by +12 -> m1=[12,14], m2=[16,18] carve two holes in bg=[10,20]; m3=[12,15] covers "covered"=[12,14]
+    const moved = moveClipsBatch(manifest, {
+      clipIds: ["m1", "m2", "m3"],
+      deltaSeconds: 12,
+      overlapMode: "overwrite",
+    });
+
+    expect(moved.clips.find((c) => c.id === "covered")).toBeUndefined();
+    const bgPieces = moved.clips
+      .filter((c) => c.trackId === "track-bcut" && c.id !== "m1" && c.id !== "m2")
+      .sort((a, b) => a.timelineStart - b.timelineStart);
+    expect(bgPieces.map((c) => [c.timelineStart, c.duration])).toEqual([
+      [10, 2],
+      [14, 2],
+      [18, 2],
+    ]);
+  });
+
+  it("returns input manifest unchanged when no unlocked clips can move or nothing changes", () => {
+    const manifest = makeBatchManifest([
+      makeClip({ id: "l", trackId: "track-bcut", timelineStart: 2, duration: 2, locked: true }),
+    ]);
+    expect(
+      moveClipsBatch(manifest, { clipIds: ["l"], deltaSeconds: 5 })
+    ).toBe(manifest);
+    expect(
+      moveClipsBatch(manifest, { clipIds: [], deltaSeconds: 5 })
+    ).toBe(manifest);
   });
 });

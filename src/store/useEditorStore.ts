@@ -47,6 +47,7 @@ import {
 import { isDemoManifest } from "../templates/demoProject";
 import { channelOfTrack, normalizeManifest } from "../engine/normalizeManifest";
 import { stripTypeOf } from "../engine/sequencer";
+import { isAudioTrack } from "../engine/timelineDrag";
 import {
   addChannelToManifest,
   addEffectStripToManifest,
@@ -68,6 +69,7 @@ import {
   isClipLocked,
   makeMetaStrip as makeMetaStripPure,
   moveClip as moveClipPure,
+  moveClipsBatch as moveClipsBatchPure,
   moveClipToChannel as moveClipToChannelPure,
   modifierDefaults,
   isValidModifierType,
@@ -397,7 +399,8 @@ export interface EditorState {
   moveClipAndChannel: (
     clipId: string,
     newStart: number,
-    channel: number
+    channel: number,
+    opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }
   ) => void;
   setRightPanelTab: (tab: RightPanelTab, opts?: { openPanel?: boolean }) => void;
   requestAiPrompt: (text: string) => void;
@@ -416,6 +419,7 @@ export interface EditorState {
 
   // Selection
   selectClip: (ids: string | string[], additive?: boolean) => void;
+  toggleClipSelection: (clipId: string) => void;
   setActiveClipId: (clipId: string | null) => void;
   setSelectedObject: (obj: SelectedObjectRef | null) => void;
   clearSelectedObject: () => void;
@@ -478,7 +482,13 @@ export interface EditorState {
   moveClip: (
     clipId: string,
     newStart: number,
-    opts?: { applyOverlap?: boolean }
+    opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }
+  ) => void;
+  moveClipsBatch: (
+    clipIds: readonly string[],
+    deltaSeconds: number,
+    channelDelta?: number,
+    opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }
   ) => void;
   updateClip: (
     clipId: string,
@@ -512,7 +522,7 @@ export interface EditorState {
   moveClipToChannel: (
     clipId: string,
     channel: number,
-    opts?: { applyOverlap?: boolean }
+    opts?: { applyOverlap?: boolean; overlapMode?: OverlapMode }
   ) => void;
   setClipChannel: (clipId: string, channel: number) => void;
   applyOverlapMode: (clipId: string, mode?: OverlapMode) => void;
@@ -644,7 +654,7 @@ function createInitialData() {
     projectPreferencesRoot: null as string | null,
     onboardingModalOpen: false,
     onboardingTriggerSource: null as "footage" | "chat" | null,
-    overlapMode: "expand" as OverlapMode,
+    overlapMode: "shuffle" as OverlapMode,
     sequencerOverlays: { ...DEFAULT_SEQUENCER_OVERLAYS } as SequencerOverlays,
     previewDisplayMode: "image" as PreviewDisplayMode,
     previewChannelView: "color_alpha" as PreviewChannelView,
@@ -751,6 +761,30 @@ function clampTime(time: number, duration: number): number {
 function clampZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return DEFAULT_ZOOM;
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+}
+
+function insertTrackVideoUpAudioDown(
+  tracks: readonly Track[],
+  clips: readonly Clip[],
+  newTrack: Track,
+  group: "video" | "audio"
+): Track[] {
+  const sorted = tracks
+    .map((track, index) => ({ track, index }))
+    .sort((a, b) => a.track.order - b.track.order || a.index - b.index)
+    .map((entry) => entry.track);
+  const videoTracks = sorted.filter((t) => !isAudioTrack(t, clips));
+  const audioTracks = sorted.filter((t) => isAudioTrack(t, clips));
+  const ordered =
+    group === "video"
+      ? [newTrack, ...videoTracks, ...audioTracks]
+      : [...videoTracks, ...audioTracks, newTrack];
+  const total = ordered.length;
+  return ordered.map((track, index) => ({
+    ...track,
+    order: index,
+    channel: total - index,
+  }));
 }
 
 function pruneSelection(
@@ -1112,7 +1146,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
     clearPendingOpenCodeFile: () => set({ pendingOpenCodeFile: null }),
 
-    moveClipAndChannel: (clipId, newStart, channel) => {
+    moveClipAndChannel: (clipId, newStart, channel, opts) => {
       const state = get();
       if (!state.manifest) return;
       const entry = editableClip(state.manifest, clipId);
@@ -1127,7 +1161,16 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         clips: clipsAfterMove,
       };
       const withChannel = moveClipToChannelPure(withHorizontal, clipId, channel);
-      commitNormalizedManifest(withChannel);
+      const resolved = opts?.applyOverlap
+        ? moveClipsBatchPure(withChannel, {
+            clipIds: [clipId],
+            deltaSeconds: 0,
+            channelDelta: 0,
+            overlapMode: opts.overlapMode ?? state.overlapMode,
+            applyOverlap: true,
+          })
+        : withChannel;
+      commitNormalizedManifest(resolved);
     },
 
     importMediaToBin: async (sourcePath, mediaKind) => {
@@ -1387,34 +1430,49 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     addVideoTrack: (name) => {
       const state = get();
       if (!state.manifest) return null;
-      const videoCount = state.manifest.tracks.filter(
-        (t) => t.kind !== "voice"
+      const existingTracks = state.manifest.tracks;
+      const clips = state.manifest.clips;
+      const videoCount = existingTracks.filter(
+        (t) => !isAudioTrack(t, clips)
       ).length;
-      const result = addChannelToManifest(state.manifest);
+      const usedIds = new Set(existingTracks.map((t) => t.id));
+      let nextIdNum = 1;
+      while (usedIds.has(`track-channel-${nextIdNum}`)) nextIdNum += 1;
       const trackName = name?.trim() || `Video ${videoCount + 1}`;
+      const newTrack: Track = {
+        id: `track-channel-${nextIdNum}`,
+        kind: "channel",
+        name: trackName,
+        muted: false,
+        hidden: false,
+        locked: false,
+        order: 0,
+        channel: existingTracks.length + 1,
+      };
+      const nextTracks = insertTrackVideoUpAudioDown(
+        existingTracks,
+        clips,
+        newTrack,
+        "video"
+      );
       const nextManifest: ProjectManifest = {
-        ...result.manifest,
-        tracks: result.manifest.tracks.map((t) =>
-          t.id === result.track.id ? { ...t, name: trackName } : t
-        ),
+        ...state.manifest,
+        tracks: nextTracks,
       };
       if (!commitNormalizedManifest(nextManifest)) return null;
       return (
-        get().manifest?.tracks.find((t) => t.id === result.track.id) ??
-        { ...result.track, name: trackName }
+        get().manifest?.tracks.find((t) => t.id === newTrack.id) ?? nextTracks[0]
       );
     },
 
     addAudioTrack: (name) => {
       const state = get();
       if (!state.manifest) return null;
-      const audioCount = state.manifest.tracks.filter(
-        (t) => t.kind === "voice"
+      const existingTracks = state.manifest.tracks;
+      const clips = state.manifest.clips;
+      const audioCount = existingTracks.filter((t) =>
+        isAudioTrack(t, clips)
       ).length;
-      const maxOrder = state.manifest.tracks.reduce(
-        (max, t) => Math.max(max, t.order),
-        -1
-      );
       const trackName = name?.trim() || `Audio ${audioCount + 1}`;
       const newTrack: Track = {
         id: generateId("track"),
@@ -1423,15 +1481,23 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         muted: false,
         hidden: false,
         locked: false,
-        order: maxOrder + 1,
+        order: existingTracks.length,
+        channel: 1,
       };
+      const nextTracks = insertTrackVideoUpAudioDown(
+        existingTracks,
+        clips,
+        newTrack,
+        "audio"
+      );
       const nextManifest: ProjectManifest = {
         ...state.manifest,
-        tracks: [...state.manifest.tracks, newTrack],
+        tracks: nextTracks,
       };
       if (!commitNormalizedManifest(nextManifest)) return null;
       return (
-        get().manifest?.tracks.find((t) => t.id === newTrack.id) ?? newTrack
+        get().manifest?.tracks.find((t) => t.id === newTrack.id) ??
+        nextTracks[nextTracks.length - 1]
       );
     },
 
@@ -1697,6 +1763,47 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         state.selectedObject && nextIds.includes(state.selectedObject.clipId)
           ? state.selectedObject
           : null;
+      set({
+        selectedClipIds: nextIds,
+        activeClipId: nextActive,
+        selectedHandle: null,
+        selectedKeyframe: nextKeyframe,
+        selectedObject: nextSelectedObject,
+      });
+    },
+
+    toggleClipSelection: (clipId) => {
+      const state = get();
+      if (!state.manifest) return;
+      const exists = state.manifest.clips.some((clip) => clip.id === clipId);
+      if (!exists) return;
+
+      const alreadySelected = state.selectedClipIds.includes(clipId);
+      const nextIds = alreadySelected
+        ? state.selectedClipIds.filter((id) => id !== clipId)
+        : [...state.selectedClipIds, clipId];
+
+      const nextActive = alreadySelected
+        ? state.activeClipId === clipId
+          ? nextIds.length > 0
+            ? nextIds[nextIds.length - 1]
+            : null
+          : state.activeClipId && nextIds.includes(state.activeClipId)
+            ? state.activeClipId
+            : nextIds.length > 0
+              ? nextIds[nextIds.length - 1]
+              : null
+        : clipId;
+
+      const nextKeyframe =
+        state.selectedKeyframe && nextIds.includes(state.selectedKeyframe.clipId)
+          ? state.selectedKeyframe
+          : null;
+      const nextSelectedObject =
+        state.selectedObject && nextIds.includes(state.selectedObject.clipId)
+          ? state.selectedObject
+          : null;
+
       set({
         selectedClipIds: nextIds,
         activeClipId: nextActive,
@@ -2289,11 +2396,31 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const nextManifest: ProjectManifest = { ...state.manifest, clips };
       if (opts?.applyOverlap) {
         commitNormalizedManifest(
-          applyOverlapModePure(nextManifest, clipId, state.overlapMode)
+          moveClipsBatchPure(nextManifest, {
+            clipIds: [clipId],
+            deltaSeconds: 0,
+            channelDelta: 0,
+            overlapMode: opts.overlapMode ?? state.overlapMode,
+            applyOverlap: true,
+          })
         );
       } else {
         commitClips(clips);
       }
+    },
+
+    moveClipsBatch: (clipIds, deltaSeconds, channelDelta = 0, opts) => {
+      const state = get();
+      if (!state.manifest || clipIds.length === 0) return;
+      const next = moveClipsBatchPure(state.manifest, {
+        clipIds,
+        deltaSeconds,
+        channelDelta,
+        overlapMode: opts?.overlapMode ?? state.overlapMode,
+        applyOverlap: opts?.applyOverlap ?? true,
+      });
+      if (next === state.manifest) return;
+      commitNormalizedManifest(next);
     },
 
     updateClip: (clipId, patch) => {
@@ -2503,7 +2630,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const moved = moveClipToChannelPure(state.manifest, clipId, channel);
       if (moved === state.manifest && !opts?.applyOverlap) return;
       const next = opts?.applyOverlap
-        ? applyOverlapModePure(moved, clipId, state.overlapMode)
+        ? applyOverlapModePure(
+            moved,
+            clipId,
+            opts.overlapMode ?? state.overlapMode
+          )
         : moved;
       commitNormalizedManifest(next);
     },

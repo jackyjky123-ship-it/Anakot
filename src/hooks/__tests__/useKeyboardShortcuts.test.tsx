@@ -10,7 +10,13 @@ import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
 
 function ShortcutHost() {
   useKeyboardShortcuts();
-  return <input aria-label="Text Input" />;
+  return (
+    <div>
+      <input aria-label="Text Input" />
+      <textarea aria-label="Chat Composer" />
+      <div aria-label="Code Editor" contentEditable="true" suppressContentEditableWarning />
+    </div>
+  );
 }
 
 function makeManifest(): ProjectManifest {
@@ -42,6 +48,17 @@ function makeManifest(): ProjectManifest {
         name: "Clip 1",
         timelineStart: 0,
         duration: 10,
+        sourceIn: 0,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        volume: 1,
+      },
+      {
+        id: "clip-2",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        name: "Clip 2",
+        timelineStart: 12,
+        duration: 5,
         sourceIn: 0,
         transform: { ...DEFAULT_CLIP_TRANSFORM },
         volume: 1,
@@ -97,5 +114,113 @@ describe("useKeyboardShortcuts", () => {
     expect(useEditorStore.getState().magnetEnabled).toBe(false);
     fireEvent.keyDown(window, { key: " " });
     expect(useEditorStore.getState().isPlaying).toBe(true);
+  });
+
+  it("selects all clips on Ctrl+A and Cmd+A outside editable targets", () => {
+    render(<ShortcutHost />);
+
+    const ctrlEvent = new KeyboardEvent("keydown", {
+      key: "a",
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlEvent);
+    expect(ctrlEvent.defaultPrevented).toBe(true);
+    expect(useEditorStore.getState().selectedClipIds).toEqual([
+      "clip-1",
+      "clip-2",
+    ]);
+
+    useEditorStore.getState().clearSelection();
+
+    const metaEvent = new KeyboardEvent("keydown", {
+      key: "a",
+      metaKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(metaEvent);
+    expect(metaEvent.defaultPrevented).toBe(true);
+    expect(useEditorStore.getState().selectedClipIds).toEqual([
+      "clip-1",
+      "clip-2",
+    ]);
+  });
+
+  it("does not block Ctrl/Cmd+A or Escape inside inputs, textareas, or contenteditable editors", () => {
+    render(<ShortcutHost />);
+    const input = screen.getByLabelText("Text Input");
+    const textarea = screen.getByLabelText("Chat Composer");
+    const editor = screen.getByLabelText("Code Editor");
+
+    for (const target of [input, textarea, editor]) {
+      useEditorStore.getState().clearSelection();
+      const selectAllEv = new KeyboardEvent("keydown", {
+        key: "a",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(selectAllEv);
+      expect(selectAllEv.defaultPrevented).toBe(false);
+      expect(useEditorStore.getState().selectedClipIds).toEqual([]);
+
+      useEditorStore.getState().selectClip("clip-1");
+      const escEv = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(escEv);
+      expect(escEv.defaultPrevented).toBe(false);
+      expect(useEditorStore.getState().selectedClipIds).toEqual(["clip-1"]);
+    }
+  });
+
+  it("clears selection on Escape only when clips are selected and event is not already defaultPrevented", () => {
+    // Capture listener simulating an active drag or modal handling Escape first
+    let interceptEscape = true;
+    const captureHandler = (ev: KeyboardEvent) => {
+      if (interceptEscape && ev.key === "Escape") {
+        ev.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", captureHandler, true);
+
+    try {
+      render(<ShortcutHost />);
+      useEditorStore.getState().selectClip(["clip-1", "clip-2"]);
+
+      // Active drag/modal prevents default -> selection stays intact
+      const intercepted = new KeyboardEvent("keydown", {
+        key: "Escape",
+        cancelable: true,
+      });
+      window.dispatchEvent(intercepted);
+      expect(intercepted.defaultPrevented).toBe(true);
+      expect(useEditorStore.getState().selectedClipIds).toEqual([
+        "clip-1",
+        "clip-2",
+      ]);
+
+      // Without prior preventDefault -> clears selection and consumes Escape
+      interceptEscape = false;
+      const clearEv = new KeyboardEvent("keydown", {
+        key: "Escape",
+        cancelable: true,
+      });
+      window.dispatchEvent(clearEv);
+      expect(clearEv.defaultPrevented).toBe(true);
+      expect(useEditorStore.getState().selectedClipIds).toEqual([]);
+
+      // When nothing is selected -> Escape is NOT consumed
+      const noopEv = new KeyboardEvent("keydown", {
+        key: "Escape",
+        cancelable: true,
+      });
+      window.dispatchEvent(noopEv);
+      expect(noopEv.defaultPrevented).toBe(false);
+    } finally {
+      window.removeEventListener("keydown", captureHandler, true);
+    }
   });
 });

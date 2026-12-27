@@ -2194,6 +2194,526 @@ export function applyOverlapMode(
   return { ...manifest, clips: nextClips };
 }
 
+export interface BatchMoveClipOptions {
+  clipIds: readonly string[];
+  deltaSeconds: number;
+  channelDelta?: number;
+  overlapMode?: OverlapMode;
+  applyOverlap?: boolean;
+}
+
+export interface BatchMoveDetailedResult {
+  manifest: ProjectManifest;
+  effectiveDeltaSeconds: number;
+  effectiveChannelDelta: number;
+  movedClipIds: string[];
+  lockedDraggedClipIds: string[];
+  channelBlockedByLock: boolean;
+  overlapsLockedStationary: boolean;
+  expandedClipIds: string[];
+}
+
+function resolveBatchShuffle(
+  manifest: ProjectManifest,
+  movedSet: ReadonlySet<string>
+): { manifest: ProjectManifest; changed: boolean } {
+  const affectedTrackIds = new Set<string>();
+  for (const clip of manifest.clips) {
+    if (movedSet.has(clip.id)) {
+      affectedTrackIds.add(clip.trackId);
+    }
+  }
+  if (affectedTrackIds.size === 0) return { manifest, changed: false };
+
+  const updatedById = new Map<string, Clip>();
+
+  for (const trackId of affectedTrackIds) {
+    const movedOnTrack: Array<{ start: number; end: number }> = [];
+    const lockedOnTrack: Array<{ start: number; end: number }> = [];
+    const unlockedStationary: Clip[] = [];
+
+    for (const clip of manifest.clips) {
+      if (clip.trackId !== trackId) continue;
+      const start = safeTimelineTime(clip.timelineStart, 0);
+      const dur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+      if (movedSet.has(clip.id)) {
+        movedOnTrack.push({ start, end: start + dur });
+      } else if (isClipLocked(manifest, clip)) {
+        lockedOnTrack.push({ start, end: start + dur });
+      } else {
+        unlockedStationary.push(clip);
+      }
+    }
+
+    if (movedOnTrack.length === 0 || unlockedStationary.length === 0) continue;
+
+    unlockedStationary.sort(
+      (a, b) =>
+        safeTimelineTime(a.timelineStart, 0) -
+          safeTimelineTime(b.timelineStart, 0) || a.id.localeCompare(b.id)
+    );
+
+    const activeObstacles: Array<{ start: number; end: number }> = [
+      ...movedOnTrack,
+    ];
+
+    for (const clip of unlockedStationary) {
+      const origStart = safeTimelineTime(clip.timelineStart, 0);
+      const dur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+      let candidateStart = origStart;
+      let pushed = false;
+
+      // Advance past any overlapping active obstacle (moved or previously pushed
+      // unlocked clip); once pushed, also skip past locked stationary clips.
+      for (let guard = 0; guard < 10000; guard++) {
+        let nextStart = candidateStart;
+        for (const obstacle of activeObstacles) {
+          if (
+            rangesOverlap(
+              candidateStart,
+              dur,
+              obstacle.start,
+              obstacle.end - obstacle.start
+            )
+          ) {
+            if (obstacle.end > nextStart) {
+              nextStart = obstacle.end;
+            }
+          }
+        }
+        if (pushed || nextStart > candidateStart + EPSILON) {
+          for (const locked of lockedOnTrack) {
+            if (
+              rangesOverlap(
+                nextStart,
+                dur,
+                locked.start,
+                locked.end - locked.start
+              )
+            ) {
+              if (locked.end > nextStart) {
+                nextStart = locked.end;
+              }
+            }
+          }
+        }
+        if (nextStart > candidateStart + EPSILON) {
+          candidateStart = nextStart;
+          pushed = true;
+        } else {
+          break;
+        }
+      }
+
+      if (pushed) {
+        const nextClip = cloneClip(clip);
+        nextClip.timelineStart = candidateStart;
+        updatedById.set(clip.id, nextClip);
+        activeObstacles.push({ start: candidateStart, end: candidateStart + dur });
+      }
+    }
+  }
+
+  if (updatedById.size === 0) return { manifest, changed: false };
+  return {
+    manifest: {
+      ...manifest,
+      clips: manifest.clips.map((clip) => updatedById.get(clip.id) ?? clip),
+    },
+    changed: true,
+  };
+}
+
+function resolveBatchExpand(
+  manifest: ProjectManifest,
+  movedSet: ReadonlySet<string>
+): { manifest: ProjectManifest; changed: boolean; expandedClipIds: string[] } {
+  let working = manifest;
+  let changed = false;
+  const expandedClipIds: string[] = [];
+
+  const tracks = working.tracks ?? [];
+  const channelOf = (clip: Clip, currentTracks: readonly Track[]): number => {
+    const track = currentTracks.find((t) => t.id === clip.trackId);
+    return track ? channelOfTrack(track, currentTracks) : 1;
+  };
+
+  const orderedMovedIds = working.clips
+    .filter((clip) => movedSet.has(clip.id))
+    .sort((a, b) => {
+      const chDiff = channelOf(a, tracks) - channelOf(b, tracks);
+      if (chDiff !== 0) return chDiff;
+      const startDiff =
+        safeTimelineTime(a.timelineStart, 0) -
+        safeTimelineTime(b.timelineStart, 0);
+      if (startDiff !== 0) return startDiff;
+      return a.id.localeCompare(b.id);
+    })
+    .map((clip) => clip.id);
+
+  for (const clipId of orderedMovedIds) {
+    const moved = working.clips.find((c) => c.id === clipId);
+    if (!moved) continue;
+    const movedStart = safeTimelineTime(moved.timelineStart, 0);
+    const movedDur = safePositiveDuration(moved.duration, MIN_CLIP_DURATION);
+
+    const hasCollision = working.clips.some(
+      (other) =>
+        other.id !== moved.id &&
+        other.trackId === moved.trackId &&
+        rangesOverlap(
+          movedStart,
+          movedDur,
+          safeTimelineTime(other.timelineStart, 0),
+          safePositiveDuration(other.duration, MIN_CLIP_DURATION)
+        )
+    );
+    if (!hasCollision) continue;
+
+    const currentChannel = channelOf(moved, working.tracks ?? []);
+    const withoutMoved: ProjectManifest = {
+      ...working,
+      clips: working.clips.filter((c) => c.id !== moved.id),
+    };
+    const free = findFreeChannelForRange(withoutMoved, movedStart, movedDur, {
+      startChannel: currentChannel + 1,
+    });
+    const relocated = cloneClip(moved);
+    relocated.trackId = free.track.id;
+    relocated.kind = free.track.kind;
+    working = {
+      ...free.manifest,
+      clips: working.clips.map((c) => (c.id === moved.id ? relocated : c)),
+    };
+    changed = true;
+    expandedClipIds.push(moved.id);
+  }
+
+  return { manifest: working, changed, expandedClipIds };
+}
+
+function resolveBatchOverwrite(
+  manifest: ProjectManifest,
+  movedSet: ReadonlySet<string>
+): { manifest: ProjectManifest; changed: boolean } {
+  const movedClips = manifest.clips.filter((clip) => movedSet.has(clip.id));
+  if (movedClips.length === 0) return { manifest, changed: false };
+
+  let currentClips = manifest.clips;
+  let changed = false;
+  const removedOriginalIds = new Set<string>();
+
+  for (const moved of movedClips) {
+    const movedStart = safeTimelineTime(moved.timelineStart, 0);
+    const movedDur = safePositiveDuration(moved.duration, MIN_CLIP_DURATION);
+    const movedEnd = movedStart + movedDur;
+
+    const nextClips: Clip[] = [];
+    for (const clip of currentClips) {
+      if (
+        movedSet.has(clip.id) ||
+        clip.trackId !== moved.trackId ||
+        isClipLocked(manifest, clip)
+      ) {
+        nextClips.push(clip);
+        continue;
+      }
+
+      const otherStart = safeTimelineTime(clip.timelineStart, 0);
+      const otherDur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+      const otherEnd = otherStart + otherDur;
+
+      if (!rangesOverlap(movedStart, movedDur, otherStart, otherDur)) {
+        nextClips.push(clip);
+        continue;
+      }
+
+      changed = true;
+
+      // Fully covered -> drop
+      if (movedStart <= otherStart + EPSILON && movedEnd >= otherEnd - EPSILON) {
+        removedOriginalIds.add(clip.id);
+        continue;
+      }
+
+      // Strictly inside -> split into left and right pieces
+      if (movedStart > otherStart + EPSILON && movedEnd < otherEnd - EPSILON) {
+        const leftDur = movedStart - otherStart;
+        const rightDur = otherEnd - movedEnd;
+        if (leftDur >= MIN_CLIP_DURATION - EPSILON) {
+          nextClips.push(trimClipEdge(clip, "end", movedStart));
+        } else {
+          removedOriginalIds.add(clip.id);
+        }
+        if (rightDur >= MIN_CLIP_DURATION - EPSILON) {
+          const right = trimClipEdge(clip, "start", movedEnd);
+          right.id = generateId("clip");
+          nextClips.push(right);
+        }
+        continue;
+      }
+
+      // Overlaps right tail -> trim end to movedStart
+      if (movedStart > otherStart + EPSILON) {
+        if (movedStart - otherStart >= MIN_CLIP_DURATION - EPSILON) {
+          nextClips.push(trimClipEdge(clip, "end", movedStart));
+        } else {
+          removedOriginalIds.add(clip.id);
+        }
+        continue;
+      }
+
+      // Overlaps left head -> trim start to movedEnd
+      if (otherEnd - movedEnd >= MIN_CLIP_DURATION - EPSILON) {
+        nextClips.push(trimClipEdge(clip, "start", movedEnd));
+      } else {
+        removedOriginalIds.add(clip.id);
+      }
+    }
+
+    currentClips = nextClips;
+  }
+
+  if (!changed) return { manifest, changed: false };
+
+  // Clear dangling effect references to any completely overwritten clips.
+  if (removedOriginalIds.size > 0) {
+    const survivingIds = new Set(currentClips.map((c) => c.id));
+    const trulyRemoved = new Set(
+      Array.from(removedOriginalIds).filter((id) => !survivingIds.has(id))
+    );
+    if (trulyRemoved.size > 0) {
+      currentClips = currentClips.map((clip) => {
+        if (!clip.effect) return clip;
+        const clear1 =
+          clip.effect.input1 !== undefined &&
+          trulyRemoved.has(clip.effect.input1);
+        const clear2 =
+          clip.effect.input2 !== undefined &&
+          trulyRemoved.has(clip.effect.input2);
+        if (!clear1 && !clear2) return clip;
+        const effect: StripEffect = { ...clip.effect };
+        if (clear1) delete effect.input1;
+        if (clear2) delete effect.input2;
+        return { ...clip, effect };
+      });
+    }
+  }
+
+  return {
+    manifest: { ...manifest, clips: currentClips },
+    changed: true,
+  };
+}
+
+/**
+ * Detailed variant of {@link moveClipsBatch} returning effective deltas and
+ * lock/expansion metadata so live drag preview (`computeDragPreview`) shares
+ * identical channel, clamping, and overlap behavior with the drop commit.
+ */
+export function moveClipsBatchDetailed(
+  manifest: ProjectManifest,
+  options: BatchMoveClipOptions
+): BatchMoveDetailedResult {
+  if (!manifest || !Array.isArray(options.clipIds) || options.clipIds.length === 0) {
+    return {
+      manifest,
+      effectiveDeltaSeconds: 0,
+      effectiveChannelDelta: 0,
+      movedClipIds: [],
+      lockedDraggedClipIds: [],
+      channelBlockedByLock: false,
+      overlapsLockedStationary: false,
+      expandedClipIds: [],
+    };
+  }
+
+  const requestedSet = new Set(options.clipIds);
+  const movableClips: Clip[] = [];
+  const lockedDraggedClipIds: string[] = [];
+
+  for (const clip of manifest.clips) {
+    if (!requestedSet.has(clip.id)) continue;
+    if (isClipLocked(manifest, clip)) {
+      lockedDraggedClipIds.push(clip.id);
+    } else {
+      movableClips.push(clip);
+    }
+  }
+
+  if (movableClips.length === 0) {
+    return {
+      manifest,
+      effectiveDeltaSeconds: 0,
+      effectiveChannelDelta: 0,
+      movedClipIds: [],
+      lockedDraggedClipIds,
+      channelBlockedByLock: false,
+      overlapsLockedStationary: false,
+      expandedClipIds: [],
+    };
+  }
+
+  // Clamp group horizontal delta so the earliest unlocked clip stays >= 0,
+  // preserving relative horizontal offsets across all moved clips.
+  const minStart = Math.min(
+    ...movableClips.map((clip) => safeTimelineTime(clip.timelineStart, 0))
+  );
+  const rawDelta = isFiniteNumber(options.deltaSeconds)
+    ? options.deltaSeconds
+    : 0;
+  const effectiveDeltaSeconds = Math.max(-minStart, rawDelta);
+
+  // Resolve group channel delta clamped >= 1 and within existing tracks,
+  // falling back cleanly without creating tracks when any target track is locked
+  // or missing.
+  const tracks = manifest.tracks ?? [];
+  const byChannel = channelMap(tracks);
+  const trackById = new Map(tracks.map((track) => [track.id, track]));
+  const maxExistingCh = maxTrackChannel(tracks);
+
+  const requestedChannelDelta = isFiniteNumber(options.channelDelta)
+    ? Math.round(options.channelDelta)
+    : 0;
+
+  let effectiveChannelDelta = 0;
+  let channelBlockedByLock = false;
+  const targetTrackByClipId = new Map<string, Track>();
+
+  if (requestedChannelDelta !== 0 && tracks.length > 0 && maxExistingCh >= 1) {
+    const movableChannels = movableClips.map((clip) => {
+      const track = trackById.get(clip.trackId);
+      return track ? channelOfTrack(track, tracks) : 1;
+    });
+    const minMovableCh = Math.min(...movableChannels);
+    const maxMovableCh = Math.max(...movableChannels);
+    const minAllowed = 1 - minMovableCh;
+    const maxAllowed = maxExistingCh - maxMovableCh;
+    const clampedChannelDelta =
+      minAllowed <= maxAllowed
+        ? clampNumber(requestedChannelDelta, minAllowed, maxAllowed)
+        : 0;
+
+    if (clampedChannelDelta !== 0) {
+      let canApply = true;
+      for (let i = 0; i < movableClips.length; i++) {
+        const targetCh = movableChannels[i] + clampedChannelDelta;
+        const targetTrack = byChannel.get(targetCh);
+        if (!targetTrack) {
+          canApply = false;
+          break;
+        }
+        if (targetTrack.locked) {
+          channelBlockedByLock = true;
+          canApply = false;
+          break;
+        }
+        targetTrackByClipId.set(movableClips[i].id, targetTrack);
+      }
+      if (canApply) {
+        effectiveChannelDelta = clampedChannelDelta;
+      } else {
+        targetTrackByClipId.clear();
+      }
+    }
+  }
+
+  const movedSet = new Set(movableClips.map((clip) => clip.id));
+  const positionChanged =
+    Math.abs(effectiveDeltaSeconds) > EPSILON || effectiveChannelDelta !== 0;
+
+  let workingManifest: ProjectManifest = positionChanged
+    ? {
+        ...manifest,
+        clips: manifest.clips.map((clip) => {
+          if (!movedSet.has(clip.id)) return clip;
+          const next = cloneClip(clip);
+          next.timelineStart = Math.max(
+            0,
+            safeTimelineTime(clip.timelineStart, 0) + effectiveDeltaSeconds
+          );
+          const targetTrack = targetTrackByClipId.get(clip.id);
+          if (targetTrack && targetTrack.id !== clip.trackId) {
+            next.trackId = targetTrack.id;
+            next.kind = targetTrack.kind;
+          }
+          return next;
+        }),
+      }
+    : manifest;
+
+  const shouldApplyOverlap = options.applyOverlap !== false;
+  const overlapMode: OverlapMode = options.overlapMode ?? "shuffle";
+  let overlapChanged = false;
+  let expandedClipIds: string[] = [];
+
+  if (shouldApplyOverlap) {
+    if (overlapMode === "shuffle") {
+      const res = resolveBatchShuffle(workingManifest, movedSet);
+      workingManifest = res.manifest;
+      overlapChanged = res.changed;
+    } else if (overlapMode === "expand") {
+      const res = resolveBatchExpand(workingManifest, movedSet);
+      workingManifest = res.manifest;
+      overlapChanged = res.changed;
+      expandedClipIds = res.expandedClipIds;
+    } else if (overlapMode === "overwrite") {
+      const res = resolveBatchOverwrite(workingManifest, movedSet);
+      workingManifest = res.manifest;
+      overlapChanged = res.changed;
+    }
+  }
+
+  // Detect whether any moved clip ended up overlapping a locked stationary clip.
+  let overlapsLockedStationary = false;
+  for (const clip of workingManifest.clips) {
+    if (!movedSet.has(clip.id)) continue;
+    const start = safeTimelineTime(clip.timelineStart, 0);
+    const dur = safePositiveDuration(clip.duration, MIN_CLIP_DURATION);
+    const hitsLocked = workingManifest.clips.some(
+      (other) =>
+        !movedSet.has(other.id) &&
+        other.trackId === clip.trackId &&
+        isClipLocked(workingManifest, other) &&
+        rangesOverlap(
+          start,
+          dur,
+          safeTimelineTime(other.timelineStart, 0),
+          safePositiveDuration(other.duration, MIN_CLIP_DURATION)
+        )
+    );
+    if (hitsLocked) {
+      overlapsLockedStationary = true;
+      break;
+    }
+  }
+
+  return {
+    manifest: positionChanged || overlapChanged ? workingManifest : manifest,
+    effectiveDeltaSeconds,
+    effectiveChannelDelta,
+    movedClipIds: movableClips.map((c) => c.id),
+    lockedDraggedClipIds,
+    channelBlockedByLock,
+    overlapsLockedStationary,
+    expandedClipIds,
+  };
+}
+
+/**
+ * Atomically move all unlocked clips in `options.clipIds` by `deltaSeconds`
+ * (clamped so the earliest moved clip stays `>= 0` while preserving relative
+ * offsets) and shift their channels by `channelDelta` (clamped `>= 1`, falling
+ * back cleanly on locked destination tracks and creating tracks only when
+ * `overlapMode === "expand"` needs a free channel), then resolve overlaps.
+ */
+export function moveClipsBatch(
+  manifest: ProjectManifest,
+  options: BatchMoveClipOptions
+): ProjectManifest {
+  return moveClipsBatchDetailed(manifest, options).manifest;
+}
+
 /**
  * Reorder a strip's modifier from `fromIndex` to `toIndex` without mutating
  * the input clip.

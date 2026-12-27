@@ -18,7 +18,9 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if (element.isContentEditable) return true;
   return Boolean(
     typeof element.closest === "function" &&
-      element.closest("[contenteditable='true']"),
+      element.closest(
+        "[contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']",
+      ),
   );
 }
 
@@ -30,7 +32,9 @@ export function isEditableTarget(target: EventTarget | null): boolean {
  * - V / C / O: select / razor / select object marquee tools
  * - S: split at playhead
  * - Ctrl/Cmd+D: duplicate selected clips
+ * - Ctrl/Cmd+A: select all clips
  * - Ctrl/Cmd+X, V, C: cut / paste / copy
+ * - Escape: clear clip selection (when not already handled by drag/modal)
  * - Delete/Backspace: remove selected keyframe or clips
  * - Shift+Delete / Shift+Backspace: ripple delete selected clips
  * - N: toggle magnet snapping
@@ -92,6 +96,11 @@ export function useKeyboardShortcuts(
           store.redo();
           return;
         }
+        if (lower === "a" && !event.shiftKey) {
+          consume();
+          store.selectAllClips();
+          return;
+        }
         if (lower === "d") {
           consume();
           store.duplicateSelected();
@@ -116,6 +125,14 @@ export function useKeyboardShortcuts(
       }
 
       if (!store.manifest) return;
+
+      if (key === "Escape") {
+        if (store.selectedClipIds.length > 0) {
+          consume();
+          store.clearSelection();
+        }
+        return;
+      }
 
       if (key === " ") {
         consume();

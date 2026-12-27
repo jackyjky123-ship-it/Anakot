@@ -1,3 +1,4 @@
+import { memo, useEffect, useRef } from "react";
 import {
   BoxSelect,
   Copy,
@@ -14,12 +15,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { getCurrentTime, subscribeCurrentTime } from "../../lib/playbackClock";
 import {
   MAX_ZOOM,
   MIN_ZOOM,
   useEditorStore,
 } from "../../store/useEditorStore";
-import type { StripColorTag } from "../../types/project";
+import type { OverlapMode, StripColorTag } from "../../types/project";
 import { formatTimecode } from "../preview/TransportBar";
 import { SnapPopover } from "./SnapPopover";
 
@@ -31,13 +33,93 @@ export const COLOR_TAG_META: Record<
   red: { label: "Red", colorVar: "var(--accent-crimson)" },
   orange: { label: "Orange", colorVar: "var(--track-bcut)" },
   yellow: { label: "Yellow", colorVar: "var(--accent-warning)" },
-  green: { label: "Green", colorVar: "var(--accent-success)" },
-  teal: { label: "Teal", colorVar: "#5da08c" },
-  blue: { label: "Blue", colorVar: "var(--track-motion)" },
-  indigo: { label: "Indigo", colorVar: "#818cf8" },
-  purple: { label: "Purple", colorVar: "var(--track-voice)" },
+  green: { label: "Green", colorVar: "var(--track-voice)" },
+  teal: { label: "Teal", colorVar: "var(--track-overlay)" },
+  blue: { label: "Blue", colorVar: "var(--track-acut)" },
+  indigo: { label: "Indigo", colorVar: "var(--track-motion)" },
+  purple: { label: "Purple", colorVar: "var(--track-motion)" },
   pink: { label: "Pink", colorVar: "var(--accent-crimson-soft)" },
 };
+
+const OVERLAP_MODE_OPTIONS: ReadonlyArray<{
+  value: OverlapMode;
+  label: string;
+  title: string;
+}> = [
+  {
+    value: "shuffle",
+    label: "Push",
+    title: "Push mode: moving a clip pushes neighbors right (no override)",
+  },
+  {
+    value: "expand",
+    label: "Auto",
+    title: "Auto-Track mode: moving onto an occupied range finds a free track",
+  },
+  {
+    value: "overwrite",
+    label: "Overwrite",
+    title: "Overwrite mode: trims or removes overlapped clip ranges",
+  },
+];
+
+interface LiveTimecodeProps {
+  fps: number;
+}
+
+/**
+ * Isolated leaf timecode readout updated directly via `playbackClock`
+ * so 60fps playback never re-renders TimelineToolbar.
+ */
+const LiveTimecode = memo(function LiveTimecode({ fps }: LiveTimecodeProps) {
+  const timeRef = useRef<HTMLSpanElement | null>(null);
+  const frameRef = useRef<HTMLSpanElement | null>(null);
+
+  const initialTime = getCurrentTime();
+  const initialFrame = Math.max(0, Math.floor(initialTime * fps + 1e-6));
+
+  useEffect(() => {
+    const sync = (time: number) => {
+      const safeTime = Number.isFinite(time) && time > 0 ? time : 0;
+      if (timeRef.current) {
+        timeRef.current.textContent = formatTimecode(safeTime, fps);
+      }
+      if (frameRef.current) {
+        const frame = Math.max(0, Math.floor(safeTime * fps + 1e-6));
+        frameRef.current.textContent = `${String(frame).padStart(4, "0")}f · ${fps}fps`;
+      }
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [fps]);
+
+  return (
+    <div
+      className="mr-0.5 flex items-baseline gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5"
+      style={{
+        backgroundColor: "var(--bg-sunken)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <span
+        ref={timeRef}
+        data-testid="timeline-timecode"
+        className="font-mono text-[12px] font-semibold tabular-nums"
+        style={{ color: "var(--accent-crimson-soft)" }}
+      >
+        {formatTimecode(initialTime, fps)}
+      </span>
+      <span
+        ref={frameRef}
+        data-testid="timeline-frame-counter"
+        className="hidden font-mono text-[10px] tabular-nums xl:inline"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {String(initialFrame).padStart(4, "0")}f · {fps}fps
+      </span>
+    </div>
+  );
+});
 
 export interface TimelineToolbarProps {
   onOpenSpeech?: () => void;
@@ -57,7 +139,7 @@ const toolButtonBase =
 const flatToolIdle =
   "border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]";
 
-export function TimelineToolbar({
+export const TimelineToolbar = memo(function TimelineToolbar({
   viewportWidth = 1000,
   trackFilter,
   onTrackFilterChange,
@@ -65,11 +147,13 @@ export function TimelineToolbar({
   onToggleModes,
   className,
 }: TimelineToolbarProps) {
-  const manifest = useEditorStore((s) => s.manifest);
-  const currentTime = useEditorStore((s) => s.currentTime);
-  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
+  const hasManifest = useEditorStore((s) => s.manifest !== null);
+  const manifestFps = useEditorStore((s) => s.manifest?.fps);
+  const hasSelection = useEditorStore((s) => s.selectedClipIds.length > 0);
   const toolMode = useEditorStore((s) => s.toolMode);
   const setToolMode = useEditorStore((s) => s.setToolMode);
+  const overlapMode = useEditorStore((s) => s.overlapMode);
+  const setOverlapMode = useEditorStore((s) => s.setOverlapMode);
   const magnetEnabled = useEditorStore((s) => s.magnetEnabled);
   const toggleMagnet = useEditorStore((s) => s.toggleMagnet);
   const zoom = useEditorStore((s) => s.zoom);
@@ -83,48 +167,28 @@ export function TimelineToolbar({
   const rippleDeleteSelected = useEditorStore((s) => s.rippleDeleteSelected);
   const addMarker = useEditorStore((s) => s.addMarker);
 
-  const hasSelection = selectedClipIds.length > 0;
   const isSelectTool = toolMode === "select";
   const isRazorTool = toolMode === "split" || toolMode === "blade";
   const isBoxSelectTool = toolMode === "box_select";
   const fps =
-    manifest && Number.isFinite(manifest.fps) && manifest.fps > 0
-      ? manifest.fps
+    typeof manifestFps === "number" &&
+    Number.isFinite(manifestFps) &&
+    manifestFps > 0
+      ? manifestFps
       : 30;
-  const currentFrame = Math.max(0, Math.floor(currentTime * fps + 1e-6));
 
   return (
     <div
       data-testid="timeline-toolbar"
       role="toolbar"
       aria-label="Timeline tools"
-      className={`glass-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 ${
+      className={`glass-header studio-no-select flex shrink-0 flex-wrap items-center justify-between gap-2 px-2 py-1 ${
         className ?? ""
       }`}
     >
       {/* Left: Authoritative Timecode + Tool modes & core NLE actions */}
       <div className="flex flex-wrap items-center gap-1">
-        <div
-          className="mr-0.5 flex items-baseline gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5"
-          style={{
-            backgroundColor: "var(--bg-sunken)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <span
-            data-testid="timeline-timecode"
-            className="font-mono text-[12px] font-semibold tabular-nums"
-            style={{ color: "var(--accent-crimson-soft)" }}
-          >
-            {formatTimecode(currentTime, fps)}
-          </span>
-          <span
-            className="hidden font-mono text-[10px] tabular-nums xl:inline"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {String(currentFrame).padStart(4, "0")}f · {fps}fps
-          </span>
-        </div>
+        <LiveTimecode fps={fps} />
 
         <span
           aria-hidden="true"
@@ -132,7 +196,7 @@ export function TimelineToolbar({
           style={{ backgroundColor: "var(--border-subtle)" }}
         />
 
-        {/* Select / Razor mode toggle */}
+        {/* Select / Razor / Select Object mode toggle */}
         <div
           role="group"
           aria-label="Edit tool"
@@ -198,10 +262,51 @@ export function TimelineToolbar({
           style={{ backgroundColor: "var(--border-subtle)" }}
         />
 
+        {/* Overlap placement mode: Push (default) / Auto / Overwrite */}
+        <div
+          role="group"
+          aria-label="Overlap mode"
+          data-testid="overlap-mode-toggle"
+          className="flex items-center gap-0.5 rounded-[var(--radius-sm)] border p-0.5"
+          style={{
+            backgroundColor: "var(--bg-sunken)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          {OVERLAP_MODE_OPTIONS.map((opt) => {
+            const active = overlapMode === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-label={`Overlap mode: ${opt.label}`}
+                aria-pressed={active}
+                title={opt.title}
+                data-testid={`overlap-mode-${opt.value}`}
+                onClick={() => setOverlapMode(opt.value)}
+                className={[
+                  "inline-flex h-5 items-center rounded-[2px] px-1.5 text-[10.5px] font-medium transition-colors",
+                  active
+                    ? "glass-pill-active"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                ].join(" ")}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <span
+          aria-hidden="true"
+          className="mx-0.5 h-3.5 w-px"
+          style={{ backgroundColor: "var(--border-subtle)" }}
+        />
+
         {/* 1-click Split at Playhead */}
         <button
           type="button"
-          disabled={!manifest}
+          disabled={!hasManifest}
           aria-label="Split at Playhead"
           title="Split clip(s) at playhead (S)"
           onClick={() => splitAtPlayhead()}
@@ -218,7 +323,7 @@ export function TimelineToolbar({
         {/* Duplicate */}
         <button
           type="button"
-          disabled={!manifest || !hasSelection}
+          disabled={!hasManifest || !hasSelection}
           aria-label="Duplicate"
           title="Duplicate selected clips (Ctrl+D)"
           onClick={() => duplicateSelected()}
@@ -231,7 +336,7 @@ export function TimelineToolbar({
         {/* Delete */}
         <button
           type="button"
-          disabled={!manifest || !hasSelection}
+          disabled={!hasManifest || !hasSelection}
           aria-label="Delete"
           title="Delete selected clips (Del)"
           onClick={() => deleteSelected()}
@@ -244,11 +349,11 @@ export function TimelineToolbar({
         {/* Ripple Delete */}
         <button
           type="button"
-          disabled={!manifest || !hasSelection}
+          disabled={!hasManifest || !hasSelection}
           aria-label="Ripple Delete"
           title="Ripple delete selected clips and close gap (Shift+Del)"
           onClick={() => rippleDeleteSelected()}
-          className={`${toolButtonBase} border-transparent text-[var(--accent-crimson-soft)] hover:border-[var(--border-crimson)] hover:bg-[rgba(217,38,75,0.12)] hover:text-white`}
+          className={`${toolButtonBase} border-transparent text-[var(--accent-crimson-soft)] hover:border-[var(--border-crimson)] hover:bg-[var(--marquee-fill)] hover:text-white`}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Ripple Del</span>
@@ -286,7 +391,7 @@ export function TimelineToolbar({
         {/* Add Marker */}
         <button
           type="button"
-          disabled={!manifest}
+          disabled={!hasManifest}
           aria-label="Add Marker"
           title="Add marker at playhead (M)"
           onClick={() => addMarker()}
@@ -397,6 +502,6 @@ export function TimelineToolbar({
       </div>
     </div>
   );
-}
+});
 
 export default TimelineToolbar;

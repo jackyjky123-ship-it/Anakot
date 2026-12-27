@@ -1,6 +1,8 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Profiler } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useEditorStore } from "../../../store/useEditorStore";
 import type { Marker } from "../../../types/project";
 import { TimeRuler } from "../TimeRuler";
 
@@ -99,5 +101,34 @@ describe("TimeRuler markers", () => {
     fireEvent.mouseDown(startHandle, { button: 0, clientX: 120 });
     fireEvent.mouseUp(window);
     expect(onPreviewRangeChange).toHaveBeenCalledWith(60, 180, true);
+  });
+
+  it("renders Remotion-style frame numbers on major ticks and updates playhead transiently without re-rendering", () => {
+    useEditorStore.getState().reset();
+    let rulerRenders = 0;
+    render(
+      <Profiler
+        id="time-ruler"
+        onRender={() => {
+          rulerRenders += 1;
+        }}
+      >
+        <TimeRuler zoom={60} duration={10} fps={30} onSeek={vi.fn()} />
+      </Profiler>
+    );
+
+    expect(screen.getByTestId("ruler-frame-0")).toHaveTextContent("0f");
+    expect(screen.getByTestId("ruler-frame-30")).toHaveTextContent("30f");
+
+    rulerRenders = 0;
+    act(() => {
+      useEditorStore.setState({ duration: 10 });
+      useEditorStore.getState().setCurrentTime(2.0);
+    });
+    expect(rulerRenders).toBe(0);
+    expect(screen.getByTestId("playhead-handle")).toHaveTextContent("00:02+00");
+    expect(screen.getByTestId("ruler-playhead")).toHaveStyle({
+      transform: "translate3d(120px, 0, 0)",
+    });
   });
 });

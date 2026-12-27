@@ -150,23 +150,24 @@ skills/
 
 1. **`anakot-ui` (Clean-Room Nori-Inspired GPU UI Framework)**:
    - Built directly on `winit` + `taffy` (flexbox/grid layout) + `cosmic-text` (crisp subpixel text shaping & GPU glyph atlas) + `anakot-gpu` (`UiBatchRenderer`).
-   - **Shrimply Dark Theme Tokens** (`theme.rs`):
-     - Canvas `#161616`, Window `#1e1e1e`, Panel `#242424`, Surface/Pill Input `#323232`, Border `#383838`, Primary Cobalt `#3584e4`, Video Clip `#1f62b8` / `#2b72cc`, Audio Waveform `#2d9a5b` / `#6ee79b`, Text Primary `#f2f2f4`, Secondary `#a8a8b2`, Muted `#767680`, Radii `9px` controls / `6px` clips, generous 1080p breathing room.
+   - **Anakot Original Studio Theme Tokens (Option A — Shrimply Ergonomics + Anakot Visual Identity)** (`theme.rs`):
+     - Matte obsidian/graphite studio surfaces (`#0f0f12` canvas, `#15151a` window, `#1b1b22` panels, `#25252f` pill inputs, `#2f2f3c` crisp borders) — unmistakably Anakot, not an Adwaita/Shrimply color clone.
+     - Signature **Anakot Surgical Crimson** (`#e0315a` / `#ff5c82`) for the playhead, active tool highlights, Follow-AI live pulse, and AI Co-Editor accents; original dark-studio track palette (Indigo/Sky `#5c7cfa` for Motion/Video clips, Amber `#f0a538` for B-cut/Overlays, Emerald `#2ecc87` / `#5be5a8` for Audio waveforms, Cyan `#22d3ee` for Captions); `8px` rounded controls / `6px` clips with generous 1080p breathing room.
    - Full interactive desktop input: hover/press/focus states, pointer capture for smooth dragging, wheel scroll & `Ctrl+Wheel` zoom, keyboard shortcuts, full text editing (caret, selection, copy/paste, multiline chat composer), and split-pane resizers.
-   - Crisp vector/geometric icon library (Play, Pause, Rewind, FastForward, Magnet, Pointer, Cut/Scissors, Overwrite, Block, NewTrack, Eye, Volume, Plus, Video, Mic, Export, Menu, Sparkles, Send, Stop, Check, Chevron, Fullscreen, Guides, Follow-AI).
-2. **`anakot-editor` (`anakot` native binary)** — Exact Shrimply UI Merged with Real-Time AI Co-Editor:
+   - Crisp original geometric icon library (Play, Pause, Rewind, FastForward, Magnet, Pointer, Cut/Scissors, Overwrite, Block, NewTrack, Eye, Volume, Plus, Video, Mic, Export, Menu, Sparkles, Send, Stop, Check, Chevron, Fullscreen, Guides, Follow-AI).
+2. **`anakot-editor` (`anakot` native binary)** — Uncluttered Minimalist NLE Ergonomics Merged with Real-Time AI Co-Editor:
    - **Top Minimal 40px Header Bar:**
      - Left: icon toggles for Inspector (`Ctrl+1`), Timeline (`Ctrl+2`), AI Assistant (`Ctrl+3`).
      - Center: click-to-rename project title.
-     - Right: live AI status dot (pulses when working), **Export** icon button (`Ctrl+E`), **Shortcuts / Menu** icon button.
+     - Right: live AI status dot (pulses crimson when working), **Export** icon button (`Ctrl+E`), **Shortcuts / Menu** icon button.
    - **Left Contextual Inspector / Media Bin:**
      - Segmented pill tabs adapting to selection:
-       - Idle: `Project | Info | Media Bin` (exact Shrimply form rows: Name, FPS, Canvas Width, Canvas Height + Media Import/Bin + TTS Voiceover trigger).
+       - Idle: `Project | Info | Media Bin` (clean horizontal form rows: Name, FPS, Canvas Width, Canvas Height + Media Import/Bin + TTS Voiceover trigger).
        - Clip selected: `Effect | Source | Text` (transform, opacity, intro/outro transition duration & kind, text/motion scene properties, source trim).
    - **Center GPU Preview Stage:**
      - Slim vertical left **Preview Tool Rail**: status check, live FPS readout, playback speed (`x1`, `x0.5`, `x2`), safe-area/guides toggle, **Follow AI** toggle button (ON by default; auto-pauses with subtle toast/indicator if user manually scrubs!).
      - Real-time `wgpu` `StageCompositor` viewport rendering the active `MotionScene` layers & media frames at 60+ fps, hot-reloading immediately on every `ProjectWatchEvent`.
-     - Sleek Shrimply Transport Bar directly underneath: `<<` `▶/⏸` `>>`, cobalt-blue scrubber slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, and fullscreen toggle (`F`).
+     - Sleek minimalist Transport Bar directly underneath: `<<` `▶/⏸` `>>`, crimson-filled scrubber slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, and fullscreen toggle (`F`).
    - **Right Native AI Co-Editor Panel (All 4 Real-Time Fixes):**
      - Provider selector (`Claude`, `Codex`, `Antigravity`, `OpenCode`) & model picker.
      - Scrollable transcript with **auto-expanded Live Process Card** on streaming runs:
@@ -178,10 +179,10 @@ skills/
        - User can type & press Enter at ANY time while AI is working.
        - Status questions get an immediate inline telemetry reply card.
        - Edit prompts appear in a visible **Queued Follow-ups** bar above the composer with `×` remove and **`Steer Now`** interrupt-and-redirect button.
-   - **Bottom Shrimply GPU Timeline:**
+   - **Bottom Minimalist GPU Timeline:**
      - Far-left vertical icon-only Tool Rail (44px): Magnet (`N`), Keyframes, Pointer (`V`), Cut (`C`), Overwrite (`Alt+O`), Block/Push (`Alt+B`), New Track (`Alt+N`).
-     - Minimal blue `V*` / emerald `A*` track headers (`[Eye/Speaker] [+] [Camera/Mic]`).
-     - Crisp time ruler + cobalt-blue pentagonal playhead, smooth 60fps pointer-captured clip drag & trim with magnetic snap guides, marquee box-select, corner intro/outro transition drag handles, emerald GPU waveforms, **live AI-added scene highlight pulse**, and right-edge vertical stereo dB audio meter (`0` to `-60 dB`).
+     - Compact Indigo `V*` / Emerald `A*` track headers (`[Eye/Speaker] [+] [Camera/Mic]`).
+     - Crisp time ruler + **Anakot crimson** pentagonal playhead, smooth 60fps pointer-captured clip drag & trim with magnetic snap guides, marquee box-select, corner intro/outro transition drag handles, emerald GPU waveforms, **live AI-added scene highlight pulse**, and right-edge vertical stereo dB audio meter (`0` to `-60 dB`).
 
 ### Misa Done Criteria
 - Native binary `cargo run -p anakot-editor` launches cleanly on Vulkan/Wayland/X11 with zero crashes, renders the Shrimply-layout studio + demo project + AI panel at 60fps, and responds smoothly to keyboard shortcuts, timeline drag/trim/cut, Follow-AI live scene updates, and mid-run hybrid chat!

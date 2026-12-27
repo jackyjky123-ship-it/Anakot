@@ -82,7 +82,10 @@ pub struct UiBatchRenderer {
     bind_group_0: wgpu::BindGroup,
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     atlas_texture: wgpu::Texture,
+    /// Nearest-neighbor sampler for 1:1 physical-pixel glyph atlas (zero bilinear blur).
     atlas_sampler: wgpu::Sampler,
+    /// Linear sampler for scaled external stage/video/image textures.
+    linear_sampler: wgpu::Sampler,
     atlas_bind_group: wgpu::BindGroup,
     atlas_size: (u32, u32),
     viewport: [f32; 4],
@@ -196,9 +199,22 @@ impl UiBatchRenderer {
             Self::create_bind_group_0(device, &bind_group_0_layout, &globals_buffer, &primitives_buffer);
 
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ui-atlas-sampler"),
+            label: Some("ui-atlas-nearest-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ui-external-linear-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
 
@@ -215,6 +231,7 @@ impl UiBatchRenderer {
             atlas_bind_group_layout,
             atlas_texture,
             atlas_sampler,
+            linear_sampler,
             atlas_bind_group,
             atlas_size: (1, 1),
             viewport: [1280.0, 720.0, 1.0, 0.0],
@@ -608,7 +625,7 @@ impl UiBatchRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
                 },
             ],
         });

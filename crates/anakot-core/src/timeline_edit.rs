@@ -818,6 +818,8 @@ pub fn set_intro_outro_transition(
             placement,
             duration: clamped,
             easing: EasingType::EaseInOut,
+            preset: None,
+            linked: false,
         })
     };
 

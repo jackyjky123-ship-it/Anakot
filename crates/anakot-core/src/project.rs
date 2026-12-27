@@ -1,6 +1,7 @@
 //! Core NLE project manifest, tracks, clips, transitions, modifiers, keyframes,
 //! markers, media metadata, and export contracts.
 
+use crate::modifiers::{AudioModifier, ClipTransitions, TransitionPreset, VisualModifier};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -148,6 +149,19 @@ pub struct Transition {
     pub duration: f64,
     #[serde(default)]
     pub easing: EasingType,
+    /// Optional expanded Shrimply-parity transition preset (defaults to `TransitionPreset::from(kind)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<TransitionPreset>,
+    /// Whether intro and outro transitions are linked on this clip.
+    #[serde(default)]
+    pub linked: bool,
+}
+
+impl Transition {
+    /// Return the active [`TransitionPreset`], falling back cleanly to legacy [`TransitionKind`].
+    pub fn effective_preset(&self) -> TransitionPreset {
+        self.preset.unwrap_or_else(|| TransitionPreset::from(self.kind))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,6 +199,40 @@ pub enum BlendMode {
     Exclusion,
     ColorDodge,
     ColorBurn,
+}
+
+impl BlendMode {
+    /// Primary Shrimply-parity blend modes exposed in the clip Inspector picker.
+    pub const fn common_presets() -> &'static [Self] {
+        &[
+            Self::Normal,
+            Self::Multiply,
+            Self::Screen,
+            Self::Overlay,
+            Self::Add,
+            Self::SoftLight,
+            Self::Difference,
+        ]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::AlphaOver => "Alpha Over",
+            Self::Add => "Add",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+            Self::Darken => "Darken",
+            Self::Lighten => "Lighten",
+            Self::SoftLight => "Soft Light",
+            Self::HardLight => "Hard Light",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::ColorDodge => "Color Dodge",
+            Self::ColorBurn => "Color Burn",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -760,6 +808,15 @@ pub struct Clip {
     pub multiply_alpha: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strobe: Option<f64>,
+    /// Stackable GPU visual modifiers evaluated live in `anakot-gpu` & `anakot-export`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visual_modifiers: Vec<VisualModifier>,
+    /// Stackable audio modifiers attached to audio clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_modifiers: Vec<AudioModifier>,
+    /// Optional structured Shrimply-parity intro/outro transitions bundle (`linked` + easing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions: Option<ClipTransitions>,
 }
 
 impl Clip {
@@ -822,6 +879,9 @@ impl Clip {
             color_height: None,
             multiply_alpha: None,
             strobe: None,
+            visual_modifiers: Vec::new(),
+            audio_modifiers: Vec::new(),
+            transitions: None,
         }
     }
 
@@ -1008,6 +1068,15 @@ fn normalize_clip(clip: &mut Clip) {
         } else {
             0.0
         };
+    }
+    if let Some(tr) = &mut clip.transitions {
+        tr.clamp_for_duration(clip.duration);
+    }
+    for vm in &mut clip.visual_modifiers {
+        vm.sanitize();
+    }
+    for am in &mut clip.audio_modifiers {
+        am.sanitize();
     }
     if let Some(effect) = &mut clip.effect {
         if let Some(blur) = effect.blur {
@@ -1322,6 +1391,8 @@ mod tests {
             placement: TransitionPlacement::Intro,
             duration: 9.0,
             easing: EasingType::EaseOut,
+            preset: None,
+            linked: false,
         });
         let mut manifest = ProjectManifest {
             version: "2.0.0".to_string(),

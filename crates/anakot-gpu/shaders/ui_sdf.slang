@@ -83,6 +83,10 @@ VsOut vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float pad = max(prim.params.z, 1.0) * 2.5 + 2.0;
         min_px = prim.rect.xy - float2(pad, pad);
         max_px = prim.rect.xy + prim.rect.zw + float2(pad, pad);
+    } else if (kind > 2.5 && kind < 3.5 && prim.params.w > 0.5) {
+        // Glyph quad: exact 1:1 physical pixel bounds (zero padding bleed).
+        min_px = prim.rect.xy;
+        max_px = prim.rect.xy + prim.rect.zw;
     } else {
         float pad = 1.5;
         min_px = prim.rect.xy - float2(pad, pad);
@@ -97,10 +101,14 @@ VsOut vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     VsOut o;
     o.position = float4(ndc, 0.0, 1.0);
     o.screen_px = px;
-    // Map UV cleanly to the unpadded rect bounds so textured quads stay crisp.
-    float2 rect_size = max(prim.rect.zw, float2(1e-4, 1e-4));
-    float2 local_t = clamp((px - prim.rect.xy) / rect_size, float2(0.0, 0.0), float2(1.0, 1.0));
-    o.uv = lerp(prim.uv_rect.xy, prim.uv_rect.zw, local_t);
+    if (kind > 2.5 && kind < 3.5 && prim.params.w > 0.5) {
+        o.uv = lerp(prim.uv_rect.xy, prim.uv_rect.zw, corner);
+    } else {
+        // Map UV cleanly to the unpadded rect bounds so textured quads stay crisp.
+        float2 rect_size = max(prim.rect.zw, float2(1e-4, 1e-4));
+        float2 local_t = clamp((px - prim.rect.xy) / rect_size, float2(0.0, 0.0), float2(1.0, 1.0));
+        o.uv = lerp(prim.uv_rect.xy, prim.uv_rect.zw, local_t);
+    }
     o.instance_idx = iid;
     return o;
 }
@@ -123,8 +131,13 @@ float4 fs_main(VsOut input) : SV_Target {
     }
 
     float scale = max(globals.viewport_scale.z, 1.0);
-    float aa = max(0.75 / scale, 0.5);
+    float aa = 0.5 / scale;
     float kind = prim.params.x;
+
+    // 3 (glyph flag): Crisp 1:1 glyph mask — bypass rounded-box SDF outer_a fade completely.
+    if (kind > 2.5 && kind < 3.5 && prim.params.w > 0.5) {
+        return float4(prim.color.rgb, prim.color.a * sampled.a);
+    }
 
     // 4: SDF Line
     if (kind > 3.5 && kind < 4.5) {

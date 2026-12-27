@@ -13,10 +13,11 @@ use crate::ffmpeg::{
 };
 use crate::ExportError;
 use anakot_core::{
-    channel_of_track, infer_strip_type, Clip, ExportProgress, ExportStatus, MotionScene,
-    ProjectManifest, StripType, TransitionPlacement,
+    channel_of_track, eval_easing, evaluate_visual_modifiers_at, infer_strip_type, Clip,
+    ClipTransitions, ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
+    TransitionPlacement, TransitionPreset,
 };
-use anakot_gpu::{ActiveTransition, GpuContext, StageCompositor};
+use anakot_gpu::{ActiveTransitionPreset, GpuContext, StageCompositor};
 use anakot_media::waveform::ffmpeg_binary;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -218,25 +219,28 @@ pub fn build_rawvideo_pipe_args(
     args
 }
 
-fn active_transition_for_clip(clip: &Clip, local_time: f64) -> Option<ActiveTransition> {
-    if let Some(intro) = &clip.intro_transition {
-        if intro.duration > 1e-6 && local_time < intro.duration {
-            return Some(ActiveTransition {
-                kind: intro.kind,
-                placement: TransitionPlacement::Intro,
-                progress: (local_time / intro.duration).clamp(0.0, 1.0) as f32,
-            });
-        }
+fn active_transition_for_clip(clip: &Clip, local_time: f64) -> Option<ActiveTransitionPreset> {
+    let tr = ClipTransitions::from_clip(clip);
+    if tr.intro != TransitionPreset::None && tr.intro_duration > 1e-6 && local_time < tr.intro_duration
+    {
+        let raw = (local_time / tr.intro_duration).clamp(0.0, 1.0);
+        let eased = eval_easing(tr.intro_easing, raw).clamp(0.0, 1.0) as f32;
+        return Some(ActiveTransitionPreset {
+            preset: tr.intro,
+            placement: TransitionPlacement::Intro,
+            progress: eased,
+        });
     }
-    if let Some(outro) = &clip.outro_transition {
-        let remaining = (clip.duration - local_time).max(0.0);
-        if outro.duration > 1e-6 && remaining < outro.duration {
-            return Some(ActiveTransition {
-                kind: outro.kind,
-                placement: TransitionPlacement::Outro,
-                progress: (remaining / outro.duration).clamp(0.0, 1.0) as f32,
-            });
-        }
+    let remaining = (clip.duration - local_time).max(0.0);
+    if tr.outro != TransitionPreset::None && tr.outro_duration > 1e-6 && remaining < tr.outro_duration
+    {
+        let raw = (remaining / tr.outro_duration).clamp(0.0, 1.0);
+        let eased = eval_easing(tr.outro_easing, raw).clamp(0.0, 1.0) as f32;
+        return Some(ActiveTransitionPreset {
+            preset: tr.outro,
+            placement: TransitionPlacement::Outro,
+            progress: eased,
+        });
     }
     None
 }
@@ -312,7 +316,10 @@ where
             Some((clip, scene)) => {
                 let local_t = (t - clip.timeline_start).max(0.0);
                 let transition = active_transition_for_clip(clip, local_t);
-                compositor.render_scene_to_rgba8(&ctx, scene, local_t, width, height, transition)?
+                let modifiers = evaluate_visual_modifiers_at(clip, local_t);
+                compositor.render_scene_with_preset_and_modifiers_to_rgba8(
+                    &ctx, scene, local_t, width, height, transition, &modifiers,
+                )?
             }
             None => black_frame.clone(),
         };
@@ -458,5 +465,48 @@ mod tests {
         assert_eq!(path, out_mp4.to_string_lossy());
         assert!(out_mp4.is_file());
         assert!(std::fs::metadata(&out_mp4).unwrap().len() > 500);
+    }
+
+    #[test]
+    fn wgpu_pipe_exports_clip_with_visual_modifiers_cleanly() {
+        if ffmpeg_binary().is_err() || GpuContext::new_headless().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let out_mp4 = tmp.path().join("pipe_modifiers_test.mp4");
+
+        let mut demo = create_demo_project();
+        demo.manifest.clips.retain(|c| c.id == "clip-scene-1");
+        demo.manifest.clips[0].duration = 0.2;
+        anakot_core::add_visual_modifier(
+            &mut demo.manifest,
+            "clip-scene-1",
+            anakot_core::VisualModifierEffect::Invert { amount: 1.0 },
+        )
+        .unwrap();
+        anakot_core::add_visual_modifier(
+            &mut demo.manifest,
+            "clip-scene-1",
+            anakot_core::VisualModifierEffect::Vignette {
+                intensity: 0.7,
+                softness: 0.4,
+                roundness: 1.0,
+            },
+        )
+        .unwrap();
+
+        let opts = PipeExportOptions {
+            project_root: tmp.path().to_string_lossy().into_owned(),
+            output_path: out_mp4.to_string_lossy().into_owned(),
+            width: 160,
+            height: 90,
+            fps: 10.0,
+            crf: 28,
+        };
+        let path = export_timeline_with_wgpu_pipe(&demo.manifest, &demo.motion_scenes, &opts, |_| {})
+            .expect("wgpu pipe export with modifiers should succeed");
+        assert_eq!(path, out_mp4.to_string_lossy());
+        assert!(out_mp4.is_file());
+        assert!(std::fs::metadata(&out_mp4).unwrap().len() > 400);
     }
 }

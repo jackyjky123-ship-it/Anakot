@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
   ReactNode,
 } from "react";
 import {
@@ -16,6 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { isAudioTrack as isAudioTrackHelper } from "../../engine/timelineDrag";
 import {
   useEditorStore,
   type MediaBinAsset,
@@ -35,6 +38,8 @@ import {
   TRACK_COLOR_VAR,
   TRACK_LANE_PADDING,
   type ChannelHitResult,
+  type ClipDragVisual,
+  type StartClipDragParams,
 } from "./ClipBlock";
 import {
   KEYFRAME_LANE_ROW_HEIGHT,
@@ -132,6 +137,7 @@ export interface TrackRowProps {
   clips: Clip[];
   allClips: Clip[];
   zoom: number;
+  fps?: number;
   timelineWidth: number;
   headerWidth?: number;
   showModes?: boolean;
@@ -140,22 +146,33 @@ export interface TrackRowProps {
   selectedClipIds: string[];
   toolMode: ToolMode;
   magnetEnabled: boolean;
-  currentTime: number;
+  /** Optional legacy prop; omitted inside TimelinePanel so playback ticks trigger 0 re-renders. */
+  currentTime?: number;
   isDropTarget?: boolean;
+  dragVisualsByClipId?: Readonly<Record<string, ClipDragVisual>> | null;
+  registerLaneRef?: (trackId: string, el: HTMLDivElement | null) => void;
   laneRef?: (el: HTMLDivElement | null) => void;
-  isKeyframeLaneExpanded: (clip: Clip) => boolean;
+  expandedKeyframeClipIds?: ReadonlySet<string>;
+  isKeyframeLaneExpanded?: (clip: Clip) => boolean;
   onToggleKeyframeLane: (clipId: string) => void;
   onSnapGuideChange?: (guideTime: number | null) => void;
   resolveChannelAtClientY?: (clientY: number) => ChannelHitResult | null;
   onDragChannelHover?: (channel: number | null) => void;
+  onStartClipDrag?: (params: StartClipDragParams) => void;
+  onStartMarquee?: (
+    e: ReactPointerEvent<HTMLDivElement> | ReactMouseEvent<HTMLDivElement>,
+    mode: "pointer" | "mouse",
+    channelNumber: number
+  ) => void;
 }
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   channelNumber,
   clips,
   allClips,
   zoom,
+  fps = 30,
   timelineWidth,
   headerWidth = TRACK_HEADER_WIDTH,
   showModes = false,
@@ -166,12 +183,17 @@ export function TrackRow({
   magnetEnabled,
   currentTime,
   isDropTarget = false,
+  dragVisualsByClipId = null,
+  registerLaneRef,
   laneRef,
+  expandedKeyframeClipIds,
   isKeyframeLaneExpanded,
   onToggleKeyframeLane,
   onSnapGuideChange,
   resolveChannelAtClientY,
   onDragChannelHover,
+  onStartClipDrag,
+  onStartMarquee,
 }: TrackRowProps) {
   const withHistory = useEditorStore((s) => s.withHistory);
   const clearSelection = useEditorStore((s) => s.clearSelection);
@@ -183,6 +205,7 @@ export function TrackRow({
   const [renameDraft, setRenameDraft] = useState(track.name);
   const [mediaDragOver, setMediaDragOver] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const lanePointerHandledRef = useRef(false);
 
   useEffect(() => {
     if (!isRenaming) return;
@@ -193,9 +216,30 @@ export function TrackRow({
     }
   }, [isRenaming]);
 
+  const setLaneElement = useCallback(
+    (el: HTMLDivElement | null) => {
+      registerLaneRef?.(track.id, el);
+      laneRef?.(el);
+    },
+    [laneRef, registerLaneRef, track.id]
+  );
+
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
   const testIdSuffix = track.kind === "channel" ? track.id : track.kind;
-  const kindTickColor = TRACK_COLOR_VAR[track.kind] ?? "var(--text-secondary)";
+  const audioTrack = isAudioTrackHelper(track, allClips);
+  const kindTickColor =
+    track.kind === "channel"
+      ? audioTrack
+        ? "var(--track-voice)"
+        : "var(--track-acut)"
+      : TRACK_COLOR_VAR[track.kind] ?? "var(--track-acut)";
+
+  const checkKeyframeExpanded = (clip: Clip): boolean => {
+    if (expandedKeyframeClipIds) {
+      return expandedKeyframeClipIds.has(clip.id);
+    }
+    return isKeyframeLaneExpanded ? isKeyframeLaneExpanded(clip) : false;
+  };
 
   const handleToggleFlag = (flag: TrackFlag) => {
     withHistory((manifest) => ({
@@ -233,13 +277,13 @@ export function TrackRow({
   const keyframedClips = clips.filter(
     (clip) => getKeyframedProperties(clip).length > 0
   );
-  const expandedClip = clips.find((clip) => isKeyframeLaneExpanded(clip));
+  const expandedClip = clips.find((clip) => checkKeyframeExpanded(clip));
   const expandedProperties: KeyframableProperty[] = expandedClip
     ? getKeyframedProperties(expandedClip)
     : [];
 
   const maxLaneExtra = clips.reduce((max, clip) => {
-    if (!isKeyframeLaneExpanded(clip)) return max;
+    if (!checkKeyframeExpanded(clip)) return max;
     return Math.max(max, getKeyframeLaneHeight(clip));
   }, 0);
   const baseRowHeight = TRACK_LANE_PADDING * 2 + CLIP_HEIGHT;
@@ -250,7 +294,6 @@ export function TrackRow({
   // Primary clip on this track for inline Blend Mode quick-control when Modes is open.
   const primaryClip =
     clips.find((c) => selectedClipIds.includes(c.id)) ?? clips[0] ?? null;
-  const isAudioTrack = track.kind === "voice";
 
   const handleLaneDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     if (track.locked) return;
@@ -287,11 +330,39 @@ export function TrackRow({
     }
   };
 
+  const handleLanePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.button !== 0 || e.altKey) return;
+    lanePointerHandledRef.current = true;
+    if (toolMode === "select") {
+      if (onStartMarquee) {
+        onStartMarquee(e, "pointer", channelNumber);
+      } else {
+        clearSelection();
+      }
+    }
+  };
+
+  const handleLaneMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (lanePointerHandledRef.current) {
+      lanePointerHandledRef.current = false;
+      return;
+    }
+    if (e.target !== e.currentTarget || e.button !== 0 || e.altKey) return;
+    if (toolMode === "select") {
+      if (onStartMarquee) {
+        onStartMarquee(e, "mouse", channelNumber);
+      } else {
+        clearSelection();
+      }
+    }
+  };
+
   return (
     <div
       data-testid={`track-row-${testIdSuffix}`}
       data-track-id={track.id}
       data-track-kind={track.kind}
+      data-track-group={audioTrack ? "audio" : "video"}
       data-channel={channelNumber}
       aria-label={`Channel ${channelNumber}`}
       className="flex"
@@ -400,9 +471,7 @@ export function TrackRow({
                   : "Expand keyframe lanes"
               }
               onClick={() =>
-                onToggleKeyframeLane(
-                  (expandedClip ?? keyframedClips[0]).id
-                )
+                onToggleKeyframeLane((expandedClip ?? keyframedClips[0]).id)
               }
               className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-surface1)] hover:text-[var(--text-primary)]"
             >
@@ -450,10 +519,10 @@ export function TrackRow({
             </span>
           )}
 
-          {/* Optional Toggleable Modes Column (After Effects style) */}
+          {/* Optional Toggleable Modes Column */}
           {showModes ? (
             <div className="ml-1 flex w-[64px] shrink-0 items-center justify-end border-l border-[var(--border-subtle)] pl-1.5">
-              {!isAudioTrack && primaryClip ? (
+              {!audioTrack && primaryClip ? (
                 <select
                   aria-label={`Blend mode for ${track.name}`}
                   value={primaryClip.blendMode ?? "normal"}
@@ -473,7 +542,7 @@ export function TrackRow({
                 </select>
               ) : (
                 <span className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-                  {isAudioTrack ? "Audio" : "—"}
+                  {audioTrack ? "Audio" : "—"}
                 </span>
               )}
             </div>
@@ -522,7 +591,7 @@ export function TrackRow({
 
       {/* Horizontal Multi-Clip Track Lane */}
       <div
-        ref={laneRef}
+        ref={setLaneElement}
         data-testid={`track-lane-${testIdSuffix}`}
         data-channel={channelNumber}
         data-drop-target={activeDropHighlight ? "true" : "false"}
@@ -533,32 +602,30 @@ export function TrackRow({
           width: timelineWidth,
           height: laneHeight,
           backgroundColor: activeDropHighlight
-            ? "rgba(217, 38, 75, 0.14)"
+            ? "var(--drop-target-fill)"
             : track.hidden
               ? "var(--bg-crust)"
               : "var(--bg-sunken)",
           borderBottom: "1px solid var(--border-subtle)",
           boxShadow: activeDropHighlight
-            ? "inset 0 0 0 1px var(--accent-crimson)"
+            ? "inset 0 0 0 1px var(--drop-target-border)"
             : undefined,
           backgroundImage:
-            "linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px)",
+            "linear-gradient(to right, var(--timeline-grid-line) 1px, transparent 1px)",
           backgroundSize: `${gridSize}px 100%`,
         }}
         onDragOver={handleLaneDragOver}
         onDragLeave={handleLaneDragLeave}
         onDrop={handleLaneDrop}
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget && toolMode === "select") {
-            clearSelection();
-          }
-        }}
+        onPointerDown={handleLanePointerDown}
+        onMouseDown={handleLaneMouseDown}
       >
         {clips.map((clip) => (
           <ClipBlock
             key={clip.id}
             clip={clip}
             zoom={safeZoom}
+            fps={fps}
             allClips={allClips}
             selected={selectedClipIds.includes(clip.id)}
             toolMode={toolMode}
@@ -568,16 +635,18 @@ export function TrackRow({
             locked={track.locked}
             hidden={track.hidden}
             trackMuted={track.muted}
-            keyframeLaneExpanded={isKeyframeLaneExpanded(clip)}
+            dragVisual={dragVisualsByClipId?.[clip.id] ?? null}
+            keyframeLaneExpanded={checkKeyframeExpanded(clip)}
             onToggleKeyframeLane={onToggleKeyframeLane}
             onSnapGuideChange={onSnapGuideChange}
             resolveChannelAtClientY={resolveChannelAtClientY}
             onDragChannelHover={onDragChannelHover}
+            onStartClipDrag={onStartClipDrag}
           />
         ))}
       </div>
     </div>
   );
-}
+});
 
 export default TrackRow;

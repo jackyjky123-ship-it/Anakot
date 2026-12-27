@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -358,16 +359,37 @@ describe("TransportBar", () => {
     expect(useEditorStore.getState().muted).toBe(false);
   });
 
-  it("shows current and total timecode", () => {
+  it("shows current and total timecode and avoids TransportBar re-renders on currentTime ticks", () => {
     loadProject([makeClip({ duration: 5 })], { fps: 30 });
     act(() => useEditorStore.getState().setCurrentTime(1.5));
-    render(<TransportBar />);
+
+    let transportRenders = 0;
+    render(
+      <Profiler
+        id="transport-bar"
+        onRender={() => {
+          transportRenders += 1;
+        }}
+      >
+        <TransportBar />
+      </Profiler>
+    );
 
     expect(screen.getByTestId("transport-current-time")).toHaveTextContent(
       "00:00:01:15"
     );
     expect(screen.getByTestId("transport-total-time")).toHaveTextContent(
       "00:00:05:00"
+    );
+
+    transportRenders = 0;
+    act(() => {
+      useEditorStore.getState().setCurrentTime(2.0);
+      useEditorStore.getState().setCurrentTime(2.5);
+    });
+    expect(transportRenders).toBe(0);
+    expect(screen.getByTestId("transport-current-time")).toHaveTextContent(
+      "00:00:02:15"
     );
   });
 });
@@ -414,7 +436,17 @@ describe("VideoStage & PreviewPanel", () => {
     const hud = screen.getByTestId("preview-diagnostics");
     expect(hud).toHaveTextContent("1920×1080");
     expect(hud).toHaveTextContent("30 fps");
-    expect(hud).toHaveTextContent(/active/);
+    expect(hud).toHaveTextContent("1 active");
+
+    // Advancing playhead past clip end updates active count leaf transiently
+    act(() => {
+      useEditorStore.getState().setCurrentTime(5);
+    });
+    expect(hud).toHaveTextContent("0 active");
+    act(() => {
+      useEditorStore.getState().setCurrentTime(1);
+    });
+    expect(hud).toHaveTextContent("1 active");
 
     // Clicking on the preview canvas directly selects the active visual clip and shows scale handles.
     const canvas = screen.getByTestId("preview-canvas");

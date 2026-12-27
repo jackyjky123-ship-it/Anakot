@@ -270,4 +270,59 @@ describe("ClipBlock visuals & interactions", () => {
         .manifest?.clips.find((clip) => clip.id === "ed")?.name
     ).toBe("Renamed Clip");
   });
+
+  it("displays Remotion frame span badges, single-path emerald waveforms, movie audio strip, and disables native ghost drag", () => {
+    const movieClip = makeClip({
+      id: "mv-1",
+      kind: "a_cut",
+      stripType: "movie",
+      timelineStart: 1,
+      duration: 3,
+    });
+    const audioClip = makeClip({
+      id: "au-1",
+      kind: "voice",
+      stripType: "sound",
+      timelineStart: 0,
+      duration: 2,
+      waveformPeaks: [0.2, 0.8, 0.5, 0.9],
+    });
+    useEditorStore.getState().loadProject(makeManifest([movieClip, audioClip]));
+
+    render(
+      <>
+        <ClipBlock
+          clip={movieClip}
+          zoom={60}
+          fps={30}
+          allClips={[movieClip, audioClip]}
+          selected={false}
+          toolMode="select"
+          magnetEnabled={true}
+          keyframeLaneExpanded={false}
+          onToggleKeyframeLane={vi.fn()}
+        />
+        <ClipBlock
+          clip={audioClip}
+          zoom={60}
+          fps={30}
+          allClips={[movieClip, audioClip]}
+          selected={false}
+          toolMode="select"
+          magnetEnabled={true}
+          keyframeLaneExpanded={false}
+          onToggleKeyframeLane={vi.fn()}
+        />
+      </>
+    );
+
+    expect(screen.getByTestId("clip-frames-mv-1")).toHaveTextContent("30–120f");
+    expect(screen.getByTestId("movie-audio-strip-mv-1")).toBeInTheDocument();
+    expect(screen.getByTestId("clip-mv-1")).toHaveAttribute("draggable", "false");
+
+    const wave = screen.getByTestId("waveform-au-1");
+    expect(wave.querySelectorAll("path")).toHaveLength(1);
+    expect(wave.querySelectorAll("rect")).toHaveLength(0);
+    expect(screen.getByTestId("clip-frames-au-1")).toHaveTextContent("0–60f");
+  });
 });

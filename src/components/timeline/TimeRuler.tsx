@@ -1,12 +1,16 @@
-import { useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
 } from "react";
+import { getCurrentTime, subscribeCurrentTime } from "../../lib/playbackClock";
 import type { Marker, PreviewRange } from "../../types/project";
 import { MarkerFlag } from "./MarkerFlag";
+import { PlayheadOverlay, formatPlayheadPill } from "./PlayheadOverlay";
 
-export const TIME_RULER_HEIGHT = 32;
+export { formatPlayheadPill };
+
+export const TIME_RULER_HEIGHT = 34;
 const WORK_AREA_HEIGHT = 8;
 const MARKER_ACTIVE_WINDOW = 0.5;
 
@@ -41,6 +45,168 @@ export function formatTimeLabel(time: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+interface RulerTickLayerProps {
+  zoom: number;
+  duration: number;
+  fps: number;
+}
+
+/**
+ * Memoized static ruler ticks + Remotion-style frame/time labels.
+ * Recomputes strictly when zoom, duration, or fps changes — never during playback.
+ */
+const RulerTickLayer = memo(function RulerTickLayer({
+  zoom,
+  duration,
+  fps,
+}: RulerTickLayerProps) {
+  const { majorTicks, minorTicks, showFrameLabels } = useMemo(() => {
+    const major = computeTickInterval(zoom);
+    const minor = major / 5;
+
+    const majors: number[] = [];
+    const majorCount = Math.min(1000, Math.floor(duration / major + 1e-9));
+    for (let i = 0; i <= majorCount; i += 1) {
+      majors.push(Number((i * major).toFixed(6)));
+    }
+
+    const minors: number[] = [];
+    const minorCount = Math.min(2000, Math.floor(duration / minor + 1e-9));
+    for (let i = 0; i <= minorCount; i += 1) {
+      const t = Number((i * minor).toFixed(6));
+      if (Math.abs(t / major - Math.round(t / major)) > 1e-6) {
+        minors.push(t);
+      }
+    }
+
+    return {
+      majorTicks: majors,
+      minorTicks: minors,
+      showFrameLabels: major * zoom >= 56,
+    };
+  }, [zoom, duration]);
+
+  return (
+    <>
+      {minorTicks.map((t) => (
+        <div
+          key={`minor-${t}`}
+          className="pointer-events-none absolute bottom-0"
+          style={{
+            left: t * zoom,
+            width: 1,
+            height: 4,
+            backgroundColor: "var(--border-strong)",
+            opacity: 0.65,
+          }}
+        />
+      ))}
+
+      {majorTicks.map((t) => {
+        const frameNum = Math.round(t * fps);
+        return (
+          <div key={`major-${t}`}>
+            <div
+              className="pointer-events-none absolute bottom-0"
+              style={{
+                left: t * zoom,
+                width: 1,
+                height: 11,
+                backgroundColor: "var(--border-strong)",
+              }}
+            />
+            <span
+              className="pointer-events-none absolute flex items-baseline gap-1 select-none tabular-nums"
+              style={{
+                left: t === 0 ? 5 : t * zoom + 4,
+                top: 2,
+                fontFamily: "var(--font-mono)",
+                fontSize: 10,
+                lineHeight: "12px",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span>{formatTimeLabel(t)}</span>
+              {showFrameLabels ? (
+                <span
+                  data-testid={`ruler-frame-${frameNum}`}
+                  style={{
+                    fontSize: 9,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  {frameNum}f
+                </span>
+              ) : null}
+            </span>
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
+interface RulerMarkerItemProps {
+  marker: Marker;
+  zoom: number;
+  controlledTime?: number;
+  editing: boolean;
+  onSeek: (time: number) => void;
+  onRename?: (id: string, name: string) => void;
+  onDelete?: (id: string) => void;
+  onEditComplete?: () => void;
+}
+
+/**
+ * Isolates marker active-proximity highlight so playback ticks only trigger
+ * a re-render on the rare frame when the playhead enters/leaves a marker window.
+ */
+const RulerMarkerItem = memo(function RulerMarkerItem({
+  marker,
+  zoom,
+  controlledTime,
+  editing,
+  onSeek,
+  onRename,
+  onDelete,
+  onEditComplete,
+}: RulerMarkerItemProps) {
+  const [liveActive, setLiveActive] = useState<boolean>(() => {
+    const t =
+      typeof controlledTime === "number" && Number.isFinite(controlledTime)
+        ? controlledTime
+        : getCurrentTime();
+    return Math.abs(marker.time - t) <= MARKER_ACTIVE_WINDOW;
+  });
+
+  useEffect(() => {
+    if (typeof controlledTime === "number" && Number.isFinite(controlledTime)) {
+      const next = Math.abs(marker.time - controlledTime) <= MARKER_ACTIVE_WINDOW;
+      setLiveActive((prev) => (prev === next ? prev : next));
+      return;
+    }
+    const sync = (t: number) => {
+      const next = Math.abs(marker.time - t) <= MARKER_ACTIVE_WINDOW;
+      setLiveActive((prev) => (prev === next ? prev : next));
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [controlledTime, marker.time]);
+
+  return (
+    <MarkerFlag
+      marker={marker}
+      zoom={zoom}
+      active={liveActive}
+      editing={editing}
+      onSeek={onSeek}
+      onRename={onRename}
+      onDelete={onDelete}
+      onEditComplete={onEditComplete}
+    />
+  );
+});
+
 export interface TimeRulerProps {
   /** Timeline zoom in pixels per second. */
   zoom: number;
@@ -48,15 +214,23 @@ export interface TimeRulerProps {
   duration: number;
   /** Actual project content duration in seconds (used as default work-area span). */
   contentDuration?: number;
-  currentTime: number;
-  /** Project frame rate used for the MM:SS+FF playhead pill. */
+  /**
+   * Optional externally controlled time for standalone tests.
+   * Leave omitted inside TimelinePanel so playback updates bypass React renders.
+   */
+  currentTime?: number;
+  /** Project frame rate used for the MM:SS+FF playhead pill and frame ticks. */
   fps?: number;
   previewRange?: PreviewRange;
   snapGuides?: number[];
   markers?: readonly Marker[];
   renamingMarkerId?: string | null;
   onSeek: (time: number) => void;
-  onPreviewRangeChange?: (startFrame: number, endFrame: number, enabled?: boolean) => void;
+  onPreviewRangeChange?: (
+    startFrame: number,
+    endFrame: number,
+    enabled?: boolean
+  ) => void;
   onPreviewRangeClear?: () => void;
   onMarkerSeek?: (time: number) => void;
   onMarkerRename?: (id: string, name: string) => void;
@@ -65,23 +239,7 @@ export interface TimeRulerProps {
   className?: string;
 }
 
-/** Format a time as MM:SS+FF for the playhead timecode pill. */
-export function formatPlayheadPill(time: number, fps = 30): string {
-  const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-  const safeTime = Number.isFinite(time) && time > 0 ? time : 0;
-  const totalFrames = Math.floor(safeTime * safeFps + 1e-6);
-  const framesPerSecond = Math.max(1, Math.round(safeFps));
-  const totalSeconds = Math.floor(totalFrames / framesPerSecond);
-  const frames = totalFrames % framesPerSecond;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(
-    2,
-    "0"
-  )}+${String(frames).padStart(2, "0")}`;
-}
-
-export function TimeRuler({
+export const TimeRuler = memo(function TimeRuler({
   zoom,
   duration,
   contentDuration,
@@ -101,6 +259,7 @@ export function TimeRuler({
   className,
 }: TimeRulerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const pointerDownHandledRef = useRef(false);
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 60;
   const safeDuration =
     Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -110,26 +269,8 @@ export function TimeRuler({
     contentDuration > 0
       ? contentDuration
       : safeDuration;
-  const safeCurrentTime = Number.isFinite(currentTime) ? currentTime : 0;
   const safeFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
-
   const major = computeTickInterval(safeZoom);
-  const minor = major / 5;
-
-  const majorTicks: number[] = [];
-  const majorCount = Math.min(1000, Math.floor(safeDuration / major + 1e-9));
-  for (let i = 0; i <= majorCount; i += 1) {
-    majorTicks.push(Number((i * major).toFixed(6)));
-  }
-
-  const minorTicks: number[] = [];
-  const minorCount = Math.min(2000, Math.floor(safeDuration / minor + 1e-9));
-  for (let i = 0; i <= minorCount; i += 1) {
-    const t = Number((i * minor).toFixed(6));
-    if (Math.abs(t / major - Math.round(t / major)) > 1e-6) {
-      minorTicks.push(t);
-    }
-  }
 
   const rangeEnabled = Boolean(
     previewRange?.enabled && previewRange.end > previewRange.start
@@ -141,31 +282,132 @@ export function TimeRuler({
     ? Math.max(rangeStartSec + 1 / safeFps, (previewRange?.end ?? 0) / safeFps)
     : Math.max(0, effectiveContentDuration);
 
-  const beginScrub = (e: ReactMouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const rootEl = rootRef.current;
-    if (!rootEl) return;
+  const startScrubSession = useCallback(
+    (
+      clientX: number,
+      mode: "pointer" | "mouse",
+      pointerId?: number
+    ) => {
+      const rootEl = rootRef.current;
+      if (!rootEl) return;
 
-    const seekFromClientX = (clientX: number) => {
-      const rect = rootEl.getBoundingClientRect();
-      const x = clientX - rect.left;
-      if (!Number.isFinite(x)) return;
-      onSeek(Math.max(0, x / safeZoom));
-    };
+      const seekFromClientX = (xClient: number) => {
+        const rect = rootEl.getBoundingClientRect();
+        const x = xClient - rect.left;
+        if (!Number.isFinite(x)) return;
+        onSeek(Math.max(0, x / safeZoom));
+      };
 
-    seekFromClientX(e.clientX);
+      if (
+        mode === "pointer" &&
+        typeof pointerId === "number" &&
+        typeof rootEl.setPointerCapture === "function"
+      ) {
+        try {
+          rootEl.setPointerCapture(pointerId);
+        } catch {
+          // pointer capture optional in synthetic environments
+        }
+      }
 
-    const handleMove = (ev: MouseEvent) => {
-      seekFromClientX(ev.clientX);
-    };
-    const handleUp = () => {
-      window.removeEventListener("mousemove", handleMove);
-      window.removeEventListener("mouseup", handleUp);
-    };
-    window.addEventListener("mousemove", handleMove);
-    window.addEventListener("mouseup", handleUp);
-  };
+      // Immediate seek on press
+      seekFromClientX(clientX);
+
+      // Leading + trailing rAF throttle: instant first move, coalesced 60fps subsequent moves
+      let rafId: number | null = null;
+      let pendingX: number | null = null;
+
+      const flushPending = () => {
+        rafId = null;
+        if (pendingX !== null) {
+          const x = pendingX;
+          pendingX = null;
+          seekFromClientX(x);
+          if (typeof window.requestAnimationFrame === "function") {
+            rafId = window.requestAnimationFrame(flushPending);
+          }
+        }
+      };
+
+      const handleMove = (ev: MouseEvent) => {
+        if (rafId === null) {
+          seekFromClientX(ev.clientX);
+          if (typeof window.requestAnimationFrame === "function") {
+            rafId = window.requestAnimationFrame(flushPending);
+          }
+        } else {
+          pendingX = ev.clientX;
+        }
+      };
+
+      const cleanup = () => {
+        if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (pendingX !== null) {
+          seekFromClientX(pendingX);
+          pendingX = null;
+        }
+        if (mode === "pointer") {
+          window.removeEventListener("pointermove", handleMove);
+          window.removeEventListener("pointerup", cleanup);
+          window.removeEventListener("pointercancel", cleanup);
+          if (
+            typeof pointerId === "number" &&
+            typeof rootEl.releasePointerCapture === "function"
+          ) {
+            try {
+              if (
+                typeof rootEl.hasPointerCapture !== "function" ||
+                rootEl.hasPointerCapture(pointerId)
+              ) {
+                rootEl.releasePointerCapture(pointerId);
+              }
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          window.removeEventListener("mousemove", handleMove);
+          window.removeEventListener("mouseup", cleanup);
+        }
+      };
+
+      if (mode === "pointer") {
+        window.addEventListener("pointermove", handleMove);
+        window.addEventListener("pointerup", cleanup);
+        window.addEventListener("pointercancel", cleanup);
+      } else {
+        window.addEventListener("mousemove", handleMove);
+        window.addEventListener("mouseup", cleanup);
+      }
+    },
+    [onSeek, safeZoom]
+  );
+
+  const handleScrubPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      pointerDownHandledRef.current = true;
+      startScrubSession(e.clientX, "pointer", e.pointerId);
+    },
+    [startScrubSession]
+  );
+
+  const handleScrubMouseDown = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (pointerDownHandledRef.current) {
+        pointerDownHandledRef.current = false;
+        return;
+      }
+      if (e.button !== 0) return;
+      e.preventDefault();
+      startScrubSession(e.clientX, "mouse");
+    },
+    [startScrubSession]
+  );
 
   const beginWorkAreaDrag =
     (edge: "start" | "end") => (e: ReactMouseEvent<HTMLDivElement>) => {
@@ -187,7 +429,10 @@ export function TimeRuler({
         const seconds = Math.max(0, (clientX - rect.left) / safeZoom);
         const frame = Math.round(seconds * safeFps);
         if (edge === "start") {
-          const clamped = Math.min(initialEndFrame - minFrames, Math.max(0, frame));
+          const clamped = Math.min(
+            initialEndFrame - minFrames,
+            Math.max(0, frame)
+          );
           onPreviewRangeChange(clamped, initialEndFrame, true);
         } else {
           const clamped = Math.max(initialStartFrame + minFrames, frame);
@@ -206,23 +451,6 @@ export function TimeRuler({
       window.addEventListener("mouseup", handleUp);
     };
 
-  const handleHandleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    beginScrub(e);
-  };
-
-  const handleHandleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = e.shiftKey ? major : major / 5;
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      onSeek(Math.max(0, safeCurrentTime - step));
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      onSeek(safeCurrentTime + step);
-    }
-  };
-
   const handleMarkerSeek = onMarkerSeek ?? onSeek;
   const tickHeight = TIME_RULER_HEIGHT - WORK_AREA_HEIGHT;
 
@@ -230,7 +458,7 @@ export function TimeRuler({
     <div
       ref={rootRef}
       data-testid="time-ruler"
-      className={`relative shrink-0 select-none overflow-hidden ${
+      className={`studio-no-select relative shrink-0 overflow-hidden ${
         className ?? ""
       }`}
       style={{
@@ -239,60 +467,23 @@ export function TimeRuler({
         borderBottom: "1px solid var(--border-subtle)",
         cursor: "ew-resize",
       }}
-      onMouseDown={beginScrub}
+      onPointerDown={handleScrubPointerDown}
+      onMouseDown={handleScrubMouseDown}
     >
       {/* Precision Tick Track */}
-      <div
-        className="relative w-full"
-        style={{ height: tickHeight }}
-      >
-        {minorTicks.map((t) => (
-          <div
-            key={`minor-${t}`}
-            className="pointer-events-none absolute bottom-0"
-            style={{
-              left: t * safeZoom,
-              width: 1,
-              height: 4,
-              backgroundColor: "var(--border-strong)",
-              opacity: 0.65,
-            }}
-          />
-        ))}
-
-        {majorTicks.map((t) => (
-          <div key={`major-${t}`}>
-            <div
-              className="pointer-events-none absolute bottom-0"
-              style={{
-                left: t * safeZoom,
-                width: 1,
-                height: 11,
-                backgroundColor: "var(--border-strong)",
-              }}
-            />
-            <span
-              className="pointer-events-none absolute select-none tabular-nums"
-              style={{
-                left: t === 0 ? 5 : t * safeZoom + 4,
-                top: 2,
-                fontFamily: "var(--font-mono)",
-                fontSize: 10,
-                lineHeight: "12px",
-                color: "var(--text-muted)",
-              }}
-            >
-              {formatTimeLabel(t)}
-            </span>
-          </div>
-        ))}
+      <div className="relative w-full" style={{ height: tickHeight }}>
+        <RulerTickLayer
+          zoom={safeZoom}
+          duration={safeDuration}
+          fps={safeFps}
+        />
 
         {markers.map((marker) => (
-          <MarkerFlag
+          <RulerMarkerItem
             key={marker.id}
             marker={marker}
             zoom={safeZoom}
-            active={Math.abs(marker.time - safeCurrentTime) <= MARKER_ACTIVE_WINDOW}
+            controlledTime={currentTime}
             editing={renamingMarkerId === marker.id}
             onSeek={handleMarkerSeek}
             onRename={onMarkerRename}
@@ -302,7 +493,7 @@ export function TimeRuler({
         ))}
       </div>
 
-      {/* Interactive Work Area / Preview Range Bar (After Effects style) */}
+      {/* Interactive Work Area / Preview Range Bar */}
       <div
         data-testid="work-area-bar"
         title={
@@ -316,6 +507,7 @@ export function TimeRuler({
           backgroundColor: "var(--bg-sunken)",
           borderColor: "var(--border-subtle)",
         }}
+        onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         onDoubleClick={(e) => {
           e.stopPropagation();
@@ -339,11 +531,11 @@ export function TimeRuler({
               left: rangeStartSec * safeZoom,
               width: Math.max(8, (rangeEndSec - rangeStartSec) * safeZoom),
               backgroundColor: rangeEnabled
-                ? "rgba(217, 38, 75, 0.28)"
-                : "rgba(168, 168, 181, 0.14)",
+                ? "color-mix(in srgb, var(--accent-crimson) 28%, transparent)"
+                : "color-mix(in srgb, var(--text-secondary) 14%, transparent)",
               borderTop: rangeEnabled
-                ? "1px solid rgba(217, 38, 75, 0.65)"
-                : "1px solid rgba(168, 168, 181, 0.24)",
+                ? "1px solid var(--border-crimson)"
+                : "1px solid var(--border-strong)",
             }}
           >
             {onPreviewRangeChange ? (
@@ -391,56 +583,20 @@ export function TimeRuler({
         />
       ))}
 
-      {/* Razor-sharp 1px Playhead */}
-      <div
-        className="pointer-events-none absolute top-0 bottom-0 z-10"
-        data-testid="ruler-playhead"
-        style={{
-          left: safeCurrentTime * safeZoom,
-          width: 1,
-          backgroundColor: "var(--accent-crimson)",
-        }}
+      {/* Zero-re-render Ruler Playhead & Timecode/Frame Pill */}
+      <PlayheadOverlay
+        mode="ruler"
+        zoom={safeZoom}
+        fps={safeFps}
+        duration={safeDuration}
+        stepSeconds={major / 5}
+        controlledTime={currentTime}
+        onSeek={onSeek}
+        onScrubPointerDown={handleScrubPointerDown}
+        onScrubMouseDown={handleScrubMouseDown}
       />
-
-      <div
-        role="slider"
-        tabIndex={0}
-        aria-label="Playhead"
-        aria-valuemin={0}
-        aria-valuemax={safeDuration}
-        aria-valuenow={Number(safeCurrentTime.toFixed(3))}
-        title="Drag playhead"
-        data-testid="playhead-handle"
-        className="absolute top-0 z-20 flex cursor-ew-resize flex-col items-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-crimson-hover)]"
-        style={{
-          left: Math.max(26, safeCurrentTime * safeZoom),
-          transform: "translateX(-50%)",
-        }}
-        onMouseDown={handleHandleMouseDown}
-        onKeyDown={handleHandleKeyDown}
-      >
-        <span
-          aria-hidden="true"
-          className="whitespace-nowrap rounded-b-[2px] px-1 font-mono text-[9.5px] font-semibold leading-[14px] tabular-nums text-white"
-          style={{
-            backgroundColor: "var(--accent-crimson)",
-          }}
-        >
-          {formatPlayheadPill(safeCurrentTime, safeFps)}
-        </span>
-        <span
-          aria-hidden="true"
-          style={{
-            width: 0,
-            height: 0,
-            borderLeft: "4px solid transparent",
-            borderRight: "4px solid transparent",
-            borderTop: "4px solid var(--accent-crimson)",
-          }}
-        />
-      </div>
     </div>
   );
-}
+});
 
 export default TimeRuler;

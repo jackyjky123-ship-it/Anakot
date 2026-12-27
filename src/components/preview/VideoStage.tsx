@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -941,13 +942,14 @@ interface VideoMediaLayerProps {
   playbackRate: number;
   muted: boolean;
   volume: number;
-  style?: CSSProperties;
-  registerElement?: (element: HTMLVideoElement | null) => void;
+  registerElement?: (clipId: string, element: HTMLVideoElement | null) => void;
   onReady?: () => void;
-  onError: () => void;
+  onError: (clipId: string) => void;
 }
 
-function VideoMediaLayer({
+const HIDDEN_MEDIA_STYLE: CSSProperties = { opacity: 0 };
+
+const VideoMediaLayer = memo(function VideoMediaLayer({
   clip,
   projectRoot,
   sourceTime,
@@ -955,7 +957,6 @@ function VideoMediaLayer({
   playbackRate,
   muted,
   volume,
-  style,
   registerElement,
   onReady,
   onError,
@@ -968,18 +969,26 @@ function VideoMediaLayer({
     volume,
   });
   const sourceElement = resolveClipMediaSrc(clip.sourcePath, projectRoot);
+  const handleRef = useCallback(
+    (element: HTMLVideoElement | null) => {
+      ref.current = element;
+      registerElement?.(clip.id, element);
+    },
+    [clip.id, ref, registerElement]
+  );
+  const handleError = useCallback(() => {
+    onError(clip.id);
+  }, [clip.id, onError]);
+
   return (
     <video
-      ref={(element) => {
-        ref.current = element;
-        registerElement?.(element);
-      }}
+      ref={handleRef}
       src={sourceElement}
       muted={muted}
       playsInline
       preload="auto"
       className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-0"
-      style={style}
+      style={HIDDEN_MEDIA_STYLE}
       aria-hidden="true"
       onLoadedMetadata={sync}
       onLoadedData={() => {
@@ -995,22 +1004,22 @@ function VideoMediaLayer({
         onReady?.();
       }}
       onCanPlay={sync}
-      onError={onError}
+      onError={handleError}
       data-clip-id={clip.id}
       data-testid={`video-layer-${clip.id}`}
     />
   );
-}
+});
 
 interface ImageMediaLayerProps {
   clip: Clip;
   projectRoot?: string;
-  registerElement?: (element: HTMLImageElement | null) => void;
+  registerElement?: (clipId: string, element: HTMLImageElement | null) => void;
   onReady?: () => void;
-  onError: () => void;
+  onError: (clipId: string) => void;
 }
 
-function ImageMediaLayer({
+const ImageMediaLayer = memo(function ImageMediaLayer({
   clip,
   projectRoot,
   registerElement,
@@ -1018,23 +1027,31 @@ function ImageMediaLayer({
   onError,
 }: ImageMediaLayerProps) {
   const sourceElement = resolveClipMediaSrc(clip.sourcePath, projectRoot);
+  const handleRef = useCallback(
+    (element: HTMLImageElement | null) => {
+      registerElement?.(clip.id, element);
+    },
+    [clip.id, registerElement]
+  );
+  const handleError = useCallback(() => {
+    onError(clip.id);
+  }, [clip.id, onError]);
+
   return (
     <img
-      ref={(element) => {
-        registerElement?.(element);
-      }}
+      ref={handleRef}
       src={sourceElement}
       alt=""
       aria-hidden="true"
       draggable={false}
       className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-0"
       onLoad={() => onReady?.()}
-      onError={onError}
+      onError={handleError}
       data-clip-id={clip.id}
       data-testid={`image-layer-${clip.id}`}
     />
   );
-}
+});
 
 interface AudioMediaLayerProps {
   clip: Clip;
@@ -1046,7 +1063,7 @@ interface AudioMediaLayerProps {
   volume: number;
 }
 
-function AudioMediaLayer({
+const AudioMediaLayer = memo(function AudioMediaLayer({
   clip,
   projectRoot,
   sourceTime,
@@ -1079,7 +1096,7 @@ function AudioMediaLayer({
       data-testid={`audio-layer-${clip.id}`}
     />
   );
-}
+});
 
 interface ResolvedDimensions {
   width: number;
@@ -1131,7 +1148,7 @@ function resolveStageDimensions(
   return { width, height, ratioLabel };
 }
 
-export function VideoStage({
+export const VideoStage = memo(function VideoStage({
   manifest: manifestProp,
   motionSources,
   aspectRatio = "project",
@@ -2456,11 +2473,9 @@ export function VideoStage({
                   key={clip.id}
                   clip={clip}
                   projectRoot={resolvedProjectRoot}
-                  registerElement={(element) =>
-                    registerMediaElement(clip.id, element)
-                  }
+                  registerElement={registerMediaElement}
                   onReady={handleMediaReady}
-                  onError={() => markMediaError(clip.id)}
+                  onError={markMediaError}
                 />
               );
             }
@@ -2474,12 +2489,9 @@ export function VideoStage({
                 playbackRate={playbackRate}
                 muted={clipMuted}
                 volume={clipVolume}
-                style={{ opacity: 0 }}
-                registerElement={(element) =>
-                  registerMediaElement(clip.id, element)
-                }
+                registerElement={registerMediaElement}
                 onReady={handleMediaReady}
-                onError={() => markMediaError(clip.id)}
+                onError={markMediaError}
               />
             );
           }
@@ -2675,6 +2687,6 @@ export function VideoStage({
       </div>
     </div>
   );
-}
+});
 
 export default VideoStage;

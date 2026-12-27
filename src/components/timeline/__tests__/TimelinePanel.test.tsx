@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
+import { Profiler } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_CLIP_TRANSFORM,
   type Clip,
@@ -8,8 +9,10 @@ import {
   type TrackKind,
 } from "../../../types/project";
 import { useEditorStore } from "../../../store/useEditorStore";
+import { ClipBlock } from "../ClipBlock";
 import { TimelinePanel } from "../TimelinePanel";
-import { computeTickInterval } from "../TimeRuler";
+import { TimeRuler, computeTickInterval } from "../TimeRuler";
+import { TrackRow } from "../TrackRow";
 
 function makeManifest(clips: Clip[] = []): ProjectManifest {
   return {
@@ -356,7 +359,7 @@ describe("TimelinePanel", () => {
     ).toBe(false);
   });
 
-  it("renders SVG waveform bars from waveform peaks on Voice clips, with fallback and mute cue", () => {
+  it("renders a single-path SVG waveform from waveform peaks on Voice clips, with fallback and mute cue", () => {
     const peaks = Array.from({ length: 200 }, (_, index) =>
       Number((0.2 + 0.6 * Math.abs(Math.sin(index * 0.2))).toFixed(3))
     );
@@ -383,12 +386,16 @@ describe("TimelinePanel", () => {
     render(<TimelinePanel />);
 
     const waveform = screen.getByTestId("waveform-voice-1");
-    expect(waveform.querySelectorAll("rect")).toHaveLength(200);
+    expect(waveform.querySelectorAll("rect")).toHaveLength(0);
+    expect(waveform.querySelectorAll("path")).toHaveLength(1);
+    expect(waveform).toHaveAttribute("data-peaks-count", "200");
+    expect(waveform.querySelector("path")?.getAttribute("d")).toBeTruthy();
     expect(screen.getByTestId("mute-cue-voice-1")).toBeInTheDocument();
     expect(screen.getByText("narration.wav")).toBeInTheDocument();
 
     const fallbackWaveform = screen.getByTestId("waveform-voice-2");
-    expect(fallbackWaveform.querySelectorAll("rect").length).toBeGreaterThan(0);
+    expect(fallbackWaveform.querySelectorAll("rect")).toHaveLength(0);
+    expect(fallbackWaveform.querySelectorAll("path")).toHaveLength(1);
   });
 
   it("drags a clip with magnetic snap guides and commits the snapped position", () => {
@@ -709,4 +716,419 @@ describe("TimelinePanel", () => {
     expect(headerRows).toBeInTheDocument();
     expect(headerRows).toHaveTextContent("opacity");
   });
+
+  it("partitions Video tracks UP and Audio tracks DOWN separated by a crisp AV divider", () => {
+    loadProject([
+      makeClip({
+        id: "v-1",
+        trackId: "track-acut",
+        kind: "a_cut",
+        name: "Main Video",
+        duration: 4,
+      }),
+      makeClip({
+        id: "a-1",
+        trackId: "track-voice",
+        kind: "voice",
+        name: "Voiceover",
+        duration: 4,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const videoGroup = screen.getByTestId("timeline-video-group");
+    const divider = screen.getByTestId("timeline-av-divider");
+    const audioGroup = screen.getByTestId("timeline-audio-group");
+
+    expect(within(videoGroup).getByTestId("track-row-motion_gfx")).toBeInTheDocument();
+    expect(within(videoGroup).getByTestId("track-row-b_cut")).toBeInTheDocument();
+    expect(within(videoGroup).getByTestId("track-row-a_cut")).toBeInTheDocument();
+    expect(within(audioGroup).getByTestId("track-row-voice")).toBeInTheDocument();
+
+    // Verify DOM order: video group before divider, divider before audio group
+    expect(
+      videoGroup.compareDocumentPosition(divider) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      divider.compareDocumentPosition(audioGroup) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("triggers 0 React re-renders of TimelinePanel, TrackRow, and ClipBlock during rapid 60fps currentTime ticks", () => {
+    const manifest = loadProject([
+      makeClip({
+        id: "clip-perf-1",
+        trackId: "track-acut",
+        kind: "a_cut",
+        name: "Hero Shot",
+        timelineStart: 0,
+        duration: 10,
+      }),
+      makeClip({
+        id: "clip-perf-2",
+        trackId: "track-voice",
+        kind: "voice",
+        name: "Narration",
+        timelineStart: 0,
+        duration: 10,
+      }),
+    ]);
+
+    let timelineRenders = 0;
+    let trackRowRenders = 0;
+    let clipBlockRenders = 0;
+    const noop = vi.fn();
+
+    render(
+      <>
+        <Profiler
+          id="timeline-panel"
+          onRender={() => {
+            timelineRenders += 1;
+          }}
+        >
+          <TimelinePanel />
+        </Profiler>
+        <Profiler
+          id="isolated-track-row"
+          onRender={() => {
+            trackRowRenders += 1;
+          }}
+        >
+          <TrackRow
+            track={manifest.tracks[2]}
+            channelNumber={2}
+            clips={[manifest.clips[0]]}
+            allClips={manifest.clips}
+            zoom={60}
+            timelineWidth={800}
+            selectedClipIds={[]}
+            toolMode="select"
+            magnetEnabled={true}
+            onToggleKeyframeLane={noop}
+          />
+        </Profiler>
+        <Profiler
+          id="isolated-clip-block"
+          onRender={() => {
+            clipBlockRenders += 1;
+          }}
+        >
+          <ClipBlock
+            clip={manifest.clips[0]}
+            zoom={60}
+            allClips={manifest.clips}
+            selected={false}
+            toolMode="select"
+            magnetEnabled={true}
+            keyframeLaneExpanded={false}
+            onToggleKeyframeLane={noop}
+          />
+        </Profiler>
+      </>
+    );
+
+    // Reset counts after initial mount/effect stabilization
+    timelineRenders = 0;
+    trackRowRenders = 0;
+    clipBlockRenders = 0;
+
+    act(() => {
+      for (let frame = 1; frame <= 30; frame += 1) {
+        useEditorStore.getState().setCurrentTime(frame / 30);
+      }
+    });
+
+    expect(timelineRenders).toBe(0);
+    expect(trackRowRenders).toBe(0);
+    expect(clipBlockRenders).toBe(0);
+
+    // Playhead DOM elements and live timecode stayed accurately synced at t = 1.0s (30f)
+    expect(screen.getByTestId("playhead-handle")).toHaveTextContent("00:01+00");
+    expect(screen.getByTestId("timeline-playhead")).toHaveStyle({
+      transform: "translate3d(60px, 0, 0)",
+    });
+    expect(screen.getByTestId("timeline-timecode")).toHaveTextContent(
+      "00:00:01:00"
+    );
+  });
+
+  it("supports Ctrl/Cmd toggle selection, group-preserving multi-clip drag, and single-click collapse", () => {
+    loadProject([
+      makeClip({
+        id: "c1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 0,
+        duration: 2,
+      }),
+      makeClip({
+        id: "c2",
+        trackId: "track-acut",
+        kind: "a_cut",
+        timelineStart: 2,
+        duration: 2,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const clip1 = screen.getByTestId("clip-c1");
+    const clip2 = screen.getByTestId("clip-c2");
+
+    // Select c1, then Ctrl+Click c2 to toggle into multi-selection
+    clickClipInSelectMode(clip1);
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["c1"]);
+
+    fireEvent.mouseDown(clip2, { button: 0, ctrlKey: true, clientX: 120 });
+    fireEvent.mouseUp(window, { clientX: 120 });
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["c1", "c2"]);
+
+    // Dragging c1 while both are selected moves BOTH clips together
+    fireEvent.mouseDown(clip1, { button: 0, clientX: 0 });
+    fireEvent.mouseMove(window, { clientX: 60 }); // +1s
+    fireEvent.mouseUp(window, { clientX: 60 });
+
+    const movedClips = currentClips();
+    expect(movedClips.find((c) => c.id === "c1")?.timelineStart).toBeCloseTo(1);
+    expect(movedClips.find((c) => c.id === "c2")?.timelineStart).toBeCloseTo(3);
+
+    // Plain click without dragging on already-selected c1 collapses selection to c1
+    clickClipInSelectMode(clip1, { clientX: 60 });
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["c1"]);
+  });
+
+  it("previews neighbor push in default Push (shuffle) mode, never overrides on drop, and reverts both in one Undo", () => {
+    loadProject([
+      makeClip({
+        id: "c1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 0,
+        duration: 2,
+      }),
+      makeClip({
+        id: "c2",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 2,
+        duration: 2,
+      }),
+    ]);
+    useEditorStore.getState().toggleMagnet(false);
+    render(<TimelinePanel />);
+
+    const clip1 = screen.getByTestId("clip-c1");
+    const clip2 = screen.getByTestId("clip-c2");
+    const historyBefore = useEditorStore.getState().history.past.length;
+
+    // Drag c1 right by +1s (60px) so it collides with c2 at 2..4
+    fireEvent.mouseDown(clip1, { button: 0, clientX: 0 });
+    fireEvent.mouseMove(window, { clientX: 60 });
+
+    // Live displacement preview BEFORE drop: c1 dragged, c2 pushed right by +1s (60px)
+    expect(clip1).toHaveAttribute("data-drag-state", "dragged");
+    expect(clip2).toHaveAttribute("data-drag-state", "displaced");
+    expect(clip2).toHaveStyle({ transform: "translate3d(60px, 0px, 0)" });
+
+    fireEvent.mouseUp(window, { clientX: 60 });
+
+    const afterDrop = currentClips();
+    expect(afterDrop.find((c) => c.id === "c1")?.timelineStart).toBeCloseTo(1);
+    expect(afterDrop.find((c) => c.id === "c2")?.timelineStart).toBeCloseTo(3);
+    expect(useEditorStore.getState().history.past.length).toBe(
+      historyBefore + 1
+    );
+
+    // Single Undo restores both c1 and c2 atomically
+    act(() => {
+      useEditorStore.getState().undo();
+    });
+    const afterUndo = currentClips();
+    expect(afterUndo.find((c) => c.id === "c1")?.timelineStart).toBeCloseTo(0);
+    expect(afterUndo.find((c) => c.id === "c2")?.timelineStart).toBeCloseTo(2);
+  });
+
+  it("aborts clip drag cleanly on Escape with zero store mutation and zero undo entry", () => {
+    loadProject([
+      makeClip({
+        id: "c1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 1,
+        duration: 2,
+      }),
+    ]);
+    useEditorStore.getState().toggleMagnet(false);
+    render(<TimelinePanel />);
+
+    const clip1 = screen.getByTestId("clip-c1");
+    const historyBefore = useEditorStore.getState().history.past.length;
+
+    fireEvent.mouseDown(clip1, { button: 0, clientX: 60 });
+    fireEvent.mouseMove(window, { clientX: 180 });
+    expect(clip1).toHaveAttribute("data-drag-state", "dragged");
+
+    // Press Escape to cancel mid-drag
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(clip1).toHaveAttribute("data-drag-state", "idle");
+
+    // Subsequent mouseUp commits nothing
+    fireEvent.mouseUp(window, { clientX: 180 });
+    expect(currentClips().find((c) => c.id === "c1")?.timelineStart).toBeCloseTo(1);
+    expect(useEditorStore.getState().history.past.length).toBe(historyBefore);
+  });
+
+  it("keeps locked clips stationary during mixed locked + unlocked group drag", () => {
+    loadProject([
+      makeClip({
+        id: "unlocked-1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 0,
+        duration: 2,
+        locked: false,
+      }),
+      makeClip({
+        id: "locked-1",
+        trackId: "track-acut",
+        kind: "a_cut",
+        timelineStart: 2,
+        duration: 2,
+        locked: true,
+      }),
+    ]);
+    useEditorStore.getState().toggleMagnet(false);
+    useEditorStore.getState().selectClip(["unlocked-1", "locked-1"]);
+    render(<TimelinePanel />);
+
+    const unlockedEl = screen.getByTestId("clip-unlocked-1");
+    fireEvent.mouseDown(unlockedEl, { button: 0, clientX: 0 });
+    fireEvent.mouseMove(window, { clientX: 120 }); // +2s
+    fireEvent.mouseUp(window, { clientX: 120 });
+
+    const clipsAfter = currentClips();
+    expect(
+      clipsAfter.find((c) => c.id === "unlocked-1")?.timelineStart
+    ).toBeCloseTo(2);
+    expect(
+      clipsAfter.find((c) => c.id === "locked-1")?.timelineStart
+    ).toBeCloseTo(2);
+  });
+
+  it("supports rubber-band marquee box-select on empty lane space and cancels cleanly on Escape", () => {
+    loadProject([
+      makeClip({
+        id: "m1",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 1,
+        duration: 2,
+      }),
+      makeClip({
+        id: "m2",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 4,
+        duration: 2,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const bcutLane = screen.getByTestId("track-lane-b_cut");
+    const mockLaneRect = {
+      x: 228,
+      y: 76,
+      top: 76,
+      bottom: 120,
+      left: 228,
+      right: 1228,
+      width: 1000,
+      height: 44,
+      toJSON: () => ({}),
+    } as DOMRect;
+    bcutLane.getBoundingClientRect = () => mockLaneRect;
+
+    // Drag marquee from x=240 (0.2s) to x=540 (5.2s) across track-bcut
+    fireEvent.mouseDown(bcutLane, { button: 0, clientX: 240, clientY: 90 });
+    fireEvent.mouseMove(window, { clientX: 540, clientY: 110 });
+
+    expect(screen.getByTestId("timeline-marquee")).toBeInTheDocument();
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["m1", "m2"]);
+
+    fireEvent.mouseUp(window, { clientX: 540, clientY: 110 });
+    expect(screen.queryByTestId("timeline-marquee")).not.toBeInTheDocument();
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["m1", "m2"]);
+
+    // Escape cancels an in-progress marquee and restores prior selection
+    fireEvent.mouseDown(bcutLane, { button: 0, clientX: 230, clientY: 90 });
+    fireEvent.mouseMove(window, { clientX: 250, clientY: 100 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("timeline-marquee")).not.toBeInTheDocument();
+    expect(useEditorStore.getState().selectedClipIds).toEqual(["m1", "m2"]);
+  });
+
+  it("snaps trim handles magnetically and aborts trim on Escape", () => {
+    loadProject([
+      makeClip({
+        id: "trim-a",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 0,
+        duration: 2,
+      }),
+      makeClip({
+        id: "trim-b",
+        trackId: "track-acut",
+        kind: "a_cut",
+        timelineStart: 3,
+        duration: 2,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const endHandle = screen.getByTestId("trim-end-trim-a");
+    // Drag end handle from 2s to ~2.95s (+57px -> within 8px snap threshold of 3.0s)
+    fireEvent.mouseDown(endHandle, { button: 0, clientX: 0 });
+    fireEvent.mouseMove(window, { clientX: 57 });
+    expect(screen.getByTestId("timeline-snap-guide")).toHaveAttribute(
+      "data-snap-guide",
+      "3"
+    );
+    fireEvent.mouseUp(window);
+    expect(currentClips().find((c) => c.id === "trim-a")?.duration).toBeCloseTo(3);
+
+    // Abort trim with Escape -> duration stays 3
+    fireEvent.mouseDown(endHandle, { button: 0, clientX: 0 });
+    fireEvent.mouseMove(window, { clientX: 120 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.mouseUp(window);
+    expect(currentClips().find((c) => c.id === "trim-a")?.duration).toBeCloseTo(3);
+  });
+
+  it("zooms anchored to cursor on Ctrl+Wheel and scrolls horizontally on Shift+Wheel", () => {
+    loadProject([
+      makeClip({
+        id: "zoom-1",
+        trackId: "track-acut",
+        kind: "a_cut",
+        timelineStart: 0,
+        duration: 20,
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const scrollEl = screen.getByTestId("timeline-scroll");
+    const zoomBefore = useEditorStore.getState().zoom;
+    fireEvent.wheel(scrollEl, { ctrlKey: true, deltaY: -100, clientX: 428 });
+    expect(useEditorStore.getState().zoom).toBeGreaterThan(zoomBefore);
+
+    scrollEl.scrollLeft = 20;
+    fireEvent.wheel(scrollEl, { shiftKey: true, deltaY: 80 });
+    expect(scrollEl.scrollLeft).toBe(100);
+  });
 });
+
+// Keep TimeRuler referenced cleanly if needed by TypeScript unused checks
+void TimeRuler;

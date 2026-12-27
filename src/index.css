@@ -50,15 +50,33 @@
   --accent-success: #58b989;
   --accent-warning: #e2a749;
 
-  /* Desaturated matte NLE track colors (footage owns contrast) */
-  --track-motion: #7194cc;
-  --track-bcut: #bf8f60;
-  --track-acut: #5da08c;
-  --track-voice: #987cc2;
-  --track-motion-fill: #273245;
-  --track-bcut-fill: #3c3024;
-  --track-acut-fill: #213831;
-  --track-voice-fill: #322940;
+  /* Remotion Studio dark-surface clip & track palette (all labels >= 4.5:1) */
+  --track-motion: #6366f1;
+  --track-bcut: #f59e0b;
+  --track-acut: #0b84f3;
+  --track-voice: #10b981;
+  --track-overlay: #22d3ee;
+  --track-motion-fill: #202350;
+  --track-bcut-fill: #3a2910;
+  --track-acut-fill: #0d2e54;
+  --track-voice-fill: #0c3426;
+  --track-overlay-fill: #0e323c;
+
+  /* Timeline interaction & Remotion Studio surface tokens */
+  --clip-frame-strip: rgba(255, 255, 255, 0.14);
+  --clip-specular: rgba(255, 255, 255, 0.1);
+  --clip-meta-text: rgba(234, 234, 239, 0.78);
+  --clip-badge-bg: rgba(11, 11, 13, 0.52);
+  --timeline-av-divider: #2e3444;
+  --timeline-av-divider-bg: #13151b;
+  --timeline-grid-line: rgba(255, 255, 255, 0.035);
+  --marquee-border: var(--accent-crimson);
+  --marquee-fill: rgba(217, 38, 75, 0.16);
+  --drop-target-fill: rgba(11, 132, 243, 0.14);
+  --drop-target-border: #0b84f3;
+  --drag-shadow: 0 10px 24px rgba(0, 0, 0, 0.56);
+  --overwritten-border: var(--accent-danger);
+  --overwritten-fill: rgba(240, 90, 116, 0.18);
 
   /* Compact desktop studio geometry */
   --topbar-h: 36px;
@@ -301,4 +319,41 @@ input[type="range"].studio-slider:hover::-webkit-slider-thumb {
 
 ::-webkit-scrollbar-corner {
   background: var(--bg-sunken);
+}
+
+/* Native desktop feel: disable accidental text selection on timeline chrome while keeping editable inputs selectable */
+.studio-no-select {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.studio-no-select input,
+.studio-no-select textarea,
+.studio-no-select [contenteditable="true"],
+.studio-no-select [contenteditable=""] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* GPU-accelerated timeline drag & live neighbor push preview */
+.timeline-clip-dragging {
+  will-change: transform;
+  z-index: 40;
+  box-shadow: var(--drag-shadow);
+}
+
+.timeline-clip-displaced {
+  will-change: transform;
+  transition: transform 120ms ease-out;
+}
+
+/* Subtle Remotion-style frame-tick strip along top edge of visual clips */
+.remotion-frame-strip {
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--clip-frame-strip) 0px,
+    var(--clip-frame-strip) 1px,
+    transparent 1px,
+    transparent 10px
+  );
 }

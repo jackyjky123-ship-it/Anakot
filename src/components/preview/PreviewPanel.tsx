@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Crop,
   Download,
@@ -8,6 +8,7 @@ import {
   Monitor,
 } from "lucide-react";
 import { isEditableTarget } from "../../hooks/useKeyboardShortcuts";
+import { getCurrentTime, subscribeCurrentTime } from "../../lib/playbackClock";
 import { useEditorStore } from "../../store/useEditorStore";
 import type { ProjectManifest } from "../../types/project";
 import {
@@ -62,7 +63,93 @@ const zoomOptions: ReadonlyArray<{ value: ZoomMode; label: string }> = [
   { value: "100", label: "100%" },
 ];
 
-export function PreviewPanel({
+function computeActiveCount(
+  manifest: ProjectManifest | null | undefined,
+  time: number
+): number {
+  if (!manifest) return 0;
+  return findActiveClipsAtTime(manifest.clips, time).filter(
+    (clip) => !isClipOnHiddenTrack(clip, manifest)
+  ).length;
+}
+
+/**
+ * Isolated leaf badge updated directly via `playbackClock` so playback ticks
+ * never re-render PreviewPanel, its header controls, or ExportModal.
+ */
+const ActiveClipCountBadge = memo(function ActiveClipCountBadge({
+  manifest,
+}: {
+  manifest: ProjectManifest | null | undefined;
+}) {
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
+  const initialCount = computeActiveCount(manifest, getCurrentTime());
+
+  useEffect(() => {
+    const sync = (time: number) => {
+      if (badgeRef.current) {
+        badgeRef.current.textContent = `${computeActiveCount(manifest, time)} active`;
+      }
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [manifest]);
+
+  return <span ref={badgeRef}>{initialCount} active</span>;
+});
+
+/**
+ * Isolated fullscreen scrubber synced transiently via `playbackClock`
+ * so playback updates never re-render PreviewPanel.
+ */
+const FullscreenScrubber = memo(function FullscreenScrubber({
+  duration,
+  fps,
+  onSeek,
+}: {
+  duration: number;
+  fps: number;
+  onSeek: (time: number) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const clampSafe = (t: number) =>
+    Number.isFinite(t) ? Math.max(0, Math.min(duration || t, t)) : 0;
+
+  useEffect(() => {
+    const sync = (time: number) => {
+      if (inputRef.current) {
+        inputRef.current.value = String(clampSafe(time));
+      }
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [duration]);
+
+  return (
+    <div
+      data-testid="preview-fullscreen-scrubber"
+      className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5"
+      style={{
+        backgroundColor: "var(--bg-header)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="range"
+        min={0}
+        max={duration}
+        step={1 / fps}
+        defaultValue={clampSafe(getCurrentTime())}
+        aria-label="Fullscreen timeline scrubber"
+        onChange={(event) => onSeek(Number(event.target.value))}
+        className="studio-slider w-full"
+      />
+    </div>
+  );
+});
+
+export const PreviewPanel = memo(function PreviewPanel({
   manifest: manifestProp,
   motionSources,
   aspectRatio,
@@ -77,9 +164,10 @@ export function PreviewPanel({
   onOpenExport,
   className,
 }: PreviewPanelProps) {
+  // Intentionally do NOT subscribe to `currentTime` here so 60fps playback
+  // ticks cause 0 React re-renders on PreviewPanel chrome and modals.
   const storeManifest = useEditorStore((state) => state.manifest);
   const manifest = manifestProp === undefined ? storeManifest : manifestProp;
-  const currentTime = useEditorStore((state) => state.currentTime);
   const duration = useEditorStore((state) => state.duration);
   const setCurrentTime = useEditorStore((state) => state.setCurrentTime);
 
@@ -182,19 +270,9 @@ export function PreviewPanel({
       ? manifest.fps
       : 30;
 
-  const activeCount = useMemo(() => {
-    if (!manifest) return 0;
-    return findActiveClipsAtTime(manifest.clips, currentTime).filter(
-      (clip) => !isClipOnHiddenTrack(clip, manifest)
-    ).length;
-  }, [manifest, currentTime]);
-
   const showInlineExport = !onOpenExport && !hideTransport;
   const safeDuration =
     Number.isFinite(duration) && duration > 0 ? duration : 0;
-  const safeCurrentTime = Number.isFinite(currentTime)
-    ? Math.max(0, Math.min(safeDuration || currentTime, currentTime))
-    : 0;
 
   return (
     <section
@@ -214,7 +292,7 @@ export function PreviewPanel({
 
       {/* Docked Program Monitor header */}
       <header
-        className="studio-tab-bar flex shrink-0 items-center justify-between gap-2 pr-2"
+        className="studio-tab-bar studio-no-select flex shrink-0 items-center justify-between gap-2 pr-2"
         style={{ height: "var(--panel-header-h)" }}
       >
         <div className="flex h-full min-w-0 items-center gap-2">
@@ -295,7 +373,7 @@ export function PreviewPanel({
             className={[
               "inline-flex h-[22px] items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 text-[10.5px] font-medium transition-colors",
               showSafeZones
-                ? "border-[var(--accent-crimson)] bg-[rgba(217,38,75,0.16)] text-[var(--text-primary)]"
+                ? "border-[var(--accent-crimson)] bg-[var(--marquee-fill)] text-[var(--text-primary)]"
                 : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
             ].join(" ")}
             onClick={() => setShowSafeZones((prev) => !prev)}
@@ -353,7 +431,7 @@ export function PreviewPanel({
             className={[
               "inline-flex h-[22px] items-center justify-center gap-1 rounded-[var(--radius-sm)] border transition-colors",
               isMaximized
-                ? "border-[var(--accent-crimson)] bg-[rgba(217,38,75,0.16)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)]"
+                ? "border-[var(--accent-crimson)] bg-[var(--marquee-fill)] px-1.5 text-[10.5px] font-medium text-[var(--text-primary)]"
                 : "w-[22px] border-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]",
             ].join(" ")}
           >
@@ -389,7 +467,7 @@ export function PreviewPanel({
         <div
           className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] tabular-nums"
           style={{
-            backgroundColor: "rgba(15, 15, 18, 0.84)",
+            backgroundColor: "color-mix(in srgb, var(--bg-canvas) 84%, transparent)",
             borderColor: "var(--border-subtle)",
             color: "var(--text-secondary)",
           }}
@@ -417,7 +495,7 @@ export function PreviewPanel({
           <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
             |
           </span>
-          <span>{activeCount} active</span>
+          <ActiveClipCountBadge manifest={manifest} />
         </div>
 
         <VideoStage
@@ -433,25 +511,11 @@ export function PreviewPanel({
 
       {/* Cinema scrubber bar when maximized so you can seek anywhere in fullscreen */}
       {isMaximized && safeDuration > 0 ? (
-        <div
-          data-testid="preview-fullscreen-scrubber"
-          className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5"
-          style={{
-            backgroundColor: "var(--bg-header)",
-            borderColor: "var(--border-subtle)",
-          }}
-        >
-          <input
-            type="range"
-            min={0}
-            max={safeDuration}
-            step={1 / hudFps}
-            value={safeCurrentTime}
-            aria-label="Fullscreen timeline scrubber"
-            onChange={(event) => setCurrentTime(Number(event.target.value))}
-            className="studio-slider w-full"
-          />
-        </div>
+        <FullscreenScrubber
+          duration={safeDuration}
+          fps={hudFps}
+          onSeek={setCurrentTime}
+        />
       ) : null}
 
       {/* Centered TransportBar directly underneath the Preview stage */}
@@ -475,7 +539,7 @@ export function PreviewPanel({
       />
     </section>
   );
-}
+});
 
 export {
   drawMotionFrame,

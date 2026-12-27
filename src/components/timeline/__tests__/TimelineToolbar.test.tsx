@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useEditorStore } from "../../../store/useEditorStore";
@@ -174,5 +175,60 @@ describe("TimelineToolbar (Modern NLE Toolbar)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Fit timeline" }));
     expect(useEditorStore.getState().zoom).toBeGreaterThan(0);
+  });
+
+  it("renders Push/Auto/Overwrite overlap mode toggle defaulting to Push and avoids re-rendering on currentTime ticks", () => {
+    useEditorStore.getState().loadProject(
+      makeManifest([
+        makeClip({
+          id: "c1",
+          trackId: "track-bcut",
+          kind: "b_cut",
+          timelineStart: 0,
+          duration: 10,
+        }),
+      ])
+    );
+
+    let toolbarRenders = 0;
+    render(
+      <Profiler
+        id="timeline-toolbar"
+        onRender={() => {
+          toolbarRenders += 1;
+        }}
+      >
+        <TimelineToolbar />
+      </Profiler>
+    );
+
+    const pushBtn = screen.getByTestId("overlap-mode-shuffle");
+    const autoBtn = screen.getByTestId("overlap-mode-expand");
+    const overwriteBtn = screen.getByTestId("overlap-mode-overwrite");
+
+    expect(pushBtn).toHaveAttribute("aria-pressed", "true");
+    expect(autoBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(autoBtn);
+    expect(useEditorStore.getState().overlapMode).toBe("expand");
+    expect(autoBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(overwriteBtn);
+    expect(useEditorStore.getState().overlapMode).toBe("overwrite");
+    expect(overwriteBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(pushBtn);
+    expect(useEditorStore.getState().overlapMode).toBe("shuffle");
+
+    // 0 React re-renders during playback ticks while timecode updates live via DOM ref
+    toolbarRenders = 0;
+    act(() => {
+      useEditorStore.getState().setCurrentTime(2.5);
+      useEditorStore.getState().setCurrentTime(3.0);
+    });
+    expect(toolbarRenders).toBe(0);
+    expect(screen.getByTestId("timeline-timecode")).toHaveTextContent(
+      "00:00:03:00"
+    );
   });
 });

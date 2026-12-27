@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   ChevronLeft,
@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { resolvePreviewRange } from "../../engine/previewRange";
+import { getCurrentTime, subscribeCurrentTime } from "../../lib/playbackClock";
 import { useEditorStore } from "../../store/useEditorStore";
 
 export type ZoomMode = "fit" | "50" | "100";
@@ -52,17 +53,173 @@ export function formatTimecode(timeSec: number, fps: number): string {
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}:${pad2(frames)}`;
 }
 
+interface TransportTimecodeProps {
+  fps: number;
+  duration: number;
+  showRateBadge: boolean;
+  playbackReverse: boolean;
+  playbackRate: number;
+}
+
+/**
+ * Isolated leaf timecode display updated transiently via `playbackClock`
+ * so 60fps playback triggers 0 React re-renders on TransportBar.
+ */
+const TransportTimecode = memo(function TransportTimecode({
+  fps,
+  duration,
+  showRateBadge,
+  playbackReverse,
+  playbackRate,
+}: TransportTimecodeProps) {
+  const currentRef = useRef<HTMLSpanElement | null>(null);
+  const initialTime = getCurrentTime();
+
+  useEffect(() => {
+    const sync = (time: number) => {
+      if (currentRef.current) {
+        currentRef.current.textContent = formatTimecode(time, fps);
+      }
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [fps]);
+
+  return (
+    <div
+      className="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums"
+      style={{
+        backgroundColor: "var(--bg-sunken)",
+        borderColor: "var(--border-subtle)",
+      }}
+    >
+      <span
+        ref={currentRef}
+        data-testid="transport-current-time"
+        style={{ color: "var(--text-primary)" }}
+      >
+        {formatTimecode(initialTime, fps)}
+      </span>
+      <span style={{ color: "var(--text-muted)" }}>/</span>
+      <span
+        data-testid="transport-total-time"
+        style={{ color: "var(--text-muted)" }}
+      >
+        {formatTimecode(duration, fps)}
+      </span>
+      {showRateBadge ? (
+        <span
+          className="ml-1 rounded-[2px] px-1 py-0.5 text-[10px] font-bold leading-none text-white"
+          style={{ backgroundColor: "var(--accent-crimson)" }}
+        >
+          {playbackReverse ? "-" : ""}
+          {playbackRate}×
+        </span>
+      ) : null}
+    </div>
+  );
+});
+
+interface TransportFrameInputProps {
+  fps: number;
+  endFrame: number;
+  onCommitTime: (time: number) => void;
+}
+
+/**
+ * Isolated frame-number input for the sequencer transport bar. Updates DOM
+ * input value directly via `playbackClock` when not actively being edited.
+ */
+const TransportFrameInput = memo(function TransportFrameInput({
+  fps,
+  endFrame,
+  onCommitTime,
+}: TransportFrameInputProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [frameDraft, setFrameDraft] = useState<string | null>(null);
+  const editingRef = useRef(false);
+  editingRef.current = frameDraft !== null;
+
+  const computeFrame = (time: number) =>
+    Math.min(
+      endFrame,
+      Math.max(0, Math.round((Number.isFinite(time) ? time : 0) * fps))
+    );
+
+  const initialFrame = computeFrame(getCurrentTime());
+
+  useEffect(() => {
+    const sync = (time: number) => {
+      if (editingRef.current) return;
+      if (inputRef.current) {
+        inputRef.current.value = String(computeFrame(time));
+      }
+    };
+    sync(getCurrentTime());
+    return subscribeCurrentTime(sync);
+  }, [fps, endFrame]);
+
+  const commitFrame = () => {
+    if (frameDraft === null) return;
+    const trimmed = frameDraft.trim();
+    const parsed = Number(trimmed);
+    const clamped =
+      trimmed !== "" && Number.isFinite(parsed)
+        ? Math.min(endFrame, Math.max(0, Math.round(parsed)))
+        : 0;
+    setFrameDraft(null);
+    onCommitTime(clamped / fps);
+  };
+
+  const handleFrameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commitFrame();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setFrameDraft(null);
+      if (inputRef.current) {
+        inputRef.current.value = String(computeFrame(getCurrentTime()));
+      }
+    }
+  };
+
+  return (
+    <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+      Frame
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="numeric"
+        aria-label="Current frame"
+        defaultValue={String(initialFrame)}
+        value={frameDraft !== null ? frameDraft : undefined}
+        onFocus={(event) => {
+          const liveFrame = String(computeFrame(getCurrentTime()));
+          if (frameDraft === null) setFrameDraft(liveFrame);
+          event.currentTarget.select();
+        }}
+        onChange={(event) => setFrameDraft(event.target.value)}
+        onBlur={commitFrame}
+        onKeyDown={handleFrameKeyDown}
+        className="h-6 w-12 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-crimson)]"
+      />
+    </label>
+  );
+});
+
 const iconButtonClass =
   "inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35";
 
-export function TransportBar({
+export const TransportBar = memo(function TransportBar({
   fps,
   zoom,
   onZoomChange,
   variant = "compact",
   className,
 }: TransportBarProps) {
-  const currentTime = useEditorStore((state) => state.currentTime);
+  // Intentionally do NOT subscribe to `currentTime` here so 60fps playback
+  // ticks cause 0 React re-renders on TransportBar.
   const duration = useEditorStore((state) => state.duration);
   const isPlaying = useEditorStore((state) => state.isPlaying);
   const playbackRate = useEditorStore((state) => state.playbackRate);
@@ -82,7 +239,6 @@ export function TransportBar({
 
   const [localZoom, setLocalZoom] = useState<ZoomMode>("fit");
   const [playbackOpen, setPlaybackOpen] = useState(false);
-  const [frameDraft, setFrameDraft] = useState<string | null>(null);
   const activeZoom = zoom ?? localZoom;
 
   const propFps = Number.isFinite(fps) && (fps ?? 0) > 0 ? (fps as number) : null;
@@ -94,13 +250,6 @@ export function TransportBar({
   const effectiveDuration =
     Number.isFinite(duration) && duration > 0 ? duration : 0;
   const endFrame = Math.max(0, Math.round(effectiveDuration * effectiveFps));
-  const currentFrame = Math.min(
-    endFrame,
-    Math.max(
-      0,
-      Math.round((Number.isFinite(currentTime) ? currentTime : 0) * effectiveFps)
-    )
-  );
 
   const stepFrame = (direction: 1 | -1) => {
     const state = useEditorStore.getState();
@@ -115,28 +264,6 @@ export function TransportBar({
   const rangeEnd = resolvedPreviewRange?.end ?? effectiveDuration;
   const handleStart = () => setCurrentTime(rangeStart);
   const handleEnd = () => setCurrentTime(rangeEnd);
-
-  const commitFrame = () => {
-    if (frameDraft === null) return;
-    const trimmed = frameDraft.trim();
-    const parsed = Number(trimmed);
-    const clamped =
-      trimmed !== "" && Number.isFinite(parsed)
-        ? Math.min(endFrame, Math.max(0, Math.round(parsed)))
-        : 0;
-    setFrameDraft(null);
-    setCurrentTime(clamped / effectiveFps);
-  };
-
-  const handleFrameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      commitFrame();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      setFrameDraft(null);
-    }
-  };
 
   const handleZoom = (next: ZoomMode) => {
     if (onZoomChange) onZoomChange(next);
@@ -216,42 +343,19 @@ export function TransportBar({
   );
 
   const timecode = (
-    <div
-      className="flex shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-0.5 font-mono text-[11.5px] font-semibold tabular-nums"
-      style={{
-        backgroundColor: "var(--bg-sunken)",
-        borderColor: "var(--border-subtle)",
-      }}
-    >
-      <span
-        data-testid="transport-current-time"
-        style={{ color: "var(--text-primary)" }}
-      >
-        {formatTimecode(currentTime, effectiveFps)}
-      </span>
-      <span style={{ color: "var(--text-muted)" }}>/</span>
-      <span
-        data-testid="transport-total-time"
-        style={{ color: "var(--text-muted)" }}
-      >
-        {formatTimecode(effectiveDuration, effectiveFps)}
-      </span>
-      {showRateBadge ? (
-        <span
-          className="ml-1 rounded-[2px] px-1 py-0.5 text-[10px] font-bold leading-none text-white"
-          style={{ backgroundColor: "var(--accent-crimson)" }}
-        >
-          {playbackReverse ? "-" : ""}
-          {playbackRate}×
-        </span>
-      ) : null}
-    </div>
+    <TransportTimecode
+      fps={effectiveFps}
+      duration={effectiveDuration}
+      showRateBadge={showRateBadge}
+      playbackReverse={playbackReverse}
+      playbackRate={playbackRate}
+    />
   );
 
   if (variant === "sequencer") {
     return (
       <div
-        className={`glass-header flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-visible border-t px-2.5 py-1.5 ${
+        className={`glass-header studio-no-select flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-visible border-t px-2.5 py-1.5 ${
           className ?? ""
         }`}
         data-testid="transport-bar"
@@ -349,23 +453,11 @@ export function TransportBar({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
-            Frame
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label="Current frame"
-              value={frameDraft ?? String(currentFrame)}
-              onFocus={(event) => {
-                if (frameDraft === null) setFrameDraft(String(currentFrame));
-                event.currentTarget.select();
-              }}
-              onChange={(event) => setFrameDraft(event.target.value)}
-              onBlur={commitFrame}
-              onKeyDown={handleFrameKeyDown}
-              className="h-6 w-12 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-crimson)]"
-            />
-          </label>
+          <TransportFrameInput
+            fps={effectiveFps}
+            endFrame={endFrame}
+            onCommitTime={setCurrentTime}
+          />
           <label className="hidden items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] sm:flex">
             Start
             <input
@@ -395,7 +487,7 @@ export function TransportBar({
 
   return (
     <div
-      className={`flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-2.5 py-1 ${
+      className={`studio-no-select flex shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-t px-2.5 py-1 ${
         className ?? ""
       }`}
       style={{
@@ -495,6 +587,6 @@ export function TransportBar({
       </div>
     </div>
   );
-}
+});
 
 export default TransportBar;

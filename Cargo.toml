@@ -9,6 +9,8 @@ members = [
     "crates/anakot-agents",
     "crates/anakot-gpu",
     "crates/anakot-export",
+    "crates/anakot-ui",
+    "crates/anakot-editor",
 ]
 
 [workspace.package]
@@ -22,23 +24,31 @@ anakot-core = { path = "crates/anakot-core" }
 anakot-media = { path = "crates/anakot-media" }
 anakot-tts = { path = "crates/anakot-tts" }
 anakot-project = { path = "crates/anakot-project" }
+anakot-agents = { path = "crates/anakot-agents" }
 anakot-gpu = { path = "crates/anakot-gpu" }
+anakot-export = { path = "crates/anakot-export" }
+anakot-ui = { path = "crates/anakot-ui" }
 
+arboard = "3"
 base64 = "0.22"
 bytemuck = { version = "1.21", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
+cosmic-text = "0.12"
 dirs = "6"
 hex = "0.4"
 notify = "8"
+png = "0.17"
 pollster = "0.4"
 portable-pty = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+taffy = "0.7"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4"] }
 wgpu = "24"
 which = "7"
+winit = "0.30"

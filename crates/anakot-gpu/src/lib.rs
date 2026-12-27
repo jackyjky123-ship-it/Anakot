@@ -544,4 +544,184 @@ mod tests {
             .unwrap();
         assert_ne!(glitched, base, "Multi-pass GaussianBlur + Glitch stack must transform pixels");
     }
+
+    #[test]
+    fn phase6_review1_high2_nan_and_inf_modifier_params_never_blackout_frame() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            BlendMode, ColorRgba, LayerKind, MotionLayer, MotionScene, VisualModifier,
+            VisualModifierEffect,
+        };
+        use std::collections::BTreeMap;
+
+        let scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("nan-test".into()),
+            name: Some("NaN Safety Test".into()),
+            width: 64,
+            height: 32,
+            fps: 30.0,
+            duration: 2.0,
+            background: ColorRgba::from_hex("#204060").unwrap(),
+            layers: vec![MotionLayer {
+                id: "red".into(),
+                name: None,
+                kind: LayerKind::Rect,
+                start_time: 0.0,
+                end_time: None,
+                x: 0.0,
+                y: 0.0,
+                width: 64.0,
+                height: 32.0,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                opacity: 1.0,
+                corner_radius: 0.0,
+                fill: Some(ColorRgba::from_hex("#e04040").unwrap()),
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: None,
+                shader: None,
+                blend_mode: BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+
+        let mut comp = StageCompositor::new(&ctx, ctx.surface_format());
+        let nasty_mods = vec![
+            VisualModifier::new(
+                "nan-cc",
+                VisualModifierEffect::ColorCorrection {
+                    exposure: f32::NAN,
+                    brightness: f32::INFINITY,
+                    contrast: f32::NEG_INFINITY,
+                    saturation: f32::NAN,
+                    temperature: f32::NAN,
+                    tint: f32::INFINITY,
+                    hue: f32::NAN,
+                },
+            ),
+            VisualModifier::new(
+                "nan-blur",
+                VisualModifierEffect::GaussianBlur { radius: f32::NAN },
+            ),
+            VisualModifier::new(
+                "nan-posterize",
+                VisualModifierEffect::Posterize { levels: 0.0 },
+            ),
+            VisualModifier::new(
+                "inf-pixelate",
+                VisualModifierEffect::Pixelate {
+                    block_size: f32::INFINITY,
+                },
+            ),
+        ];
+
+        let pixels = comp
+            .render_scene_with_modifiers_to_rgba8(&ctx, &scene, f64::NAN, 64, 32, None, &nasty_mods)
+            .expect("NaN/Inf modifier render should succeed cleanly");
+        let non_black = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 100 && px[3] > 200)
+            .count();
+        assert_eq!(
+            non_black,
+            64 * 32,
+            "sanitized NaN/Inf modifiers must preserve visible non-black frame (got {non_black} valid pixels)"
+        );
+    }
+
+    #[test]
+    fn phase6_review1_medium2_bgra8_compositor_readback_returns_valid_rgba8() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            BlendMode, ColorRgba, LayerKind, MotionLayer, MotionScene, VisualModifier,
+            VisualModifierEffect,
+        };
+        use std::collections::BTreeMap;
+
+        let scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("bgra-test".into()),
+            name: None,
+            width: 64,
+            height: 32,
+            fps: 30.0,
+            duration: 1.0,
+            background: ColorRgba::from_hex("#102030").unwrap(),
+            layers: vec![MotionLayer {
+                id: "red-fill".into(),
+                name: None,
+                kind: LayerKind::Rect,
+                start_time: 0.0,
+                end_time: None,
+                x: 0.0,
+                y: 0.0,
+                width: 64.0,
+                height: 32.0,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                opacity: 1.0,
+                corner_radius: 0.0,
+                fill: Some(ColorRgba::from_hex("#e02020").unwrap()),
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: None,
+                shader: None,
+                blend_mode: BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+
+        // Create StageCompositor with Bgra8Unorm (Linux X11 swapchain format) and verify
+        // both direct readback and multi-pass modifier readback succeed with true RGBA8 order!
+        let mut comp = StageCompositor::new(&ctx, wgpu::TextureFormat::Bgra8Unorm);
+
+        let direct = comp
+            .render_scene_to_rgba8(&ctx, &scene, 0.5, 64, 32, None)
+            .expect("Bgra8Unorm direct readback must not panic");
+        let center_idx = (16 * 64 + 32) * 4;
+        assert!(
+            direct[center_idx] > 180 && direct[center_idx + 2] < 60,
+            "Bgra8Unorm readback must swizzle BGRA->RGBA (red high, blue low), got {:?}",
+            &direct[center_idx..center_idx + 4]
+        );
+
+        let inverted = comp
+            .render_scene_with_modifiers_to_rgba8(
+                &ctx,
+                &scene,
+                0.5,
+                64,
+                32,
+                None,
+                &[
+                    VisualModifier::new("b-blur", VisualModifierEffect::GaussianBlur { radius: 2.0 }),
+                    VisualModifier::new("b-inv", VisualModifierEffect::Invert { amount: 1.0 }),
+                ],
+            )
+            .expect("Bgra8Unorm multi-pass modifier readback must succeed");
+        // Inverted red -> cyan (R low, G high, B high).
+        assert!(
+            inverted[center_idx] < 70 && inverted[center_idx + 1] > 180 && inverted[center_idx + 2] > 180,
+            "Bgra8Unorm multi-pass inverted red should read back as RGBA cyan, got {:?}",
+            &inverted[center_idx..center_idx + 4]
+        );
+    }
 }

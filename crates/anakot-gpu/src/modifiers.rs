@@ -25,8 +25,10 @@ pub(crate) struct ModifierUniformGpu {
 
 impl ModifierUniformGpu {
     fn base(code: f32, width: u32, height: u32, time_sec: f32) -> Self {
+        let safe_code = if code.is_finite() { code } else { 0.0 };
+        let safe_time = if time_sec.is_finite() { time_sec } else { 0.0 };
         Self {
-            header: [code, width.max(1) as f32, height.max(1) as f32, time_sec],
+            header: [safe_code, width.max(1) as f32, height.max(1) as f32, safe_time],
             p0: [0.0; 4],
             p1: [0.0; 4],
             p2: [0.0; 4],
@@ -34,6 +36,25 @@ impl ModifierUniformGpu {
             color_b: [0.0; 4],
             color_c: [0.0; 4],
         }
+    }
+
+    fn sanitize_non_finite(&mut self) {
+        let scrub = |arr: &mut [f32; 4]| {
+            for v in arr.iter_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+            }
+        };
+        scrub(&mut self.header);
+        self.header[1] = self.header[1].max(1.0);
+        self.header[2] = self.header[2].max(1.0);
+        scrub(&mut self.p0);
+        scrub(&mut self.p1);
+        scrub(&mut self.p2);
+        scrub(&mut self.color_a);
+        scrub(&mut self.color_b);
+        scrub(&mut self.color_c);
     }
 }
 
@@ -256,12 +277,15 @@ impl ModifierPipeline {
         height: u32,
         time_sec: f32,
     ) -> Vec<ModifierUniformGpu> {
+        let safe_time = if time_sec.is_finite() { time_sec } else { 0.0 };
         let mut passes = Vec::new();
         for m in modifiers {
             if !m.enabled {
                 continue;
             }
-            push_effect_passes(&mut passes, &m.effect, width, height, time_sec);
+            let mut clean_effect = m.effect.clone();
+            clean_effect.sanitize();
+            push_effect_passes(&mut passes, &clean_effect, width, height, safe_time);
         }
         passes
     }
@@ -321,11 +345,13 @@ impl ModifierPipeline {
             self.uniform_capacity = new_cap;
         }
 
-        // Pack all pass uniforms into one stride-aligned byte upload.
+        // Pack all pass uniforms into one stride-aligned byte upload (scrubbing any non-finite floats).
         let stride = self.uniform_stride as usize;
         let mut staging = vec![0u8; stride * passes.len()];
         for (idx, u) in passes.iter().enumerate() {
-            let bytes = bytemuck::bytes_of(u);
+            let mut safe = *u;
+            safe.sanitize_non_finite();
+            let bytes = bytemuck::bytes_of(&safe);
             staging[idx * stride..idx * stride + bytes.len()].copy_from_slice(bytes);
         }
         ctx.queue().write_buffer(&self.uniform_buffer, 0, &staging);

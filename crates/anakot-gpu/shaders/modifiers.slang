@@ -194,8 +194,8 @@ float4 fs_main(VsOut input) : SV_Target {
     // 6: Posterize
     if (code == 6) {
         float4 col = sample_clamped(uv);
-        float levels = max(u.p0.x, 2.0);
-        float steps = levels - 1.0;
+        float levels = clamp(u.p0.x, 2.0, 32.0);
+        float steps = max(levels - 1.0, 1.0);
         float3 rgb = floor(col.rgb * steps + 0.5) / steps;
         return float4(clamp(rgb, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0)), col.a);
     }

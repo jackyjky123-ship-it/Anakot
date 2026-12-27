@@ -1,10 +1,11 @@
 //! Timeline editing tools, collision modes, and pure editing operations.
 
+use crate::modifiers::TransitionPreset;
 use crate::project::{
-    normalize_manifest, Clip, EasingType, ProjectManifest, Track, TrackKind, Transition,
+    normalize_manifest, Clip, EasingType, Keyframe, ProjectManifest, Track, TrackKind, Transition,
     TransitionKind, TransitionPlacement,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
 /// Minimum allowable clip duration after a trim or split (seconds).
@@ -629,35 +630,55 @@ pub fn split_at_playhead(
         right.duration = right_dur;
         right.source_in = clip.source_in + left_dur;
         right.intro_transition = None;
+        if let Some(t) = &mut right.outro_transition {
+            t.linked = false;
+        }
+        if let Some(tr) = &mut right.transitions {
+            tr.linked = false;
+            tr.intro = TransitionPreset::None;
+            tr.intro_duration = 0.0;
+            tr.clamp_for_duration(right_dur);
+        }
 
         clip.duration = left_dur;
         clip.outro_transition = None;
+        if let Some(t) = &mut clip.intro_transition {
+            t.linked = false;
+        }
+        if let Some(tr) = &mut clip.transitions {
+            tr.linked = false;
+            tr.outro = TransitionPreset::None;
+            tr.outro_duration = 0.0;
+            tr.clamp_for_duration(left_dur);
+        }
 
         // Partition and remap clip-local keyframes cleanly.
         if let Some(kf_map) = &mut clip.keyframes {
-            let mut right_kf_map = std::collections::BTreeMap::new();
-            for (prop, list) in kf_map.iter_mut() {
-                let mut left_list = Vec::new();
-                let mut right_list = Vec::new();
-                for kf in list.drain(..) {
-                    if kf.time <= left_dur + EPS {
-                        left_list.push(kf);
-                    } else {
-                        let mut shifted = kf;
-                        shifted.time = (shifted.time - left_dur).max(0.0);
-                        right_list.push(shifted);
-                    }
-                }
-                *list = left_list;
-                if !right_list.is_empty() {
-                    right_kf_map.insert(prop.clone(), right_list);
-                }
+            let right_kf_map = partition_keyframe_map(kf_map, left_dur);
+            if kf_map.is_empty() {
+                clip.keyframes = None;
             }
             right.keyframes = if right_kf_map.is_empty() {
                 None
             } else {
                 Some(right_kf_map)
             };
+        }
+
+        // Partition and rebase modifier keyframes across the split point.
+        for (l_vm, r_vm) in clip
+            .visual_modifiers
+            .iter_mut()
+            .zip(right.visual_modifiers.iter_mut())
+        {
+            r_vm.keyframes = partition_keyframe_map(&mut l_vm.keyframes, left_dur);
+        }
+        for (l_am, r_am) in clip
+            .audio_modifiers
+            .iter_mut()
+            .zip(right.audio_modifiers.iter_mut())
+        {
+            r_am.keyframes = partition_keyframe_map(&mut l_am.keyframes, left_dur);
         }
 
         created_ids.push(right_id);
@@ -667,6 +688,39 @@ pub fn split_at_playhead(
     manifest.clips.extend(new_clips);
     normalize_manifest(manifest);
     Ok(created_ids)
+}
+
+fn partition_keyframe_map(
+    left_map: &mut BTreeMap<String, Vec<Keyframe>>,
+    split_local_time: f64,
+) -> BTreeMap<String, Vec<Keyframe>> {
+    let mut right_map = BTreeMap::new();
+    let mut empty_keys = Vec::new();
+    for (prop, list) in left_map.iter_mut() {
+        let mut left_list = Vec::new();
+        let mut right_list = Vec::new();
+        for kf in list.drain(..) {
+            if kf.time <= split_local_time + EPS {
+                left_list.push(kf);
+            } else {
+                let mut shifted = kf;
+                shifted.time = (shifted.time - split_local_time).max(0.0);
+                right_list.push(shifted);
+            }
+        }
+        if left_list.is_empty() {
+            empty_keys.push(prop.clone());
+        } else {
+            *list = left_list;
+        }
+        if !right_list.is_empty() {
+            right_map.insert(prop.clone(), right_list);
+        }
+    }
+    for key in empty_keys {
+        left_map.remove(&key);
+    }
+    right_map
 }
 
 /// Delete unlocked clips matching `clip_ids`. Returns removed clip IDs.
@@ -810,7 +864,12 @@ pub fn set_intro_outro_transition(
     } else {
         0.0
     };
-    let next = if kind == TransitionKind::None || clamped <= EPS {
+    let preset = if kind == TransitionKind::None || clamped <= EPS {
+        TransitionPreset::None
+    } else {
+        TransitionPreset::from(kind)
+    };
+    let next = if preset == TransitionPreset::None {
         None
     } else {
         Some(Transition {
@@ -818,14 +877,44 @@ pub fn set_intro_outro_transition(
             placement,
             duration: clamped,
             easing: EasingType::EaseInOut,
-            preset: None,
+            preset: Some(preset),
             linked: false,
         })
     };
 
     match placement {
-        TransitionPlacement::Intro => clip.intro_transition = next,
-        TransitionPlacement::Outro => clip.outro_transition = next,
+        TransitionPlacement::Intro => {
+            clip.intro_transition = next;
+            if let Some(t) = &mut clip.outro_transition {
+                t.linked = false;
+            }
+            if let Some(tr) = &mut clip.transitions {
+                tr.linked = false;
+                tr.intro = preset;
+                tr.intro_duration = if preset == TransitionPreset::None {
+                    0.0
+                } else {
+                    clamped
+                };
+                tr.intro_easing = EasingType::EaseInOut;
+            }
+        }
+        TransitionPlacement::Outro => {
+            clip.outro_transition = next;
+            if let Some(t) = &mut clip.intro_transition {
+                t.linked = false;
+            }
+            if let Some(tr) = &mut clip.transitions {
+                tr.linked = false;
+                tr.outro = preset;
+                tr.outro_duration = if preset == TransitionPreset::None {
+                    0.0
+                } else {
+                    clamped
+                };
+                tr.outro_easing = EasingType::EaseInOut;
+            }
+        }
         TransitionPlacement::Cut => clip.cut_transition = next,
     }
     Ok(())
@@ -1077,5 +1166,88 @@ mod tests {
         let c1 = m_trim.clips.iter().find(|c| c.id == "c1").unwrap();
         assert_ne!(c1.track_id, "v1");
         assert!((c1.duration - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn phase6_review1_high1_transitions_sync_and_split_modifier_keyframes() {
+        use crate::modifiers::{
+            add_audio_modifier, add_visual_modifier, evaluate_clip_property_at,
+            set_clip_transitions, toggle_property_keyframe, AudioModifierEffect, ClipTransitions,
+            TransitionPreset, VisualModifierEffect,
+        };
+
+        let mut m = sample_manifest();
+        set_clip_transitions(
+            &mut m,
+            "c1",
+            ClipTransitions {
+                intro: TransitionPreset::CrashZoom,
+                intro_duration: 0.6,
+                intro_easing: EasingType::EaseOut,
+                outro: TransitionPreset::Pixelate,
+                outro_duration: 0.5,
+                outro_easing: EasingType::EaseIn,
+                linked: false,
+            },
+        )
+        .unwrap();
+
+        // 1. set_intro_outro_transition must synchronize clip.transitions as well.
+        set_intro_outro_transition(&mut m, "c1", TransitionPlacement::Intro, TransitionKind::SlideLeft, 0.4)
+            .unwrap();
+        let tr = ClipTransitions::from_clip(&m.clips[0]);
+        assert_eq!(tr.intro, TransitionPreset::SlideLeft);
+        assert!((tr.intro_duration - 0.4).abs() < 1e-6);
+        assert_eq!(tr.outro, TransitionPreset::Pixelate);
+        assert!((tr.outro_duration - 0.5).abs() < 1e-6);
+
+        // 2. Add keyframed visual & audio modifiers, then split at t=1.5s.
+        let vmod_id = add_visual_modifier(
+            &mut m,
+            "c1",
+            VisualModifierEffect::Pixelate { block_size: 10.0 },
+        )
+        .unwrap();
+        let amod_id = add_audio_modifier(&mut m, "c1", AudioModifierEffect::Gain { db: 0.0 }).unwrap();
+
+        let v_path = format!("modifier.{vmod_id}.block_size");
+        toggle_property_keyframe(&mut m, "c1", &v_path, 0.5, 4.0, EasingType::Linear).unwrap();
+        toggle_property_keyframe(&mut m, "c1", &v_path, 2.5, 24.0, EasingType::Linear).unwrap();
+        let a_path = format!("modifier.{amod_id}.db");
+        toggle_property_keyframe(&mut m, "c1", &a_path, 0.4, -3.0, EasingType::Linear).unwrap();
+        toggle_property_keyframe(&mut m, "c1", &a_path, 2.5, 6.0, EasingType::Linear).unwrap();
+
+        let created = split_at_playhead(&mut m, 1.5, Some(&["c1".into()])).unwrap();
+        assert_eq!(created.len(), 1);
+        let left = m.clips.iter().find(|c| c.id == "c1").unwrap();
+        let right = m.clips.iter().find(|c| c.id == created[0]).unwrap();
+
+        // Split clears left.outro and right.intro on BOTH legacy and clip.transitions.
+        let left_tr = ClipTransitions::from_clip(left);
+        let right_tr = ClipTransitions::from_clip(right);
+        assert_eq!(left_tr.intro, TransitionPreset::SlideLeft);
+        assert_eq!(left_tr.outro, TransitionPreset::None);
+        assert_eq!(left_tr.outro_duration, 0.0);
+        assert!(!left_tr.linked);
+        assert_eq!(right_tr.intro, TransitionPreset::None);
+        assert_eq!(right_tr.intro_duration, 0.0);
+        assert_eq!(right_tr.outro, TransitionPreset::Pixelate);
+        assert!(!right_tr.linked);
+
+        // Modifier keyframes are cleanly partitioned and shifted onto right half (2.5 - 1.5 = 1.0s).
+        let l_vkfs = &left.visual_modifiers[0].keyframes["block_size"];
+        let r_vkfs = &right.visual_modifiers[0].keyframes["block_size"];
+        assert_eq!(l_vkfs.len(), 1);
+        assert!((l_vkfs[0].time - 0.5).abs() < 1e-6);
+        assert_eq!(r_vkfs.len(), 1);
+        assert!((r_vkfs[0].time - 1.0).abs() < 1e-6);
+        assert!((evaluate_clip_property_at(right, &v_path, 1.0).unwrap() - 24.0).abs() < 1e-4);
+
+        let l_akfs = &left.audio_modifiers[0].keyframes["db"];
+        let r_akfs = &right.audio_modifiers[0].keyframes["db"];
+        assert_eq!(l_akfs.len(), 1);
+        assert!((l_akfs[0].time - 0.4).abs() < 1e-6);
+        assert_eq!(r_akfs.len(), 1);
+        assert!((r_akfs[0].time - 1.0).abs() < 1e-6);
     }
 }

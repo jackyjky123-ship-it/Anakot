@@ -311,6 +311,14 @@ impl GpuContext {
         }
         drop(mapped);
         staging.unmap();
+        if matches!(
+            target.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
         Ok(rgba)
     }
 }

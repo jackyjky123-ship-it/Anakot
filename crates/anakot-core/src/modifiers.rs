@@ -2066,7 +2066,13 @@ impl VisualModifierEffect {
     }
 
     /// Update a parameter by key, returning `true` if the key matched this effect.
+    /// Rejects non-finite (`NaN`/`Infinity`) float or color values without mutating state.
     pub fn set_param(&mut self, key: &str, value: ModifierParamValue) -> bool {
+        match value {
+            ModifierParamValue::Float(v) if !v.is_finite() => return false,
+            ModifierParamValue::Color(rgba) if rgba.iter().any(|c| !c.is_finite()) => return false,
+            _ => {}
+        }
         let f = match value {
             ModifierParamValue::Float(v) => Some(v),
             ModifierParamValue::Bool(b) => Some(if b { 1.0 } else { 0.0 }),
@@ -2551,6 +2557,11 @@ impl AudioModifierEffect {
     }
 
     pub fn set_param(&mut self, key: &str, value: ModifierParamValue) -> bool {
+        match value {
+            ModifierParamValue::Float(v) if !v.is_finite() => return false,
+            ModifierParamValue::Color(rgba) if rgba.iter().any(|c| !c.is_finite()) => return false,
+            _ => {}
+        }
         let f = match value {
             ModifierParamValue::Float(v) => Some(v),
             ModifierParamValue::Choice(i) => Some(i as f32),
@@ -3588,5 +3599,96 @@ mod tests {
             clip.outro_transition.as_ref().unwrap().effective_preset(),
             TransitionPreset::CrashZoom
         );
+    }
+
+    #[test]
+    fn phase6_review1_medium1_set_param_rejects_non_finite_without_mutating() {
+        let mut bundle = create_demo_project();
+        let manifest = &mut bundle.manifest;
+
+        let v_id = add_visual_modifier(
+            manifest,
+            "clip-scene-1",
+            VisualModifierEffect::Pixelate { block_size: 24.0 },
+        )
+        .unwrap();
+        let m_id = add_visual_modifier(
+            manifest,
+            "clip-scene-1",
+            VisualModifierEffect::ShapeMask {
+                shape: ShapeMaskKind::Ellipse,
+                x: 0.5,
+                y: 0.5,
+                w: 0.5,
+                h: 0.5,
+                feather: 0.04,
+                invert: false,
+            },
+        )
+        .unwrap();
+        let c_id = add_visual_modifier(
+            manifest,
+            "clip-scene-1",
+            VisualModifierEffect::AlphaOutline {
+                width: 4.0,
+                color: [0.2, 0.4, 0.8, 1.0],
+            },
+        )
+        .unwrap();
+        let a_id = add_audio_modifier(manifest, "clip-scene-1", AudioModifierEffect::Gain { db: 5.5 })
+            .unwrap();
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(update_visual_modifier_param(
+                manifest,
+                "clip-scene-1",
+                &v_id,
+                "block_size",
+                ModifierParamValue::Float(bad),
+            )
+            .is_err());
+            assert!(update_visual_modifier_param(
+                manifest,
+                "clip-scene-1",
+                &m_id,
+                "shape",
+                ModifierParamValue::Float(bad),
+            )
+            .is_err());
+            assert!(update_visual_modifier_param(
+                manifest,
+                "clip-scene-1",
+                &c_id,
+                "color",
+                ModifierParamValue::Color([bad, 0.5, 0.5, 1.0]),
+            )
+            .is_err());
+            assert!(update_audio_modifier_param(
+                manifest,
+                "clip-scene-1",
+                &a_id,
+                "db",
+                ModifierParamValue::Float(bad),
+            )
+            .is_err());
+        }
+
+        // All existing values must remain completely untouched.
+        assert!(matches!(
+            manifest.clips[0].visual_modifiers[0].effect,
+            VisualModifierEffect::Pixelate { block_size } if (block_size - 24.0).abs() < 1e-6
+        ));
+        assert!(matches!(
+            manifest.clips[0].visual_modifiers[1].effect,
+            VisualModifierEffect::ShapeMask { shape: ShapeMaskKind::Ellipse, .. }
+        ));
+        assert!(matches!(
+            manifest.clips[0].visual_modifiers[2].effect,
+            VisualModifierEffect::AlphaOutline { color, .. } if (color[0] - 0.2).abs() < 1e-6
+        ));
+        assert!(matches!(
+            manifest.clips[0].audio_modifiers[0].effect,
+            AudioModifierEffect::Gain { db } if (db - 5.5).abs() < 1e-6
+        ));
     }
 }

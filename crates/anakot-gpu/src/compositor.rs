@@ -727,6 +727,7 @@ impl StageCompositor {
         transition: Option<ActiveTransitionPreset>,
         modifiers: &[VisualModifier],
     ) {
+        let safe_time_sec = if time_sec.is_finite() { time_sec } else { 0.0 };
         let mut combined_mods: Vec<VisualModifier> = modifiers
             .iter()
             .filter(|m| m.enabled)
@@ -735,7 +736,11 @@ impl StageCompositor {
 
         // Append GPU post-process modifier for shader-driven transition presets.
         let legacy_tr = transition.map(|tr| {
-            let p = tr.progress.clamp(0.0, 1.0);
+            let p = if tr.progress.is_finite() {
+                tr.progress.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let inv = 1.0 - p;
             if inv > 0.001 {
                 if let Some(effect) = transition_preset_post_effect(tr.preset, p) {
@@ -750,7 +755,7 @@ impl StageCompositor {
         });
 
         if combined_mods.is_empty() {
-            self.render_scene(ctx, encoder, &target.view, scene, time_sec, legacy_tr);
+            self.render_scene(ctx, encoder, &target.view, scene, safe_time_sec, legacy_tr);
             return;
         }
 
@@ -765,7 +770,7 @@ impl StageCompositor {
         }
 
         let scratch = self.scratch_target.take().unwrap();
-        self.render_scene(ctx, encoder, &scratch.view, scene, time_sec, legacy_tr);
+        self.render_scene(ctx, encoder, &scratch.view, scene, safe_time_sec, legacy_tr);
         self.modifier_pipeline.apply(
             ctx,
             encoder,
@@ -774,7 +779,7 @@ impl StageCompositor {
             w,
             h,
             &combined_mods,
-            time_sec as f32,
+            safe_time_sec as f32,
         );
         self.scratch_target = Some(scratch);
     }
@@ -841,7 +846,7 @@ impl StageCompositor {
         if width == 0 || height == 0 {
             return Err(GpuError::InvalidDimensions(width, height));
         }
-        let target = ctx.create_offscreen_target(width, height);
+        let target = ctx.create_offscreen_target_with_format(width, height, self.target_format);
         let mut encoder = ctx
             .device()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

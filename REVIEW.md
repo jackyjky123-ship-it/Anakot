@@ -660,3 +660,129 @@ All Task 1–4 requirements and review fixes are verified end-to-end on `main` w
 | `npm run build` | PASS | Clean Vite production build (`dist/`) |
 | Light + Misa IPC & overlay integration cross-check | PASS | All 28 Tauri commands registered in `src-tauri/src/lib.rs`, matched in `src/types/ipc.ts` & `src/types/__tests__/contracts.test.ts`; all 7 new commands + 3 overlay fs helpers (`createExportOverlayDir`, `writeOverlayFrameFile`, `cleanupExportOverlayDir`) cleanly wired across `AppShell.tsx`, `ExportModal.tsx`, `PreviewPanel.tsx`, `AiChatPane.tsx`, and `useEditorStore.ts` |
 | Live headless Chrome (`vite preview` on `main` `dist/` @ `1440×900`) | PASS | 0 console errors, 0 page errors; Select Object marquee (`aria-pressed="true"`, `cursor: crosshair`, marquee box, composer chip `"Object: Studio Wide · clip-demo-broll-1 (movie)"`), right-click ignored (`marqueeOnRightClick: false`), Export modal opened cleanly (`"Export MP4 Video"`) |
+
+---
+
+## Phase 3 — Review 1: `feat/studio-timeline-engine` (Light)
+
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-v3`
+- **Commit:** `58fa5e2` (`feat(engine): add studio timeline drag, batch move, playbackClock, and shortcuts`)
+- **Diff:** `10 files changed, 2328 insertions(+), 28 deletions(-)` against `main`
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Verdict:** **PASS** (0 Blockers, 0 Majors, 1 Minor non-blocking note)
+
+### 1. Verification Runs
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| File ownership vs `PLAN.md` Section 5 | PASS | Strictly the 10 owned files (`timelineDrag.ts`, `timelineDrag.test.ts`, `playbackClock.ts`, `playbackClock.test.ts`, `timelineOps.ts`, `timelineOps.test.ts`, `useEditorStore.ts`, `useEditorStore.test.ts`, `useKeyboardShortcuts.ts`, `useKeyboardShortcuts.test.tsx`); zero touches to `src-tauri/**`, `skills/**`, `src/templates/agentGuide.ts`, `src/types/ipc.ts`, `src/lib/tauriBridge.ts`, `src/types/__tests__/contracts.test.ts`, or `package.json` |
+| `npx tsc --noEmit` | PASS | 0 errors (`noUnusedLocals` & `noUnusedParameters` clean) |
+| `npx vitest run` | PASS | Full suite **38/38 files, 489/489 tests passed** (`--maxWorkers=2`; note: under default max-parallel workers on this host, 2 pre-existing heavy DOM tests `AppIntegration.test.tsx` and `StripSections.test.tsx` hit Vitest's 5s timeout once due to CPU contention and passed cleanly in isolation `17/17` and in the full `--maxWorkers=2` run) |
+| Adversarial runtime stress tests (`vite` SSR load of actual branch modules) | PASS | Tested `NaN`/`Infinity`/duplicate/unknown clip IDs in `computeDragPreview` & `moveClipsBatch`; non-contiguous channel tracks; 8-clip multi-drag shuffle stress test with locked stationary clip (0 overlaps among all unlocked pairs, 1:1 preview-vs-commit parity, `blockedByLock === true`); `NaN`/zero-width `hitTestMarqueeClips`; zero/negative/`NaN` `computeCursorAnchoredZoom`; 1,001-tick + 50-clamped-tick `playbackClock` dedup & unrelated-mutation silence; `addVideoTrack` Video-up/Audio-down partitioning with sound-only `channel` track; no-op `moveClipAndChannel` onto locked track (0 undo entries); 2-clip `expand` channel allocation |
+| Secrets / exposed API keys scan | PASS | Zero exposed keys, tokens, or credentials in diff |
+
+### 2. `PLAN.md` Review Focus & Interface Audit
+
+1. **Review Focus #1 (Mixed locked + unlocked group drag):** **PASS** — `moveClipsBatchDetailed` (`src/engine/timelineOps.ts:2522-2701`) and `computeDragPreview` (`src/engine/timelineDrag.ts:88-356`) keep locked clips stationary, clamp the unlocked subset's `minStart >= 0` without corrupting relative offsets, fall back vertical channel shifts cleanly when any destination track is locked/missing while preserving horizontal movement, flag `blockedByLock` when dragging locked clips or overlapping locked stationary clips, and commit atomically via `commitNormalizedManifest`.
+2. **Review Focus #2 (Aborted drag isolation):** **PASS** — `computeDragPreview` is strictly pure (zero store mutation, zero undo stack entry), and `useKeyboardShortcuts.ts:55, 129-135` respects `event.defaultPrevented` so an active drag/trim or modal consuming `Escape` always wins before selection clear.
+3. **Review Focus #3 (Zero 60fps timeline re-renders during playback):** **PASS** — `src/lib/playbackClock.ts` exports `getCurrentTime()` and transient `subscribeCurrentTime(listener)` using `Object.is` change detection with zero React hooks/subscriptions, firing strictly on `currentTime` changes and ignoring all unrelated store updates.
+4. **Review Focus #4 (No silent clip override on drop):** **PASS** — `useEditorStore.ts:657` defaults `overlapMode` to `"shuffle"` (Push); `resolveBatchShuffle` (`timelineOps.ts:2216-2323`) cascades colliding unlocked clips right and routes pushed clips past locked stationary clips with zero overlap; `computeDragPreview` shares `moveClipsBatchDetailed` for exact preview-to-commit parity; `moveClipsBatch`, `moveClip`, and `moveClipAndChannel` commit moved clips + displaced neighbors in a single Undo entry.
+5. **Review Focus #5 (Editable text isolation):** **PASS** — `src/hooks/useKeyboardShortcuts.ts:12-25, 99-103, 129-135` blocks `Ctrl/Cmd+A` and `Escape` inside `<input>`, `<textarea>`, `<select>`, and `contenteditable` (`"true"`, `""`, `"plaintext-only"`), and does not consume `Escape` when `selectedClipIds.length === 0`.
+6. **Interfaces for Misa (Task 2):** **PASS** — All exported types and functions match `PLAN.md` Section 5 (`getCurrentTime`, `subscribeCurrentTime`, `BatchMoveClipOptions`, `moveClipsBatch`, `isAudioTrack`, `DragPreviewInput`, `ClipVisualPlacement`, `DragPreviewResult`, `computeDragPreview`, `MarqueeRect`, `hitTestMarqueeClips`, `computeCursorAnchoredZoom`, `toggleClipSelection`, `moveClip`/`moveClipAndChannel` `opts`, `moveClipsBatch`, and Video-up/Audio-down `addVideoTrack`/`addAudioTrack` keeping contiguous `order` and descending `channel`).
+
+### 3. Minor Non-Blocking Note
+- **[Minor] `moveClipToChannel` overlap helper consistency (`src/store/useEditorStore.ts:2633`):** `moveClip` and `moveClipAndChannel` delegate `opts?.applyOverlap` to `moveClipsBatchPure` (which routes pushed unlocked clips around locked stationary clips in `shuffle` mode and cleans up dangling effect inputs in `overwrite` mode), whereas `moveClipToChannel` still calls legacy `applyOverlapModePure`. Not a blocker for Task 1 (the Task 1 spec targets `moveClip`, `moveClipAndChannel`, and `moveClipsBatch`, and `moveClipToChannel` now forwards `opts.overlapMode`), just a small consistency cleanup candidate if touched later.
+
+---
+
+## Phase 3 — Review 2: `feat/studio-timeline-ui` (Misa)
+
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-v3`
+- **Commit:** `877a90b` (`feat(ui): rebuild Remotion-style studio timeline and zero-lag 60fps playback isolation`)
+- **Diff:** `15 files changed, 3423 insertions(+), 663 deletions(-)` against `main`
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Verdict:** **FAIL** (0 Blockers, 2 Majors, 1 Minor)
+
+### 1. Verification Runs
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| File ownership vs `PLAN.md` Section 6 | PASS | Strictly the 15 owned files (`src/index.css`, `PlayheadOverlay.tsx`, `TimelinePanel.tsx`, `TrackRow.tsx`, `ClipBlock.tsx`, `TimeRuler.tsx`, `TimelineToolbar.tsx`, `PreviewPanel.tsx`, `TransportBar.tsx`, `VideoStage.tsx`, plus 5 test files); zero backend/contract/dep/`node_modules` changes |
+| Hardcoded hex color scan in components | PASS | 0 hardcoded hex colors in modified components; all colors use `src/index.css` CSS variables |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run --maxWorkers=2` | PASS | **38/38 files, 501/501 tests passed** (+12 new UI/perf/interaction tests) |
+| `npm run build` | PASS | Clean Vite production build (`7.69s`) |
+| Live headless Chrome (`vite preview` @ `1440×900`, screenshots + CDP interaction) | PARTIAL (Finding #1) | 0 console errors, 0 page exceptions. Verified visually & via DOM: Remotion palette (`#0b84f3` A-Cut, `#6366f1` Motion, `#f59e0b` B-Cut, `#10b981` Voice, `#22d3ee` Overlay), Video ↑ / Audio ↓ divider (`timeline-av-divider`), ruler frame ticks (`0f`, `30f`, `60f`, ...), clip frame badges (`15–135f`, `0–150f`, `12–342f`), single-path emerald waveform (`1 <path>`, `0 <rect>`), movie audio strips, `draggable="false"`, `user-select: none` on timeline vs `text`/`auto` in filter input & AI chat composer, live Push drag preview (`aState: dragged`, `bState: displaced`, `4.67s 140f` pill, `overlap: false` on drop, single-step `Ctrl+Z` undo), rubber-band marquee selecting 5 clips across B-Cut & A-Cut, `Ctrl+Wheel` zoom, `Shift+Wheel` scroll, `Alt+Left-drag` & middle-mouse pan, `Escape` abort, and live playback advancing playhead line/pill/timecodes cleanly. **Found -55px vertical drag preview offset on keyframed clips (Finding #1).** |
+| Isolated `TransportBar variant="sequencer"` test | **FAIL** (Finding #2) | Focusing, typing `"abc"`, and blurring `Current frame` input leaves `"abc"` stuck in the input and toggles uncontrolled ↔ controlled mode |
+
+### 2. Positive Highlights
+- **Remotion Studio aesthetic & layout:** Crisp Video-up / Audio-down grouping with `timeline-av-divider`, Remotion Blue/Indigo/Amber/Emerald tokens in `src/index.css`, top frame-tick strip on visual clips, subtle emerald audio strip on movie clips, and single-path memoized SVG waveforms (`WaveformPath`).
+- **Zero-lag 60fps playback isolation:** `TimelinePanel`, `TrackRow`, `ClipBlock`, `TimeRuler`, `TimelineToolbar`, `TransportBar`, and `PreviewPanel` do not subscribe to `currentTime`; `PlayheadOverlay`, `LiveTimecode`, `TransportTimecode`, `ActiveClipCountBadge`, and `FullscreenScrubber` update DOM directly via `playbackClock` with 0 React re-renders verified by React `<Profiler>` tests and live Chrome playback.
+- **Non-override Push drag & desktop selection:** Live GPU `translate3d` drag + cascading neighbor push preview matches drop commit 1-to-1, reverts atomically in 1 Undo step, and respects `studio-no-select` without blocking editable inputs/chat/code.
+
+### 3. Findings
+
+#### 1. [Major] Stale `trackTopById` snapshot misaligns vertical drag preview by ~55px when dragging any keyframed clip
+- **File:** `src/components/timeline/TimelinePanel.tsx:556-567, 588-602`
+- **Steps to repeat:**
+  1. Launch the app (`anakot Demo` default project) with no clip selected.
+  2. Click and drag `Lower Third — anakot` (`clip-demo-lower-third` on `Motion GFX`, which has `opacity` and `x` keyframes) straight down onto the `B-Cut` lane.
+- **Expected:** The dragged clip preview visually aligns directly inside the `B-Cut` lane (`clipRectTop ≈ bcutRectTop + 3`, `mismatchPx ≈ 0`).
+- **Actual:** Clicking selects the clip and auto-expands its 2 keyframe lanes (+55px), pushing `B-Cut` down from `y = 702` to `y = 757`. Because `handleStartClipDrag` snapshots `trackTopById` synchronously before React renders the expanded keyframe lane, `buildVisuals` computes `dyPx = 45px` instead of `100px`, so the dragged clip floats **55px above** `B-Cut` (`clipRectTop: 705` vs `bcutRectTop: 757`, overlapping the keyframe lane) even though `resolveChannelAtClientY` targets `B-Cut`.
+- **Suggested fix:** Measure `laneRefs.current.get(origClip.trackId)?.getBoundingClientRect().top` and `laneRefs.current.get(placement.trackId)?.getBoundingClientRect().top` live inside `buildVisuals` (keeping the channel-delta fallback when unmeasured in jsdom).
+
+#### 2. [Major] `TransportFrameInput` switches uncontrolled ↔ controlled input mode and leaves invalid/clamped text stuck after commit
+- **File:** `src/components/preview/TransportBar.tsx:134-184`
+- **Steps to repeat:**
+  1. Render `<TransportBar variant="sequencer" fps={30} />` at `currentTime = 0` (`duration = 10`).
+  2. Focus the `Current frame` input, change value to `"abc"` (or `"99999"` when already at `endFrame`), and blur or press `Enter`.
+- **Expected:** Input remains purely uncontrolled (no React `defaultValue` + `value` / uncontrolled-to-controlled warnings) and always resets its displayed value to the clamped numeric frame (`"0"` or `String(endFrame)`) on commit even when `currentTime` does not change.
+- **Actual:** Passing both `defaultValue={String(initialFrame)}` and `value={frameDraft !== null ? frameDraft : undefined}` toggles uncontrolled ↔ controlled on every focus/blur. When `clamped / fps` equals the current `currentTime`, `subscribeCurrentTime` does not fire and `input.value` remains stuck displaying `"abc"`.
+- **Suggested fix:** Remove `frameDraft` state and the `value` prop so the input is purely uncontrolled (`defaultValue={String(initialFrame)}`), track `editingRef.current` in `onFocus`/`onBlur`/`Escape`, read `inputRef.current?.value` inside `commitFrame`, and explicitly write `inputRef.current.value = String(clamped)` before calling `onCommitTime(clamped / fps)`. Add a unit test in `PreviewPanel.test.tsx` covering `variant="sequencer"` frame input valid/invalid/Escape commits and 0 re-renders on `currentTime` ticks.
+
+#### 3. [Minor] Marquee edge auto-scroll missing & minor pan/trim listener cleanup hygiene
+- **Files:** `src/components/timeline/TimelinePanel.tsx:419-490, 734-737, 850-1002`, `src/components/timeline/ClipBlock.tsx:762-927`
+- **Details:**
+  - `PLAN.md` Section 6 item 3 specifies *"edge auto-scroll when dragging clips/marquee near scroll edges"*: `handleStartClipDrag` implements edge auto-scroll, whereas `handleStartMarquee` currently does not auto-scroll near horizontal scroll edges.
+  - In `tickEdgeScroll` (`TimelinePanel.tsx:734-737`), only reschedule `requestAnimationFrame(tickEdgeScroll)` when `scrollEl.scrollLeft !== prevLeft` so holding a clip at `scrollLeft === 0` or max scroll doesn't spin a 60fps no-op rAF loop.
+  - Register `handleScrollAreaPanStart`'s `finish` on `activeCleanupRef` (plus guard `panPointerHandledRef`) and clean up active trim listeners on unmount in `ClipBlock.tsx` so window listeners can never leak if unmounted mid-gesture.
+
+### 4. Round 2 Re-Verification (`e7332e4`)
+
+- **Commit:** `e7332e4` (`fix(ui): resolve Review 2 live drag track Y alignment, TransportFrameInput reset, and marquee/pan/trim cleanup`)
+- **Diff scope:** Strictly 5 owned files (`TimelinePanel.tsx`, `ClipBlock.tsx`, `TransportBar.tsx`, `TimelinePanel.test.tsx`, `PreviewPanel.test.tsx`). Overall branch (`main..HEAD`) remains strictly within Section 6's 15 owned files.
+- **Verdict:** **PASS** (0 Blockers, 0 Majors, 0 Minors)
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run --maxWorkers=2` | PASS | **38/38 files, 504/504 tests passed** (+3 targeted regression tests) |
+| `npm run build` | PASS | Clean production build (`7.71s`) |
+| Finding #1 [Major] — Live `laneRefs` vertical drag alignment on keyframed clips | **PASS** | `buildVisuals` measures live `laneRefs.current.get(trackId)?.getBoundingClientRect().top`. Verified in live headless Chrome dragging `clip-demo-lower-third` onto `B-Cut`: `bcutAfterSelect = 757`, `clipTransform = translate3d(0px, 100px, 0px)`, `clipRectTop = 760`, **`mismatchPx = 0`** (0 console errors). Covered by regression test in `TimelinePanel.test.tsx` |
+| Finding #2 [Major] — `TransportFrameInput` uncontrolled mode, value reset & sequencer test | **PASS** | Pure uncontrolled `<input defaultValue={...} />` using `editingRef` + explicit `inputRef.current.value = String(clamped)` reset on commit and `Escape` restore. Covered by new `PreviewPanel.test.tsx` test verifying valid, invalid (`"abc"` → `"0"`), out-of-range (`"99999"` → `"300"`), `Escape`, 0 re-renders on `currentTime` ticks, and 0 React controlled/uncontrolled warnings |
+| Finding #3 [Minor] — Marquee edge auto-scroll, `tickEdgeScroll` boundary stop, pan/trim unmount cleanup | **PASS** | `handleStartMarquee` implements horizontal edge auto-scroll (verified in live Chrome: `scrollLeft: 0 → 208` with `marqueeVisible: true`), both `tickEdgeScroll` loops stop rescheduling when `scrollEl.scrollLeft === prevLeft`, `handleScrollAreaPanStart` guards `panPointerHandledRef` and registers `finish` on `activeCleanupRef`, and `ClipBlock` cleans up active drag/trim gestures via `activeGestureCleanupRef` on unmount. Covered by regression test in `TimelinePanel.test.tsx` |
+
+---
+
+## Phase 3 — Final Main-Branch Verification Gate (`86aac78`)
+
+- **Repository:** `/media/spiderweb/DATA/AiVideoEditor`
+- **Branch / Commit:** `main` @ `86aac78` (merging Light `0eba80c` / `58fa5e2` + Misa `86aac78` / `877a90b`..`e7332e4`)
+- **Integrated Scope:** 25 owned frontend files (`6106 insertions(+), 691 deletions(-)` from `35f676c..86aac78`); pre-existing uncommitted edits under `skills/`, `src-tauri/`, and `src/templates/agentGuide.ts` preserved untouched.
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Final Verdict:** **PASS** (0 Blockers, 0 Majors, 0 Minors)
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| Merge integrity | PASS | Clean merges (`0eba80c`, `86aac78`); zero conflict markers in `src/`; exact 10 Light + 15 Misa file ownership |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run --maxWorkers=2` | PASS | **38/38 test files, 504/504 tests passed** (0 failed) |
+| `npm run build` | PASS | Clean Vite production build (`dist/`, `14.48s`) |
+| `cd src-tauri && cargo test` | PASS | **239 passed, 0 failed** (0 ignored) |
+
+
+
+

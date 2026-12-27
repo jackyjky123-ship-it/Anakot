@@ -5,7 +5,7 @@
 > **Frontend / Timeline & Studio UI:** Misa (`feat/studio-timeline-ui` in `../AiVideoEditor-misa-v3`)
 > **Tester & Reviewer:** Near (reviews Light branch → Misa branch → final `main` verification)
 > **Date:** 2026-12-27
-> **Status:** Approved by user (with Remotion Studio layer/color/frame-audio specs) — executing.
+> **Status:** Complete — merged to `main` (`0eba80c` Light, `86aac78` Misa) and verified by Near (PASS: `tsc` 0 errors, `vitest` 504/504, `vite build`, `cargo test` 239/239).
 
 ---
 

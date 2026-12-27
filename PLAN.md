@@ -5,7 +5,7 @@
 > **Frontend:** Misa (to start after Light's contracts land)
 > **Tester/Reviewer:** Near (to start after implementation branches)
 > **Date:** 2026-12-27
-> **Status:** Pending user approval — no code edits until approved.
+> **Status:** Complete — merged to `main` (`b305b3f`, `e84bee3`) and verified by Near (PASS).
 
 ---
 

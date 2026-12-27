@@ -396,3 +396,267 @@ All Task 1–4 requirements and review fixes are verified end-to-end on `main` w
 | `CARGO_TARGET_DIR=/tmp/anakot-light-target cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
 | Finding #1 (`ANAKOT_CONFIG_DIR`, `XDG_CONFIG_HOME`, and combined + attacker `GEMINI_API_KEY` overrides vs direct/symlink/hardlink/copy of `$HOME/.config/anakot/secrets.json`) | PASS | All 12 attack permutations rejected with `Security error` and zero secret leakage; missing-path errors containing the home secret under override are scrubbed to `[REDACTED]` via `known_secrets_file_paths()` + Unix `(dev, ino)` matching |
 | Finding #2 (`--text "-kinda cool narration" --style "-kinetic"` + flag-position forbidden key flags) | PASS | Legitimate `-k`/`-K` flag values succeed cleanly from cache (`cached: true`, exit 0); forbidden key flags in flag position (including after `--text "-kinda"`) remain blocked with `Security error` and zero secret echo |
+
+
+---
+
+## Phase 2 — Task 1: `feat/export-chat-backend` (Light)
+
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-v2`
+- **Commit:** `d396dc3e71d2234bb5ea782bbc732695e5b77609` (`feat(backend): fix export video/audio, add shared AI services, context, and learned skills`)
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Verdict:** **FAIL** (2 High, 2 Medium, 2 Low)
+
+### 1. File Ownership & `ProjectManifest` Schema Check
+- **Ownership:** **PASS** — all 18 changed files (`18 files changed, 4398 insertions(+), 338 deletions(-)`) are strictly within Task 1's owned files in `PLAN.md`.
+- **`ProjectManifest` schema:** **PASS** — `src-tauri/src/models/project.rs` is untouched; `src/types/project.ts` only appends additive types (`VIDEO_FORMATS`, `VideoFormat`, `VOICEOVER_MODES`, `VoiceoverMode`, `ProjectPreferences`, `SelectedObjectRef`).
+- **IPC & skill counts:** **PASS** — 7 new Tauri commands registered in `lib.rs`, `agents/mod.rs`, `ipc.ts`, `tauriBridge.ts` (with non-Tauri fallbacks), and pinned in `contracts.test.ts` (28 commands / 6 events); `clear_agent_history` properly deferred; `SKILL_FILES` updated 8 → 9 with `references/learned-skills.md`; `SKILL.md` is 203 lines; `AGENT_GUIDE` in `workspace.rs` and `src/templates/agentGuide.ts` are byte-for-byte in sync; Tauri `capabilities/default.json` already grants `fs:allow-mkdir`, `fs:allow-write-file`, `fs:allow-remove`, and `fs:scope` (`**`).
+
+### 2. Gate & Live Verification Runs
+
+| Check | Result | Notes |
+| :--- | :--- | :--- |
+| `cargo test` (`src-tauri`) | PASS | 225 passed, 0 failed |
+| `cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run` | PASS | 34 files, 434 tests passed |
+| `npm run build` | PASS | Vite production build succeeded |
+| Live FFmpeg: motion-only (legacy) + Color/Image/Motion (extended) | PASS | Legacy motion-only `RGB=(0, 254, 136)`; extended `t=0.2s` blue `RGB=(0, 0, 254)`, `t=0.7s` red image `RGB=(252, 0, 0)`, `t=1.5s` 50%-alpha green motion `RGB=(0, 126, 0)` (all non-black) |
+| Live FFmpeg: true 0 dBFS overlapping audio limiter (3× `-0.6 dBFS` tones @ `volume=1.5`, ~+13 dB summed) | PASS | `alimiter=limit=0.95` held output peak to `-0.30 dBFS` (`<= 0.0 dBFS`) |
+| Live FFmpeg: time-coded speed-effect audio alignment (2× speed on `[1..2]` of 3s clip; source `[0..1]=300Hz, [1..2]=400Hz, [2..3]=800Hz`) | PASS | Duration `3.000s`; `[0.2..0.8]s = 300.0 Hz`, `[1.1..1.4]s = 400.0 Hz`, `[1.6..1.9]s = 800.0 Hz`, `[2.2..2.8]s = 799.2 Hz` |
+| Live FFmpeg: silent movie handling (legacy + extended + Meta) | PASS | Exports cleanly with `has_video=true`, `has_audio=false`, non-black frames `RGB=(252, 0, 0)` |
+| Live FFmpeg: relative `overlay_dir` with active motion clip | **FAIL** | `validate_export_overlays` returns `Ok(())`, then FFmpeg fails with `No such file or directory` (Finding #1) |
+| Live security: API key / secret scrubbing in history & `CONVERSATION.md` | **FAIL** | Raw `AIzaSy...` key persisted verbatim to `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md` (Finding #2) |
+| Live security: `validate_overlay_dir_path` symlink & confinement checks | **FAIL** | Allows arbitrary absolute dirs outside `project_root` and bypasses symlink-parent escape when `project_root` is relative (Finding #3) |
+| Live edge cases: learned skill slug collision & read-only disk side effects | **FAIL** | `slug: "INDEX"` writes `index.md` colliding with `INDEX.md` on case-insensitive FS; read-only calls create `.ai-editor/` dirs (Findings #4, #5) |
+
+### 3. Findings (Most Serious First)
+
+#### 1. [High] Relative `overlay_dir` passes `validate_export_overlays` but crashes FFmpeg export (`No such file or directory`)
+- **Files:**
+  - `src-tauri/src/export/ffmpeg.rs:785-799` (`build_ffmpeg_export_args`)
+  - `src-tauri/src/export/ffmpeg.rs:1066-1074` (`prepare_request`)
+  - `src-tauri/src/export/filter_graph.rs:2210-2226` (`build_extended_export_args`)
+- **Steps to repeat:**
+  1. Create a project at `<root>` with an active `Motion` clip and valid `frame_000000.png`..`frame_000009.png` in `<root>/.ai-editor/export_overlays/motion-test/`.
+  2. Call `export_video_blocking` from a CWD other than `<root>` with `include_motion_overlays: true` and relative `overlay_dir: Some(".ai-editor/export_overlays/motion-test")`.
+- **Expected:** Since `validate_export_overlays` / `workspace::validate_overlay_dir_path` explicitly supports relative `overlay_dir` resolved against `request.project_root` (returning `Ok(())`), `prepare_request`, `build_ffmpeg_export_args`, and `build_extended_export_args` must resolve `overlay_dir` against `request.project_root` (matching `resolve_clip_path`) before calling `detect_overlay_sequence` / `inspect_overlay_sequence` and passing `-i <dir>/<pattern>` to FFmpeg.
+- **Actual:** `validate_export_overlays` returns `Ok(())`, and then `export_video_blocking` fails with:
+  `Err(Ffmpeg("[image2] Could find no file with path '.ai-editor/export_overlays/motion-test/frame_%06d.png' ... Error opening input: No such file or directory"))`
+  (because `run_export_inner` spawns `ffmpeg` without `.current_dir(project_root)` and neither export builder resolves relative `overlay_dir`). Similarly, `prepare_request` checks `inspect_overlay_sequence(Path::new(dir))` against CWD instead of `project_root`.
+- **Severity:** High
+
+#### 2. [High] Configured secrets / API keys leak unredacted into `.ai-editor/chat_history.json`, `.ai-editor/CONVERSATION.md`, and agent error events; `proposal_contains_secret` ignores `all_configured_secrets()`
+- **Files:**
+  - `src-tauri/src/project/workspace.rs:716-749` (`append_agent_history`)
+  - `src-tauri/src/project/workspace.rs:902-921` (`contains_secret_pattern` / `proposal_contains_secret`)
+  - `src-tauri/src/agents/context_builder.rs:220-336` (`build_conversation_markdown` / `write_conversation_file`)
+  - `src-tauri/src/agents/dispatcher.rs:1578-1600` (nonzero exit `stderr` / `stdout_plain` error event)
+- **Steps to repeat:**
+  1. Call `workspace::append_agent_history` with an entry whose `content` or `error` includes a configured Gemini API key (e.g. `AIzaSyTEST_SECRET_KEY_LEAK_CHECK_9999`), then call `context_builder::write_conversation_file`.
+  2. Inspect `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md`.
+  3. Stage a `LearnedSkillProposal` whose `tags`/`category`/`slug` or body contains a configured secret from `tts::gemini_client::all_configured_secrets()` that does not start with `AIzaSy`.
+- **Expected:** Per `PLAN.md` Task 1B ("project-scoped files under `.ai-editor/` ... no secrets") and the studio's zero-leak invariant, configured secrets (`tts::gemini_client::all_configured_secrets()`) and `AIzaSy...` key patterns must be scrubbed via `scrub_secrets` before writing `.ai-editor/chat_history.json`, `.ai-editor/CONVERSATION.md`, or emitting agent stderr/stdout error text; `proposal_contains_secret` should check `all_configured_secrets()` across all string fields (including `id`, `slug`, `category`, `tags`), not only hardcoded `"AIzaSy"`.
+- **Actual:** Verified live: `AIzaSyTEST_SECRET_KEY_LEAK_CHECK_9999` is written verbatim in plaintext into both `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md` (which child agents are explicitly instructed to read on every run), and `dispatcher.rs` emits raw `stderr`/`stdout_plain` without scrubbing configured secrets.
+- **Severity:** High
+
+#### 3. [Medium] `validate_overlay_dir_path` allows arbitrary absolute directories outside `project_root` and bypasses symlink-parent escape checks when `project_root` is relative
+- **Files:** `src-tauri/src/project/workspace.rs:768-824` (`validate_overlay_dir_path`)
+- **Steps to repeat:**
+  1. Create a symlink `<proj>/escape_link -> /tmp/outside` containing a real subdirectory `/tmp/outside/real_subdir`.
+  2. Call `workspace::validate_overlay_dir_path(Path::new("."), "<proj>/escape_link/real_subdir")`.
+  3. Call `workspace::validate_overlay_dir_path(<proj>, "/tmp/outside")`.
+- **Expected:** `validate_overlay_dir_path` should canonicalize `project_root` before containment checks, walk path components for symlinks on absolute paths (not only `symlink_metadata(&resolved)` on the leaf), and reject absolute paths that escape `project_root` (or require overlays to stay under `project_root`, matching `cleanup_export_overlay_dir`).
+- **Actual:** Verified live:
+  - `validate_overlay_dir_path(Path::new("."), "<proj>/escape_link/real_subdir")` returns `Ok(...)` because `resolved.starts_with(project_root)` compares an absolute path to `"."` (false) and `symlink_metadata` only inspects the leaf `real_subdir`.
+  - `validate_overlay_dir_path(<proj>, "/tmp/outside")` returns `Ok("/tmp/outside")`, permitting export to read numbered PNGs from arbitrary directories outside the project.
+- **Severity:** Medium
+
+#### 4. [Medium] `resolve_learned_skill_proposal` permits reserved slug `"index"` (collides with `INDEX.md` on case-insensitive filesystems) and ignores existing `templates/<slug>.*` files during collision checks
+- **Files:** `src-tauri/src/project/workspace.rs:1089-1127` (`resolve_learned_skill_proposal`)
+- **Steps to repeat:**
+  1. Stage a pending proposal with `"slug": "INDEX"` (or `"title": "Index"`), then call `workspace::resolve_learned_skill_proposal(root, "p-idx", true)`.
+  2. Alternatively, place an existing `.ai-editor/skills/learned/templates/foo.ts` without `foo.md` and promote a proposal with `slug: "foo"` and `motion_module_source`.
+- **Expected:** Reserved names (`index`, `registry`, `pending`, `templates`) should not be assigned as active skill slugs (preventing `skills/learned/index.md` from being overwritten by `skills/learned/INDEX.md` on macOS/Windows case-insensitive filesystems), and the uniqueness loop should also verify `skills/learned/templates/{slug}.template.json` and `skills/learned/templates/{slug}.ts` do not already exist.
+- **Actual:** Verified live: `slug: "INDEX"` promotes to `slug = "index"` (`.ai-editor/skills/learned/index.md`), and the loop only checks `!candidate_md.exists() && !taken_in_registry`, allowing pre-existing template files in `templates/` to be overwritten.
+- **Severity:** Medium
+
+#### 5. [Low] Read-only workspace commands create `.ai-editor/` subdirectories on disk
+- **Files:** `src-tauri/src/project/workspace.rs:660-715` (`resolve_ai_editor_path`), called by `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, `list_learned_skill_proposals`
+- **Steps to repeat:**
+  1. Create an empty temp directory `clean_dir`.
+  2. Call `workspace::read_agent_history(clean_dir)` and `workspace::list_learned_skill_proposals(clean_dir)`.
+- **Expected:** Read-only queries return empty/default values without mutating the filesystem when `.ai-editor/` or `.ai-editor/skills/learned/` does not exist.
+- **Actual:** Verified live: both `.ai-editor/` and `.ai-editor/skills/learned/` are created on disk during read-only calls because `resolve_ai_editor_path` unconditionally invokes `ensure_ai_editor_dir` and `fs::create_dir_all(parent)`.
+- **Severity:** Low
+
+#### 6. [Low] Missing backend cap of 4 attached images per prompt, and live limiter unit test does not exceed 0 dBFS
+- **Files:**
+  - `src-tauri/src/agents/context_builder.rs:480-501` (`write_attached_images`), `src-tauri/src/agents/skill.rs:204-224` (`build_agent_prompt_for_request`)
+  - `src-tauri/src/export/ffmpeg.rs:3755-3815` (`live_ffmpeg_motion_only_non_black_unclipped_audio_and_speed_alignment`)
+- **Steps to repeat:**
+  1. Pass 10 `ChatImageAttachment` entries in `AgentPromptRequest.images` to `build_context_markdown` / `build_agent_prompt_for_request` — all 10 are emitted instead of capping at `CHAT_IMAGE_MAX_COUNT` (4).
+  2. In `ffmpeg.rs:3755`, FFmpeg's `sine` filter defaults to amplitude `0.125` (`-18 dBFS`), so two summed sines peak around `-12 dBFS` and never actually drive `alimiter=limit=0.95` into gain reduction.
+- **Expected:** Cap `request.images` to 4 in Rust prompt/context builders for defense-in-depth, and amplify the unit test's sine inputs (e.g. `volume=7.5` or `volume=8.0` on two tracks) so the regression test genuinely verifies `alimiter` prevents >0 dBFS clipping (note: Near verified the production limiter independently at +13 dB summed -> `-0.30 dBFS`, so the production filter itself works).
+- **Severity:** Low
+
+### 4. Verified Clean Areas
+- Terminal event guarantee in `agents/dispatcher.rs`: mutex-gated `terminal_emitted` flag ensures strictly one terminal event (`Completed` | `Error` | `Stopped`), drops late deltas/duplicates, captures `stderr` and non-JSON `stdout` on nonzero exit, emits `Completed` on empty exit-0 stdout, and cleans up `RunRegistry`.
+- `save_chat_attachment` validates extension, magic bytes (PNG/JPEG/GIF/WEBP), base64 pre-decode size cap (14 MiB), decoded cap (10 MiB), strips directory components from `fileName`, and writes atomically under `.ai-editor/attachments/`.
+- Corrupt JSON recovery works cleanly across `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, and `list_learned_skill_proposals` (plus symlink/size-cap filtering in `pending/`).
+- `ensure_project_skill_files` strictly refreshes `.ai-editor/skills/cutcode-video-editor/` and never touches `.ai-editor/skills/learned/`.
+- Core FFmpeg export fixes (master 48 kHz stereo `alimiter`, speed-effect `atempo` ordering & unconsumed 1x window preservation, cached `has_audio` probing including `Meta`, legacy `Image` routing to extended pipeline, non-empty motion overlay check) all verified live.
+
+### Round 2 Re-verification (`8bb49e2`)
+- **Commit:** `8bb49e2d5c4183453558fd66c2d695e62c7c1628` (`d396dc3..8bb49e2`)
+- **Diff scope:** 7 owned Rust files (`context_builder.rs`, `dispatcher.rs`, `skill.rs`, `ffmpeg.rs`, `filter_graph.rs`, `models/agent.rs`, `workspace.rs`). Overall branch (`main...HEAD`) remains strictly within Task 1's 18 owned files; `ProjectManifest` schema unchanged.
+- **Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| `cargo test` (`src-tauri`) | PASS | 234 passed, 0 failed (+9 new regression tests covering all 6 Round 1 findings) |
+| `cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run` | PASS | 34 files, 434 tests passed |
+| `npm run build` | PASS | Vite production build succeeded |
+| Finding #1 [High] — Relative `overlay_dir` resolution | **PASS** | `resolve_overlay_dir` wired into `prepare_request`, `build_ffmpeg_export_args`, and `build_extended_export_args`. Live check from a different CWD exported non-black `RGB=(0, 254, 136)` (plus new unit test covering both legacy and extended pipelines) |
+| Finding #2 [High] — Secret scrubbing (`chat_history.json`, `CONVERSATION.md`, `dispatcher`, proposals) | **PASS** | `scrub_sensitive_text` scrubs both `all_configured_secrets()` and `AIzaSy...` tokens across `append_agent_history`, `build_conversation_markdown`, and `dispatcher.rs` error events (pre-truncation); `proposal_contains_secret_with` checks all fields against both `AIzaSy` and `all_configured_secrets()`. Live check verified zero raw key leakage and `[REDACTED]` replacement |
+| Finding #3 [Medium] — `validate_overlay_dir_path` confinement & symlink walk | **PASS** | Canonicalizes `project_root`, strips prefix strictly inside `project_root`, walks every component with `ensure_no_symlink_components`, and rejects outside paths / `project_root` itself. Live check confirmed all outside, symlink-parent, and relative-`project_root` escape vectors return `Err(PathTraversal)` |
+| Finding #4 [Medium] — Reserved slugs & `templates/<slug>.*` collision checks | **PASS** | Reserves `index`, `registry`, `pending`, `templates` (rewritten to `<slug>-skill`) and checks `skills/learned/{slug}.md`, `templates/{slug}.template.json`, `templates/{slug}.ts`, and case-insensitive registry collisions. Live check verified `"INDEX"` → `"index-skill"` and pre-existing `templates/preexist.ts` preserved while promoting to `"preexist-2"` |
+| Finding #5 [Low] — Non-mutating read-only workspace helpers | **PASS** | `resolve_existing_ai_editor_path` avoids `create_dir_all` for `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, `list_learned_skill_proposals`, and `cleanup_export_overlay_dir`. Live check confirmed clean dir has no `.ai-editor/` created |
+| Finding #6 [Low] — 4-image backend cap & hot limiter test | **PASS** | `CHAT_IMAGE_MAX_COUNT = 4` enforced via `.take(4)` in `context_builder.rs` and `skill.rs` (verified live with 6 images → capped at 4); `live_ffmpeg_motion_only_non_black_unclipped_audio_and_speed_alignment` now drives both overlapping tones at `volume = 8.0` (>+6 dBFS summed) and asserts peak in `-2.0..=0.0 dBFS` |
+
+
+---
+
+## Phase 2 — Task 2: `feat/chat-ux-select-ui` (Misa)
+
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-v2`
+- **Commit:** `840407fb29d1eb44a3a634b259ecc129761ada90` (`feat(frontend): export overlay wiring, chat UX, select object, onboarding, and learned skill card`)
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Verdict:** **FAIL** (2 High, 2 Medium, 1 Low)
+
+### 1. File Ownership & Design Token Check
+- **Ownership:** **PASS** — all 23 changed files (`23 files changed, 4554 insertions(+), 461 deletions(-)`) are strictly within Misa's approved Task 2 frontend scope; zero edits to `src-tauri/`, `src/types/*`, `src/lib/tauriBridge.ts`, or `skills/*`.
+- **Design tokens:** **PASS** — zero hardcoded hex/rgb/rgba/hsl colors introduced in production files (also cleaned up pre-existing hardcoded `rgba(...)`/`#FFFFFF` values in touched chat components).
+- **Baseline test fix (2H):** **PASS** — `AiChatPane.test.tsx` passes cleanly along with all new Task 2 tests.
+
+### 2. Gate & Live Verification Runs
+
+| Check | Result | Notes |
+| :--- | :--- | :--- |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run` | PASS | 36 files, 449 tests passed |
+| `npm run build` | PASS | Vite production build succeeded (`6.64s`) |
+| Live headless Chrome (`vite preview` @ `1440×900`) | PARTIAL | 0 console errors, 0 page errors; `Select Object` button → `aria-pressed="true"`, crosshair cursor, marquee box rendered, selected demo clip → composer chip `"Object: Studio Wide · clip-demo-broll-1 (movie)"`; Export modal opened cleanly (`"Export MP4 Video"`). **Reproduced right-click marquee bug (`marqueeOnRightClick: true`, Finding #3).** |
+
+### 3. Findings (Most Serious First)
+
+#### 1. [High] `drawMotionFrame` ignores `channel`-track motion strips (`stripType: "motion"`) and motion strips inside `metaClips`, exporting blank/black PNG overlays for them
+- **Files:**
+  - `src/components/preview/VideoStage.tsx:470` (`drawMotionFrame`)
+  - `src/components/preview/ExportModal.tsx:142-149, 319` (`collectVisibleMotionClips`, `generateMotionOverlayFrames`)
+- **Steps to repeat:**
+  1. Create a manifest containing a visible motion strip on an extended `channel` track (`kind: "channel"`, `stripType: "motion"`, `motionModule: "motion/title-reveal.ts"`) — explicitly documented in `SKILL.md` and supported by the Rust exporter — or a `motion` strip nested inside a visible `meta` strip (`stripType: "meta"`, `metaClips: [...]`).
+  2. Export via `ExportModal` with `includeMotionOverlays: true`.
+- **Expected:** `drawMotionFrame` should render every active visible motion strip matching `stripTypeOf(clip) === "motion" || clip.kind === "motion_gfx"` (including flattened visible `metaClips` motion children, sorted bottom-to-top by channel) so rendered overlay PNGs match `collectVisibleMotionClips` in `ExportModal.tsx` and `manifest_has_active_motion` in Rust `ffmpeg.rs`.
+- **Actual:** `ExportModal.tsx`'s `collectVisibleMotionClips` detects the `channel`/`meta` motion clip and runs `generateMotionOverlayFrames`, but `VideoStage.tsx:470` filters strictly `activeClips.filter((clip) => clip.kind === "motion_gfx")`. Every frame is drawn as a completely blank transparent PNG, `generateMotionOverlayFrames` reports success (`frames.length > 0`), and FFmpeg exports a black/missing-motion video for those clips.
+- **Severity:** High
+
+#### 2. [High] Switching projects while an AI run or async chat request is in flight leaks Project A's events, history writes, image uploads, and skill proposals into Project B
+- **Files:**
+  - `src/components/chat/AiChatPane.tsx:973-1081` (project-change `useEffect`, `persistAssistantTurn`, `refreshLearnedSkillProposals`)
+  - `src/components/chat/AiChatPane.tsx:766-843` (`handleAddImageFiles`)
+  - `src/components/chat/AiChatPane.tsx:1360-1505` (`dispatchPrompt`)
+- **Steps to repeat:**
+  1. Open Project A (`/tmp/proj-a`) and start an AI run (`run-A`).
+  2. Before `run-A` finishes, open/switch to Project B (`/tmp/proj-b`).
+  3. Let `run-A` emit `delta` / `completed` / `error` (or let an in-flight `listLearnedSkillProposals("/tmp/proj-a")` or `saveChatAttachment("/tmp/proj-a", ...)` resolve after the switch).
+- **Expected:** Each run and async call must bind its originating `projectRoot` (e.g. store `projectRoot` on `runMetaRef`):
+  - `persistAssistantTurn` must persist to the run's originating `projectRoot`, never to `effectiveProjectRootRef.current` if the user switched projects.
+  - Project switch must detach prior runs from the active UI (`activeRunId`/`sending`/`stopping`/`imagePreviewUrls`), and `handleChatEvent` must not render Project A's events into Project B's `entries`.
+  - `refreshLearnedSkillProposals` and `handleAddImageFiles` must check `effectiveProjectRootRef.current.trim() === root` after awaiting before mutating Project B's UI state.
+- **Actual:**
+  - Project change (`AiChatPane.tsx:973-982`) leaves `allowedRunIdsRef`, `activeRunIdRef`, `activeRunId`, `sending`, `stopping`, and `imagePreviewUrls` intact.
+  - When `run-A` emits events after switching to Project B, `handleChatEvent` appends Project A's assistant row to Project B's transcript and `persistAssistantTurn` writes Project A's assistant turn into **Project B's** `.ai-editor/chat_history.json` (via `effectiveProjectRootRef.current`).
+  - Stale `listLearnedSkillProposals` and `saveChatAttachment` promises can populate Project B's `skillProposals` / `attachedImages` after switching.
+- **Severity:** High
+
+#### 3. [Medium] `VideoStage` Select Object marquee triggers on right-click/middle-click (`event.button !== 0`) and does not release pointer capture on Escape cancel
+- **Files:** `src/components/preview/VideoStage.tsx:1769-1774, 1886-1896, 2072-2100`
+- **Steps to repeat:**
+  1. Activate the Select Object tool (`O` or toolbar button) in the running app.
+  2. Right-click (`button: 2`) and drag on `[data-testid="preview-canvas"]` (verified live in headless Chrome: `marqueeOnRightClick: true`).
+  3. Or press `Escape` while still holding the left mouse button down during a marquee drag.
+- **Expected:** Ignore non-primary buttons (`event.button !== 0`) in `handlePointerDown` and `handleMouseDown` when `isBoxSelectMode` is active, and call `canvas.releasePointerCapture(pointerId)` inside `cancelMarquee` when canceling a captured pointer drag.
+- **Actual:** Right-clicking starts and renders `preview-marquee-box`; `cancelMarquee` leaves pointer capture active until pointer release.
+- **Severity:** Medium
+
+#### 4. [Medium] `dispatchPrompt` can double-submit while `await loadProjectPreferences` is pending; `OnboardingPreferencesModal` lacks `role="radiogroup"` and initial focus placement
+- **Files:**
+  - `src/components/chat/AiChatPane.tsx:1318-1384` (`dispatchPrompt`)
+  - `src/components/chat/OnboardingPreferencesModal.tsx:145-268`
+- **Steps to repeat:**
+  1. On a real project whose preferences have not finished loading (`projectPreferencesLoaded === false`), click Send / press Enter twice rapidly before `await loadProjectPreferences(...)` resolves.
+  2. Open `OnboardingPreferencesModal` and navigate via keyboard (`Tab`).
+- **Expected:** Guard `dispatchPrompt` with a synchronous ref lock (`dispatchingRef`) before the first `await` (released in `finally` or before early returns) so concurrent sends cannot duplicate turns; add `role="radiogroup"` + `aria-labelledby` to the two radio button groups and move focus into the dialog when opened.
+- **Actual:** `isRunning` does not flip `true` until after `await loadProjectPreferences(...)`, permitting concurrent `dispatchPrompt` invocations; the radio buttons lack a `role="radiogroup"` container and focus stays outside the modal when it opens.
+- **Severity:** Medium
+
+#### 5. [Low] `PreviewPanel` does not forward optional `createOverlayDir`/`cleanupOverlayDir` props, and `selectObjectGeometry` ignores clip `crop`
+- **Files:**
+  - `src/components/preview/PreviewPanel.tsx:25-39, 466-480`
+  - `src/components/preview/selectObjectGeometry.ts:177-238`
+- **Details:** `ExportModal` already defaults `createOverlayDir` and `cleanupOverlayDir` to `tauriBridge` helpers so standalone `PreviewPanel` works out of the box, though mirroring those optional override props on `PreviewPanelProps` keeps parity with `AppShell`. In `selectObjectGeometry.ts`, transformed hit-testing uses uncropped `canvasWidth × canvasHeight` (or `colorWidth × colorHeight`), matching `VideoStage`'s selection box; cropped bounds are a minor future refinement.
+- **Severity:** Low
+
+### 4. Verified Clean Areas
+- `ExportModal` overlay pipeline cleanly uses async `canvas.toBlob` (no synchronous `toDataURL`, no silent 3600-frame truncation), streams `Uint8Array` PNG bytes, surfaces missing motion-module and 0-frame failures visibly with Retry, sets `includeMotionOverlays: true` only when frames were written, and always cleans up the temporary overlay dir in `finally` (including mid-render cancel).
+- Chat image attachment picker/paste/drop validates extension, empty file, 10 MB size cap, and 4-image count before calling `saveChatAttachment`, renders thumbnails in pending chips and user bubbles via preview URL / `convertFileSrc`, and every user/assistant message provides an accessible Copy button with clipboard API + `execCommand` fallback and `Copied` state.
+- Shared history hydrates on project load, handles corrupt/missing arrays gracefully with unique IDs, awaits `appendAgentHistory` before `agentSendPrompt`, renders provider/model badges, and keeps transcript across provider switches.
+- Terminal event guards in both `AiChatPane` (`finishedRunIdsRef`) and `useAgentActivityStore` (`finishedRunIds`) drop late deltas/completions after terminal states; empty completion, error + Retry, and `Stopped by user` states are all explicit.
+- Onboarding triggers on first footage import/drop (`MediaBinTab` + `useEditorStore.importMediaToTimeline`) and intercepts first chat send, saves preferences + applies `1920×1080` / `1080×1920` canvas presets, resumes queued prompt automatically, and leaves onboarding incomplete when dismissed.
+- Learned skill post-task cards fetch on `completed`, group by `runId` with trailing fallback, handle Save/Discard with confirmation and inline errors, and never block chat input.
+
+### Round 2 Re-verification (`eb0fd94`)
+- **Commit:** `eb0fd943b2d5d694e3d172dc39a5c0a209ad4ffc` (`840407f..eb0fd94`)
+- **Diff scope:** 10 owned frontend files (`AiChatPane.tsx`, `OnboardingPreferencesModal.tsx`, `ExportModal.tsx`, `PreviewPanel.tsx`, `VideoStage.tsx`, `selectObjectGeometry.ts`, plus 4 test files). Overall branch (`main...HEAD`) remains strictly within Task 2's 23 owned files; zero edits to `src-tauri/`, `src/types/*`, `src/lib/tauriBridge.ts`, or `skills/*`.
+- **Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run` | PASS | 36 files, 454 tests passed (+5 new regression tests covering all 5 Round 1 findings) |
+| `npm run build` | PASS | Vite production build succeeded (`5.72s`) |
+| Live headless Chrome (`vite preview` @ `1440×900`) | PASS | 0 console errors, 0 page errors; primary marquee selected demo clip (`"Object: Studio Wide · clip-demo-broll-1 (movie)"`), Export modal opened cleanly, and right-click (`button: 2`) no longer triggers marquee (`marqueeOnRightClick: false`) |
+| Finding #1 [High] — Channel-track & `metaClips` motion rendering | **PASS** | `collectActiveMotionClipsAtTime` in `VideoStage.tsx` renders `stripType === "motion"` and flattened `metaClips` motion children with cycle guard, channel ordering, and multiplied parent opacity; `ExportModal.tsx` also guards cycles. Covered by regression test |
+| Finding #2 [High] — Cross-project isolation during in-flight runs/uploads/proposals | **PASS** | `runMetaRef` binds originating `projectRoot`/`isRealProject`; project switch detaches active UI state (`activeRunId`/`sending`/`stopping`/`uploadingImages`/`extracting`/`imagePreviewUrls`/`referenceVideo`); late events persist strictly to originating `projectRoot` and never render into the new project; stale `saveChatAttachment`, `extractReferenceVideo`, `readAgentHistory`, `listLearnedSkillProposals`, and `resolveLearnedSkillProposal` responses are discarded on root change. Covered by regression test |
+| Finding #3 [Medium] — Marquee primary-button-only & Escape `releasePointerCapture` | **PASS** | `event.button !== 0` guard in `handlePointerDown`/`handleMouseDown` verified both in Vitest and live headless Chrome (`marqueeOnRightClick: false`); `releaseMarqueeCapture` called in both `cancelMarquee` and `finishMarquee` |
+| Finding #4 [Medium] — `dispatchPrompt` sync lock & `OnboardingPreferencesModal` a11y | **PASS** | Synchronous `dispatchingRef` lock prevents double-submit before `await loadProjectPreferences`; `OnboardingPreferencesModal` adds `role="radiogroup"` + `aria-labelledby` to both groups and moves focus into the dialog on open. Covered by regression tests |
+| Finding #5 [Low] — `PreviewPanel` overlay prop forwarding & crop-aware hit-test | **PASS** | `PreviewPanel` forwards optional `createOverlayDir`/`cleanupOverlayDir` to `ExportModal`; `selectObjectGeometry.ts` accounts for `clip.crop` (`left`/`right`/`top`/`bottom`, returning empty/miss when fully cropped). Covered by regression tests |
+
+
+---
+
+## Phase 2 — Final Integrated `main` Verification Gate
+
+- **Repository:** `/media/spiderweb/DATA/AiVideoEditor`
+- **Branch / Commit:** `main` @ `e84bee39c91921467e72dc4a9322207eb9cac19f` (integrating Light `b305b3f` + Misa `e84bee3`)
+- **Reviewer:** Near
+- **Date:** 2026-12-27
+- **Final Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+
+### Gate & Live Verification Summary
+
+| Check | Result | Details |
+| :--- | :--- | :--- |
+| Merge & tree integrity | PASS | Zero merge conflict markers across `src/`, `src-tauri/src/`, `skills/`; clean merge commits `b305b3f` (Task 1) and `e84bee3` (Task 2) |
+| `cd src-tauri && cargo test` | PASS | 234 passed, 0 failed (includes live FFmpeg motion-only, relative `overlay_dir`, hot overlapping audio limiter, speed-effect audio alignment, and silent movie/Meta tests) |
+| `cd src-tauri && cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
+| `npx tsc --noEmit` | PASS | 0 errors |
+| `npx vitest run` | PASS | 36 files, 454 tests passed |
+| `npm run build` | PASS | Clean Vite production build (`dist/`) |
+| Light + Misa IPC & overlay integration cross-check | PASS | All 28 Tauri commands registered in `src-tauri/src/lib.rs`, matched in `src/types/ipc.ts` & `src/types/__tests__/contracts.test.ts`; all 7 new commands + 3 overlay fs helpers (`createExportOverlayDir`, `writeOverlayFrameFile`, `cleanupExportOverlayDir`) cleanly wired across `AppShell.tsx`, `ExportModal.tsx`, `PreviewPanel.tsx`, `AiChatPane.tsx`, and `useEditorStore.ts` |
+| Live headless Chrome (`vite preview` on `main` `dist/` @ `1440×900`) | PASS | 0 console errors, 0 page errors; Select Object marquee (`aria-pressed="true"`, `cursor: crosshair`, marquee box, composer chip `"Object: Studio Wide · clip-demo-broll-1 (movie)"`), right-click ignored (`marqueeOnRightClick: false`), Export modal opened cleanly (`"Export MP4 Video"`) |

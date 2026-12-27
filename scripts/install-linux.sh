@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Optional Linux user-local installer for Anakot Native.
+# Installs `anakot` into ~/.local/bin/anakot (no sudo required, so in-app self-updates
+# can atomically replace the executable in place) and creates a desktop app launcher.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+APP_DIR="$DATA_DIR/applications"
+DESKTOP_FILE="$APP_DIR/anakot.desktop"
+BINARY_SOURCE=""
+INSTALL_DESKTOP=1
+UNINSTALL=0
+
+usage() {
+    cat <<'EOF'
+Usage: install-linux.sh [OPTIONS]
+
+Install Anakot Native for the current Linux user (no sudo required).
+
+Options:
+  --binary <path>      Path to the `anakot` executable to install.
+                       Defaults to ./anakot next to this script, dist/anakot-linux-x86_64,
+                       or target/release/anakot.
+  --prefix-bin <dir>   Target bin directory (default: ~/.local/bin).
+  --no-desktop         Skip installing the ~/.local/share/applications/anakot.desktop launcher.
+  --uninstall          Remove the installed Anakot binary and desktop launcher.
+  -h, --help           Show this help message.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --binary)
+            [[ $# -ge 2 ]] || { echo "Error: --binary requires a path" >&2; exit 1; }
+            BINARY_SOURCE="$2"
+            shift 2
+            ;;
+        --prefix-bin)
+            [[ $# -ge 2 ]] || { echo "Error: --prefix-bin requires a directory" >&2; exit 1; }
+            BIN_DIR="$2"
+            shift 2
+            ;;
+        --no-desktop)
+            INSTALL_DESKTOP=0
+            shift
+            ;;
+        --uninstall)
+            UNINSTALL=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: unknown option '$1'" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+TARGET_BIN="$BIN_DIR/anakot"
+
+if [[ "$UNINSTALL" -eq 1 ]]; then
+    rm -f "$TARGET_BIN" "$DESKTOP_FILE"
+    echo "Removed Anakot from $TARGET_BIN and $DESKTOP_FILE."
+    exit 0
+fi
+
+if [[ -z "$BINARY_SOURCE" ]]; then
+    for candidate in \
+        "$SCRIPT_DIR/anakot" \
+        "$SCRIPT_DIR/anakot-linux-x86_64" \
+        "$SCRIPT_DIR/../dist/anakot-linux-x86_64" \
+        "$SCRIPT_DIR/../target/release/anakot"
+    do
+        if [[ -f "$candidate" ]]; then
+            BINARY_SOURCE="$candidate"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$BINARY_SOURCE" || ! -f "$BINARY_SOURCE" ]]; then
+    echo "Error: could not locate Anakot binary. Pass --binary <path>." >&2
+    exit 1
+fi
+
+mkdir -p "$BIN_DIR"
+
+# Stage + chmod + atomic rename avoids ETXTBSY if Anakot is currently running.
+TMP_BIN="$BIN_DIR/.anakot.install.$$.tmp"
+trap 'rm -f "$TMP_BIN"' EXIT
+cp "$BINARY_SOURCE" "$TMP_BIN"
+chmod 0755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$TARGET_BIN"
+trap - EXIT
+
+echo "Installed Anakot binary -> $TARGET_BIN"
+
+if [[ "$INSTALL_DESKTOP" -eq 1 ]]; then
+    mkdir -p "$APP_DIR"
+    cat > "$DESKTOP_FILE" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Anakot
+GenericName=AI Video Editor
+Comment=GPU-native AI video & motion graphics editor
+Exec=$TARGET_BIN %U
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupNotify=true
+EOF
+    chmod 0644 "$DESKTOP_FILE"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+    fi
+    echo "Installed desktop launcher -> $DESKTOP_FILE"
+fi
+
+case ":${PATH}:" in
+    *":${BIN_DIR}:"*)
+        echo "Ready! Launch Anakot by running: anakot"
+        ;;
+    *)
+        echo ""
+        echo "Note: $BIN_DIR is not currently in your PATH."
+        echo "Add it with:"
+        echo "  export PATH=\"$BIN_DIR:\$PATH\""
+        echo "Or launch directly via: $TARGET_BIN"
+        ;;
+esac

@@ -11,6 +11,7 @@ members = [
     "crates/anakot-export",
     "crates/anakot-ui",
     "crates/anakot-editor",
+    "crates/anakot-updater",
 ]
 
 [workspace.package]
@@ -28,6 +29,7 @@ anakot-agents = { path = "crates/anakot-agents" }
 anakot-gpu = { path = "crates/anakot-gpu" }
 anakot-export = { path = "crates/anakot-export" }
 anakot-ui = { path = "crates/anakot-ui" }
+anakot-updater = { path = "crates/anakot-updater" }
 
 arboard = "3"
 base64 = "0.22"
@@ -35,6 +37,7 @@ bytemuck = { version = "1.21", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 cosmic-text = "0.12"
 dirs = "6"
+flate2 = "1"
 hex = "0.4"
 notify = "8"
 png = "0.17"

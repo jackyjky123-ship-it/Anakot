@@ -1,0 +1,28 @@
+[package]
+name = "anakot-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "anakot"
+path = "src/main.rs"
+
+[dependencies]
+anakot-agents = { workspace = true }
+anakot-core = { workspace = true }
+anakot-export = { workspace = true }
+anakot-gpu = { workspace = true }
+anakot-media = { workspace = true }
+anakot-project = { workspace = true }
+anakot-tts = { workspace = true }
+anakot-ui = { workspace = true }
+chrono = { workspace = true }
+png = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

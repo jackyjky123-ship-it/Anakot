@@ -145,6 +145,9 @@ export function MediaBinTab({ onNotify }: MediaBinTabProps) {
           `Imported ${added} media file${added === 1 ? "" : "s"} to Media Bin`
         );
       }
+      if (added > 0) {
+        void useEditorStore.getState().maybeTriggerFootageOnboarding();
+      }
     } catch (error) {
       const msg =
         error instanceof Error ? error.message : "Failed to import media";

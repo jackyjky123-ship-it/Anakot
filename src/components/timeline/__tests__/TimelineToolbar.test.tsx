@@ -90,6 +90,11 @@ describe("TimelineToolbar (Modern NLE Toolbar)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Razor tool" }));
     expect(useEditorStore.getState().toolMode).toBe("split");
+    fireEvent.click(screen.getByRole("button", { name: "Select Object tool" }));
+    expect(useEditorStore.getState().toolMode).toBe("box_select");
+    expect(
+      screen.getByRole("button", { name: "Select Object tool" })
+    ).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "Select tool" }));
     expect(useEditorStore.getState().toolMode).toBe("select");
 

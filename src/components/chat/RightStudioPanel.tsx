@@ -34,6 +34,7 @@ export interface RightStudioPanelProps {
   onProviderChange?: (providerId: AiProviderId | null) => void;
   focusRequest?: TransformFocusRequest | null;
   defaultTab?: RightPanelTab;
+  renderOnboardingModal?: boolean;
   className?: string;
 }
 
@@ -62,6 +63,7 @@ export function RightStudioPanel({
   onProviderChange,
   focusRequest = null,
   defaultTab,
+  renderOnboardingModal = true,
   className = "",
 }: RightStudioPanelProps) {
   const rightPanelTab = useEditorStore((s) => s.rightPanelTab);
@@ -171,6 +173,7 @@ export function RightStudioPanel({
             projectRoot={projectRoot}
             providerId={providerId ?? undefined}
             onProviderChange={(next) => onProviderChange?.(next)}
+            renderOnboardingModal={renderOnboardingModal}
           />
         </div>
 

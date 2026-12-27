@@ -30,7 +30,7 @@ export interface PreviewPanelProps {
   overlayDir?: string;
   writeOverlayFrame?: (
     filePath: string,
-    pngBase64: string
+    pngData: Uint8Array | string
   ) => void | Promise<void>;
   overlayFrameLimit?: number;
   onExported?: (outputPath: string) => void;

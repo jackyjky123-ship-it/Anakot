@@ -5,23 +5,33 @@ import {
   Download,
   FolderOpen,
   Loader2,
+  RotateCcw,
   X,
 } from "lucide-react";
 import { useEditorStore } from "../../store/useEditorStore";
 import type {
+  Clip,
   ExportProgress,
   ExportRequest,
   ExportStatus,
   ProjectManifest,
 } from "../../types/project";
+import { stripTypeOf } from "../../engine/sequencer";
 import { getTimelineDuration } from "../../engine/timelineOps";
 import {
+  cleanupExportOverlayDir,
+  createExportOverlayDir,
   exportVideo,
   onExportProgress,
   saveFileDialog,
+  writeOverlayFrameFile,
   type UnlistenFn,
 } from "../../lib/tauriBridge";
-import { drawMotionFrame, isClipOnHiddenTrack } from "./VideoStage";
+import {
+  drawMotionFrame,
+  isClipOnHiddenTrack,
+  resolveMotionSource,
+} from "./VideoStage";
 
 type ModalStatus = "idle" | ExportStatus;
 
@@ -35,14 +45,18 @@ export interface ExportModalProps {
   motionSources?: Record<string, string>;
   /** Explicit directory for the motion overlay PNG sequence. */
   overlayDir?: string;
+  /** Optional creator for unique project-scoped overlay directories. */
+  createOverlayDir?: (projectRoot: string, runId?: string) => Promise<string>;
   /**
    * Optional writer hook for the offscreen overlay PNG pass. Receives the
-   * frame path (`<overlayDir>/frame_%06d.png`) and base64 PNG data.
+   * frame path (`<overlayDir>/frame_%06d.png`) and raw PNG bytes (or base64).
    */
   writeOverlayFrame?: (
     filePath: string,
-    pngBase64: string
+    pngData: Uint8Array | string
   ) => void | Promise<void>;
+  /** Optional cleanup hook for temporary overlay directories. */
+  cleanupOverlayDir?: (overlayDir: string) => void | Promise<void>;
   overlayFrameLimit?: number;
   onExported?: (outputPath: string) => void;
 }
@@ -58,6 +72,7 @@ export interface OverlayPassResult {
   frames: OverlayFrameInfo[];
   skipped: boolean;
   reason: string | null;
+  error?: string | null;
   hasMotionClips: boolean;
 }
 
@@ -70,7 +85,7 @@ export interface GenerateOverlayFramesOptions {
   onFrameProgress?: (completed: number, total: number) => void;
   writeFrame?: (
     frame: OverlayFrameInfo,
-    pngBase64: string
+    pngData: Uint8Array
   ) => void | Promise<void>;
 }
 
@@ -113,10 +128,67 @@ function formatError(error: unknown): string {
   }
 }
 
+function collectVisibleMotionClips(
+  manifest: ProjectManifest,
+  clips: readonly Clip[] = manifest.clips,
+  parentHidden = false
+): Clip[] {
+  const result: Clip[] = [];
+  for (const clip of clips) {
+    if (!Number.isFinite(clip.duration) || clip.duration <= 0) continue;
+    const hidden = parentHidden || isClipOnHiddenTrack(clip, manifest);
+    if (hidden) continue;
+    const st = stripTypeOf(clip);
+    if (st === "motion" || clip.kind === "motion_gfx") {
+      result.push(clip);
+    } else if (st === "meta" && Array.isArray(clip.metaClips)) {
+      result.push(
+        ...collectVisibleMotionClips(manifest, clip.metaClips, hidden)
+      );
+    }
+  }
+  return result;
+}
+
+async function encodeCanvasToPngBytes(
+  canvas: HTMLCanvasElement
+): Promise<Uint8Array | null> {
+  if (typeof canvas.toBlob !== "function") {
+    return null;
+  }
+  const blob = await new Promise<Blob | null>((resolve) => {
+    try {
+      canvas.toBlob((result) => resolve(result), "image/png");
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!blob) return null;
+  if (typeof blob.arrayBuffer === "function") {
+    const buffer = await blob.arrayBuffer();
+    return buffer.byteLength > 0 ? new Uint8Array(buffer) : null;
+  }
+  if (typeof FileReader !== "undefined") {
+    const buffer = await new Promise<ArrayBuffer | null>((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () =>
+          resolve(reader.result instanceof ArrayBuffer ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsArrayBuffer(blob);
+      } catch {
+        resolve(null);
+      }
+    });
+    return buffer && buffer.byteLength > 0 ? new Uint8Array(buffer) : null;
+  }
+  return null;
+}
+
 /**
- * Offscreen Canvas2D pass that renders every motion_gfx frame as a PNG.
- * Gracefully reports `skipped: true` when Canvas2D / PNG encoding is not
- * available (for example in jsdom tests).
+ * Offscreen Canvas2D pass that renders every motion_gfx frame as a PNG via
+ * async `canvas.toBlob` and streams raw bytes directly to disk without
+ * accumulating base64 frames in memory.
  */
 export async function generateMotionOverlayFrames(
   options: GenerateOverlayFramesOptions
@@ -129,16 +201,29 @@ export async function generateMotionOverlayFrames(
     shouldCancel,
     onFrameProgress,
   } = options;
-  const hasMotionClips = manifest.clips.some(
-    (clip) =>
-      clip.kind === "motion_gfx" && !isClipOnHiddenTrack(clip, manifest)
-  );
+  const visibleMotionClips = collectVisibleMotionClips(manifest);
+  const hasMotionClips = visibleMotionClips.length > 0;
   if (!hasMotionClips) {
     return {
       frames: [],
       skipped: false,
       reason: "No motion graphics clips",
+      error: null,
       hasMotionClips: false,
+    };
+  }
+
+  const missingSources = visibleMotionClips
+    .filter((clip) => !resolveMotionSource(clip, motionSources, manifest))
+    .map((clip) => clip.motionModule || clip.name || clip.id);
+  if (missingSources.length > 0) {
+    const message = `Missing motion module source for: ${missingSources.join(", ")}`;
+    return {
+      frames: [],
+      skipped: false,
+      reason: message,
+      error: message,
+      hasMotionClips: true,
     };
   }
 
@@ -148,6 +233,7 @@ export async function generateMotionOverlayFrames(
       frames: [],
       skipped: true,
       reason: "Timeline has no duration",
+      error: "Timeline has no duration for motion overlays.",
       hasMotionClips: true,
     };
   }
@@ -160,6 +246,7 @@ export async function generateMotionOverlayFrames(
       frames: [],
       skipped: true,
       reason: "Canvas unavailable",
+      error: "Canvas is unavailable for rendering motion overlays.",
       hasMotionClips: true,
     };
   }
@@ -183,6 +270,7 @@ export async function generateMotionOverlayFrames(
       frames: [],
       skipped: true,
       reason: "Canvas unavailable",
+      error: "Canvas could not be created for motion overlays.",
       hasMotionClips: true,
     };
   }
@@ -198,6 +286,7 @@ export async function generateMotionOverlayFrames(
       frames: [],
       skipped: true,
       reason: "Canvas 2D unavailable",
+      error: "Canvas 2D context is unavailable for rendering motion overlays.",
       hasMotionClips: true,
     };
   }
@@ -205,11 +294,12 @@ export async function generateMotionOverlayFrames(
   const fps =
     Number.isFinite(manifest.fps) && manifest.fps > 0 ? manifest.fps : 30;
   const totalFrames = Math.max(1, Math.ceil(duration * fps));
-  const limit =
+  const explicitLimit =
     Number.isFinite(options.maxFrames) && (options.maxFrames ?? 0) > 0
       ? Math.floor(options.maxFrames as number)
-      : 3600;
-  const frameCount = Math.min(totalFrames, limit);
+      : null;
+  const frameCount =
+    explicitLimit !== null ? Math.min(totalFrames, explicitLimit) : totalFrames;
   const frames: OverlayFrameInfo[] = [];
 
   for (let index = 0; index < frameCount; index += 1) {
@@ -218,13 +308,15 @@ export async function generateMotionOverlayFrames(
         frames,
         skipped: true,
         reason: "Export cancelled",
+        error: null,
         hasMotionClips: true,
       };
     }
 
     const time = index / fps;
+    let diagnostics: ReturnType<typeof drawMotionFrame> = [];
     try {
-      drawMotionFrame({
+      diagnostics = drawMotionFrame({
         ctx,
         manifest,
         time,
@@ -233,26 +325,46 @@ export async function generateMotionOverlayFrames(
         height,
         drawPlaceholders: false,
       });
-    } catch {
-      // Draw failures still fall through to a transparent frame.
-    }
-
-    let dataUrl = "";
-    try {
-      dataUrl = canvas.toDataURL("image/png");
-    } catch {
+    } catch (drawError) {
+      const msg = `Motion frame render failed at ${time.toFixed(2)}s: ${formatError(drawError)}`;
       return {
         frames,
-        skipped: true,
-        reason: "PNG encoding unavailable",
+        skipped: false,
+        reason: msg,
+        error: msg,
         hasMotionClips: true,
       };
     }
-    if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) {
+
+    const failedDiag = diagnostics.find((diag) => !diag.ok && diag.error);
+    if (failedDiag) {
+      const msg = `Motion graphics error (${failedDiag.modulePath || failedDiag.clipName}): ${failedDiag.error}`;
+      return {
+        frames,
+        skipped: false,
+        reason: msg,
+        error: msg,
+        hasMotionClips: true,
+      };
+    }
+
+    const pngBytes = await encodeCanvasToPngBytes(canvas);
+    if (shouldCancel?.()) {
       return {
         frames,
         skipped: true,
-        reason: "PNG encoding unavailable",
+        reason: "Export cancelled",
+        error: null,
+        hasMotionClips: true,
+      };
+    }
+    if (!pngBytes || pngBytes.byteLength === 0) {
+      const msg = "PNG encoding unavailable (canvas.toBlob returned empty data).";
+      return {
+        frames,
+        skipped: true,
+        reason: msg,
+        error: msg,
         hasMotionClips: true,
       };
     }
@@ -265,9 +377,7 @@ export async function generateMotionOverlayFrames(
       path: joinPath(overlayDir, fileName),
     };
     if (writeFrame) {
-      const commaIndex = dataUrl.indexOf(",");
-      const base64 = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
-      await writeFrame(frame, base64);
+      await writeFrame(frame, pngBytes);
     }
     frames.push(frame);
     onFrameProgress?.(index + 1, frameCount);
@@ -278,7 +388,7 @@ export async function generateMotionOverlayFrames(
     });
   }
 
-  return { frames, skipped: false, reason: null, hasMotionClips: true };
+  return { frames, skipped: false, reason: null, error: null, hasMotionClips: true };
 }
 
 const statusLabels: Record<ModalStatus, string> = {
@@ -296,7 +406,9 @@ export function ExportModal({
   projectRoot: projectRootProp,
   motionSources,
   overlayDir,
+  createOverlayDir,
   writeOverlayFrame,
+  cleanupOverlayDir,
   overlayFrameLimit,
   onExported,
 }: ExportModalProps) {
@@ -593,68 +705,84 @@ export function ExportModal({
     });
 
     const root = projectRoot.trim() || manifest.rootDir || "";
-    let requestOverlayDir: string | undefined = overlayDir?.trim() || undefined;
+    const effectiveCreateOverlayDir = createOverlayDir ?? createExportOverlayDir;
+    const effectiveWriteOverlayFrame = writeOverlayFrame ?? writeOverlayFrameFile;
+    const effectiveCleanupOverlayDir =
+      cleanupOverlayDir ?? cleanupExportOverlayDir;
+    let requestOverlayDir: string | undefined = undefined;
+    let createdOverlayDir: string | null = null;
+    let effectiveIncludeMotionOverlays = false;
 
     try {
-      if (includeMotionOverlays) {
-        const hasMotion = manifest.clips.some(
-          (clip) =>
-            clip.kind === "motion_gfx" && !isClipOnHiddenTrack(clip, manifest)
-        );
-        if (hasMotion && duration > 0) {
-          if (!writeOverlayFrame) {
-            // Avoid blocking the main thread encoding full-HD PNGs that have
-            // no disk writer configured; let FFmpeg encode video/audio directly.
-            setOverlayNote(
-              overlayDir?.trim()
-                ? "Using pre-rendered motion overlay directory"
-                : "Overlay PNG pass skipped (direct FFmpeg video/audio export)"
+      const hasVisibleMotion = collectVisibleMotionClips(manifest).length > 0;
+      if (includeMotionOverlays && hasVisibleMotion && duration > 0) {
+        let effectiveDir = overlayDir?.trim() || "";
+        if (!effectiveDir) {
+          if (!root) {
+            throw new Error(
+              "A project folder is required to render motion graphics overlays."
             );
-          } else {
-            const effectiveDir =
-              overlayDir?.trim() ||
-              (root
-                ? `${root.replace(/[\\/]+$/, "")}/.anakot_overlays/export_${Date.now()}`
-                : "overlays");
-            const pass = await generateMotionOverlayFrames({
-              manifest,
-              motionSources,
-              overlayDir: effectiveDir,
-              maxFrames: overlayFrameLimit,
-              shouldCancel: () =>
-                runId !== runIdRef.current || !mountedRef.current,
-              onFrameProgress: (done, total) => {
-                if (runId !== runIdRef.current || !mountedRef.current) return;
-                setProgress({
-                  percent: Math.round((done / Math.max(1, total)) * 20),
-                  currentTimeSec: 0,
-                  totalDurationSec: duration,
-                  status: "preparing",
-                  message: `Rendering motion overlay ${done}/${total}…`,
-                });
-              },
-              writeFrame: async (frame, pngBase64) => {
-                await writeOverlayFrame(frame.path, pngBase64);
-              },
-            });
-            if (runId !== runIdRef.current) return;
-
-            if (pass.skipped) {
-              setOverlayNote(
-                `Overlay PNG pass skipped: ${pass.reason ?? "Canvas unavailable"}`
-              );
-            } else if (pass.frames.length > 0) {
-              setOverlayNote(
-                `${pass.frames.length} motion overlay frame${
-                  pass.frames.length === 1 ? "" : "s"
-                } rendered`
-              );
-              requestOverlayDir = overlayDir?.trim() || effectiveDir;
-            }
           }
+          createdOverlayDir = await effectiveCreateOverlayDir(
+            root,
+            `export_${Date.now()}_${runId}`
+          );
+          effectiveDir = createdOverlayDir;
         }
+
+        const pass = await generateMotionOverlayFrames({
+          manifest,
+          motionSources,
+          overlayDir: effectiveDir,
+          maxFrames: overlayFrameLimit,
+          shouldCancel: () =>
+            runId !== runIdRef.current || !mountedRef.current,
+          onFrameProgress: (done, total) => {
+            if (runId !== runIdRef.current || !mountedRef.current) return;
+            setProgress({
+              percent: Math.round((done / Math.max(1, total)) * 20),
+              currentTimeSec: 0,
+              totalDurationSec: duration,
+              status: "preparing",
+              message: `Rendering motion overlay ${done}/${total}…`,
+            });
+          },
+          writeFrame: async (frame, pngBytes) => {
+            await effectiveWriteOverlayFrame(frame.path, pngBytes);
+          },
+        });
+        if (runId !== runIdRef.current || !mountedRef.current) return;
+
+        if (pass.error || pass.skipped || pass.frames.length === 0) {
+          const failureMessage =
+            pass.error ||
+            pass.reason ||
+            "Motion graphics overlay pass failed (0 frames rendered).";
+          activeProgressRef.current = false;
+          terminalRef.current = "failed";
+          setStatus("failed");
+          setError(failureMessage);
+          setOverlayNote(`Overlay render failed: ${failureMessage}`);
+          setProgress({
+            percent: 0,
+            currentTimeSec: 0,
+            totalDurationSec: duration,
+            status: "failed",
+            message: failureMessage,
+          });
+          return;
+        }
+
+        setOverlayNote(
+          `${pass.frames.length} motion overlay frame${
+            pass.frames.length === 1 ? "" : "s"
+          } rendered`
+        );
+        requestOverlayDir = effectiveDir;
+        effectiveIncludeMotionOverlays = true;
       } else {
         requestOverlayDir = undefined;
+        effectiveIncludeMotionOverlays = false;
       }
 
       if (runId !== runIdRef.current) return;
@@ -677,7 +805,7 @@ export function ExportModal({
         manifest,
         outputPath: targetPath,
         ...(requestOverlayDir ? { overlayDir: requestOverlayDir } : {}),
-        includeMotionOverlays,
+        includeMotionOverlays: effectiveIncludeMotionOverlays,
         ...(crfValue !== undefined ? { crf: crfValue } : {}),
       };
 
@@ -717,6 +845,14 @@ export function ExportModal({
         status: "failed",
         message,
       }));
+    } finally {
+      if (createdOverlayDir) {
+        try {
+          await effectiveCleanupOverlayDir(createdOverlayDir);
+        } catch {
+          // Ignore temporary overlay cleanup failures.
+        }
+      }
     }
   };
 
@@ -966,7 +1102,7 @@ export function ExportModal({
           {error ? (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-md border px-2.5 py-2"
+              className="flex flex-col gap-2 rounded-md border px-2.5 py-2"
               style={{
                 backgroundColor:
                   "color-mix(in srgb, var(--accent-danger) 12%, var(--bg-surface))",
@@ -974,12 +1110,28 @@ export function ExportModal({
                 color: "var(--text-primary)",
               }}
             >
-              <AlertTriangle
-                className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                style={{ color: "var(--accent-danger)" }}
-                aria-hidden="true"
-              />
-              <span className="min-w-0 break-words">{error}</span>
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--accent-danger)" }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 break-words">{error}</span>
+              </div>
+              {!isExporting ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleExport();
+                    }}
+                    className="glass-pill inline-flex h-6 items-center gap-1 rounded-[var(--radius-sm)] px-2 text-[11px] font-semibold text-[var(--text-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    Retry
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

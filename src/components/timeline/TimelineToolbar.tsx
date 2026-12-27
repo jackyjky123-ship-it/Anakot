@@ -1,4 +1,5 @@
 import {
+  BoxSelect,
   Copy,
   Flag,
   Magnet,
@@ -85,6 +86,7 @@ export function TimelineToolbar({
   const hasSelection = selectedClipIds.length > 0;
   const isSelectTool = toolMode === "select";
   const isRazorTool = toolMode === "split" || toolMode === "blade";
+  const isBoxSelectTool = toolMode === "box_select";
   const fps =
     manifest && Number.isFinite(manifest.fps) && manifest.fps > 0
       ? manifest.fps
@@ -171,6 +173,22 @@ export function TimelineToolbar({
           >
             <Scissors className="h-3 w-3" aria-hidden="true" />
             <span>Razor</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Select Object tool"
+            aria-pressed={isBoxSelectTool}
+            title="Select Object marquee tool (O)"
+            onClick={() => setToolMode("box_select")}
+            className={[
+              "inline-flex h-5 items-center gap-1 rounded-[2px] px-1.5 text-[10.5px] font-medium transition-colors",
+              isBoxSelectTool
+                ? "glass-pill-active"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+            ].join(" ")}
+          >
+            <BoxSelect className="h-3 w-3" aria-hidden="true" />
+            <span>Select Object</span>
           </button>
         </div>
 

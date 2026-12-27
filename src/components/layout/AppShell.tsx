@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OnboardingPreferencesModal } from "../chat/OnboardingPreferencesModal";
 import { RightStudioPanel } from "../chat/RightStudioPanel";
 import { LeftAssetsRail } from "../media/LeftAssetsRail";
 import { ExportModal } from "../preview/ExportModal";
@@ -11,10 +12,13 @@ import { PanelResizer } from "./PanelResizer";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
 import {
+  cleanupExportOverlayDir,
+  createExportOverlayDir,
   createProject,
   openFileDialog,
   openProject,
   saveProject,
+  writeOverlayFrameFile,
 } from "../../lib/tauriBridge";
 import { useAgentActivitySync } from "../../hooks/useAgentActivitySync";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
@@ -122,6 +126,29 @@ export function AppShell() {
   const rightPanelOpenNonce = useEditorStore(
     (state) => state.rightPanelOpenNonce
   );
+  const projectPreferences = useEditorStore(
+    (state) => state.projectPreferences
+  );
+  const onboardingModalOpen = useEditorStore(
+    (state) => state.onboardingModalOpen
+  );
+  const onboardingTriggerSource = useEditorStore(
+    (state) => state.onboardingTriggerSource
+  );
+  const loadProjectPreferences = useEditorStore(
+    (state) => state.loadProjectPreferences
+  );
+  const saveProjectPreferences = useEditorStore(
+    (state) => state.saveProjectPreferences
+  );
+  const closeOnboardingModal = useEditorStore(
+    (state) => state.closeOnboardingModal
+  );
+
+  useEffect(() => {
+    if (!manifest || isDemoManifest(manifest) || !projectRoot.trim()) return;
+    void loadProjectPreferences(projectRoot);
+  }, [manifest?.id, projectRoot, loadProjectPreferences, manifest]);
 
   useAgentActivitySync();
   const sync = useProjectSync();
@@ -408,6 +435,7 @@ export function AppShell() {
               providerId={providerId}
               onProviderChange={setProviderId}
               focusRequest={focusRequest}
+              renderOnboardingModal={false}
             />
           </aside>
         </div>
@@ -455,7 +483,28 @@ export function AppShell() {
         onClose={() => setExportOpen(false)}
         projectRoot={projectRoot}
         motionSources={motionSources}
+        createOverlayDir={createExportOverlayDir}
+        writeOverlayFrame={writeOverlayFrameFile}
+        cleanupOverlayDir={cleanupExportOverlayDir}
         onExported={(outputPath) => notify(`Exported ${outputPath}`)}
+      />
+
+      <OnboardingPreferencesModal
+        open={onboardingModalOpen}
+        initialVideoFormat={projectPreferences?.videoFormat}
+        initialVoiceoverMode={projectPreferences?.voiceoverMode}
+        triggerSource={onboardingTriggerSource}
+        onSave={async (prefs) => {
+          await saveProjectPreferences(prefs);
+          notify(
+            `Project set to ${prefs.videoFormat} with ${
+              prefs.voiceoverMode === "tts"
+                ? "Generated TTS"
+                : "User Voiceover"
+            }`
+          );
+        }}
+        onDismiss={closeOnboardingModal}
       />
 
       <SpeechModal

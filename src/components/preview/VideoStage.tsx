@@ -32,6 +32,12 @@ import { channelOfTrack } from "../../engine/normalizeManifest";
 import { getTimelineDuration, isClipLocked } from "../../engine/timelineOps";
 import { convertFileSrc } from "../../lib/tauriBridge";
 import type { ZoomMode } from "./TransportBar";
+import {
+  clientPointToCanvasPoint,
+  hitTestSelectObject,
+  isPointSelectionGesture,
+  type StageViewportRect,
+} from "./selectObjectGeometry";
 
 export { resolveMotionSource };
 
@@ -1062,10 +1068,14 @@ export function VideoStage({
   const storeProjectRoot = useEditorStore((state) => state.projectRoot);
   const resolvedProjectRoot = manifest?.rootDir || storeProjectRoot;
   const selectedClipIds = useEditorStore((state) => state.selectedClipIds);
+  const toolMode = useEditorStore((state) => state.toolMode);
   const selectClip = useEditorStore((state) => state.selectClip);
+  const clearSelection = useEditorStore((state) => state.clearSelection);
+  const setSelectedObject = useEditorStore((state) => state.setSelectedObject);
   const updateClipTransform = useEditorStore(
     (state) => state.updateClipTransform
   );
+  const isBoxSelectMode = toolMode === "box_select";
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1105,6 +1115,21 @@ export function VideoStage({
     move: (event: MouseEvent) => void;
     up: () => void;
   } | null>(null);
+  const marqueeRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    currentClientX: number;
+    currentClientY: number;
+    stageRect: StageViewportRect;
+    mode: "pointer" | "mouse";
+  } | null>(null);
+  const marqueeListenersRef = useRef<{
+    move: (event: MouseEvent) => void;
+    up: (event: MouseEvent) => void;
+    cancel: () => void;
+    keyDown: (event: KeyboardEvent) => void;
+    mode: "pointer" | "mouse";
+  } | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [canvasAvailable, setCanvasAvailable] = useState(true);
@@ -1116,6 +1141,12 @@ export function VideoStage({
   }, [canvasAvailable, onCanvasAvailabilityChange]);
   const [dragging, setDragging] = useState(false);
   const [scaling, setScaling] = useState(false);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const [previewTransform, setPreviewTransform] = useState<{
     clipId: string;
     x?: number;
@@ -1713,6 +1744,198 @@ export function VideoStage({
     scaleListenersRef.current = null;
   };
 
+  const detachMarqueeListeners = () => {
+    const listeners = marqueeListenersRef.current;
+    if (!listeners || typeof window === "undefined") {
+      marqueeListenersRef.current = null;
+      return;
+    }
+    try {
+      if (listeners.mode === "pointer") {
+        window.removeEventListener("pointermove", listeners.move);
+        window.removeEventListener("pointerup", listeners.up);
+        window.removeEventListener("pointercancel", listeners.cancel);
+      } else {
+        window.removeEventListener("mousemove", listeners.move);
+        window.removeEventListener("mouseup", listeners.up);
+      }
+      window.removeEventListener("keydown", listeners.keyDown);
+    } catch {
+      // ignore
+    }
+    marqueeListenersRef.current = null;
+  };
+
+  const cancelMarquee = () => {
+    marqueeRef.current = null;
+    setMarqueeBox(null);
+    detachMarqueeListeners();
+  };
+
+  const updateMarqueeMove = (rawClientX: number, rawClientY: number) => {
+    const m = marqueeRef.current;
+    if (!m) return;
+    const clientX = Number.isFinite(rawClientX) ? rawClientX : m.currentClientX;
+    const clientY = Number.isFinite(rawClientY) ? rawClientY : m.currentClientY;
+    m.currentClientX = clientX;
+    m.currentClientY = clientY;
+    const { left, top, width, height } = m.stageRect;
+    const clampX = (v: number) =>
+      width > 0 ? clamp(v - left, 0, width) : Math.max(0, v - left);
+    const clampY = (v: number) =>
+      height > 0 ? clamp(v - top, 0, height) : Math.max(0, v - top);
+    const x1 = clampX(m.startClientX);
+    const y1 = clampY(m.startClientY);
+    const x2 = clampX(clientX);
+    const y2 = clampY(clientY);
+    setMarqueeBox({
+      left: Math.min(x1, x2),
+      top: Math.min(y1, y2),
+      width: Math.abs(x2 - x1),
+      height: Math.abs(y2 - y1),
+    });
+  };
+
+  const finishMarquee = (rawClientX?: number, rawClientY?: number) => {
+    const m = marqueeRef.current;
+    marqueeRef.current = null;
+    setMarqueeBox(null);
+    detachMarqueeListeners();
+    if (!m || !manifest) return;
+
+    const endClientX =
+      typeof rawClientX === "number" && Number.isFinite(rawClientX)
+        ? rawClientX
+        : m.currentClientX;
+    const endClientY =
+      typeof rawClientY === "number" && Number.isFinite(rawClientY)
+        ? rawClientY
+        : m.currentClientY;
+
+    const startCanvas = clientPointToCanvasPoint(
+      m.startClientX,
+      m.startClientY,
+      m.stageRect,
+      effectiveWidth,
+      effectiveHeight
+    );
+    const endCanvas = clientPointToCanvasPoint(
+      endClientX,
+      endClientY,
+      m.stageRect,
+      effectiveWidth,
+      effectiveHeight
+    );
+    const isPoint = isPointSelectionGesture(
+      { x: m.startClientX, y: m.startClientY },
+      { x: endClientX, y: endClientY }
+    );
+    const hit = hitTestSelectObject(
+      manifest,
+      currentTime,
+      effectiveWidth,
+      effectiveHeight,
+      { start: startCanvas, end: endCanvas, isPoint }
+    );
+    if (hit) {
+      selectClip(hit.clipId);
+      setSelectedObject(hit);
+    } else {
+      clearSelection();
+    }
+  };
+
+  const startMarquee = (
+    rawClientX: number,
+    rawClientY: number,
+    element: HTMLCanvasElement,
+    mode: "pointer" | "mouse",
+    pointerId?: number
+  ) => {
+    if (!manifest) return;
+    let stageRect: StageViewportRect = {
+      left: 0,
+      top: 0,
+      width: effectiveWidth,
+      height: effectiveHeight,
+    };
+    try {
+      const measured = element.getBoundingClientRect();
+      if (measured.width > 0 && measured.height > 0) {
+        stageRect = {
+          left: measured.left,
+          top: measured.top,
+          width: measured.width,
+          height: measured.height,
+        };
+      }
+    } catch {
+      // fallback to logical dimensions
+    }
+    const clientX = Number.isFinite(rawClientX) ? rawClientX : 0;
+    const clientY = Number.isFinite(rawClientY) ? rawClientY : 0;
+    if (marqueeListenersRef.current) detachMarqueeListeners();
+
+    marqueeRef.current = {
+      startClientX: clientX,
+      startClientY: clientY,
+      currentClientX: clientX,
+      currentClientY: clientY,
+      stageRect,
+      mode,
+    };
+    setMarqueeBox({
+      left: Math.max(0, clientX - stageRect.left),
+      top: Math.max(0, clientY - stageRect.top),
+      width: 0,
+      height: 0,
+    });
+
+    try {
+      if (
+        mode === "pointer" &&
+        typeof element.setPointerCapture === "function" &&
+        typeof pointerId === "number"
+      ) {
+        element.setPointerCapture(pointerId);
+      }
+    } catch {
+      // pointer capture is optional
+    }
+
+    if (
+      typeof window !== "undefined" &&
+      typeof window.addEventListener === "function"
+    ) {
+      const move = (nativeEvent: MouseEvent) => {
+        updateMarqueeMove(nativeEvent.clientX, nativeEvent.clientY);
+      };
+      const up = (nativeEvent: MouseEvent) => {
+        finishMarquee(nativeEvent.clientX, nativeEvent.clientY);
+      };
+      const cancel = () => {
+        cancelMarquee();
+      };
+      const keyDown = (nativeEvent: KeyboardEvent) => {
+        if (nativeEvent.key === "Escape") {
+          nativeEvent.preventDefault();
+          nativeEvent.stopPropagation();
+          cancelMarquee();
+        }
+      };
+      marqueeListenersRef.current = { move, up, cancel, keyDown, mode };
+      if (mode === "pointer") {
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", cancel);
+      } else {
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+      }
+      window.addEventListener("keydown", keyDown);
+    }
+  };
+
   const finishDrag = () => {
     const drag = dragRef.current;
     dragRef.current = null;
@@ -1742,8 +1965,15 @@ export function VideoStage({
     return () => {
       detachDragListeners();
       detachScaleListeners();
+      detachMarqueeListeners();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isBoxSelectMode && marqueeRef.current) {
+      cancelMarquee();
+    }
+  }, [isBoxSelectMode]);
 
   const startDrag = (
     rawClientX: number,
@@ -1842,23 +2072,45 @@ export function VideoStage({
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (isBoxSelectMode) {
+      startMarquee(
+        event.clientX,
+        event.clientY,
+        canvas,
+        "pointer",
+        event.pointerId
+      );
+      return;
+    }
     startDrag(event.clientX, event.clientY, canvas, "pointer", event.pointerId);
   };
 
   const handleMouseDown = (event: ReactMouseEvent<HTMLCanvasElement>) => {
     // Avoid starting a duplicate mouse drag when pointerdown already began one.
-    if (dragRef.current) return;
+    if (dragRef.current || marqueeRef.current) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (isBoxSelectMode) {
+      startMarquee(event.clientX, event.clientY, canvas, "mouse");
+      return;
+    }
     startDrag(event.clientX, event.clientY, canvas, "mouse");
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      updateMarqueeMove(event.clientX, event.clientY);
+      return;
+    }
     if (!dragRef.current) return;
     applyDragMove(event.clientX, event.clientY);
   };
 
   const handleMouseMove = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      updateMarqueeMove(event.clientX, event.clientY);
+      return;
+    }
     if (!dragRef.current) return;
     applyDragMove(event.clientX, event.clientY);
   };
@@ -1915,11 +2167,27 @@ export function VideoStage({
     window.addEventListener("pointercancel", handleUp);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      finishMarquee(event.clientX, event.clientY);
+      return;
+    }
     if (dragRef.current) finishDrag();
   };
 
-  const handleMouseUp = () => {
+  const handlePointerCancel = () => {
+    if (marqueeRef.current) {
+      cancelMarquee();
+      return;
+    }
+    if (dragRef.current) finishDrag();
+  };
+
+  const handleMouseUp = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (marqueeRef.current) {
+      finishMarquee(event.clientX, event.clientY);
+      return;
+    }
     if (dragRef.current) finishDrag();
   };
 
@@ -2177,27 +2445,49 @@ export function VideoStage({
           className="absolute inset-0 h-full w-full"
           style={{
             touchAction: "none",
-            cursor: selectedClipLocked
-              ? "not-allowed"
-              : selectedActiveClip || activeVisualClipsTopDown.length > 0
-                ? dragging
-                  ? "grabbing"
-                  : "grab"
-                : "default",
+            cursor: isBoxSelectMode
+              ? "crosshair"
+              : selectedClipLocked
+                ? "not-allowed"
+                : selectedActiveClip || activeVisualClipsTopDown.length > 0
+                  ? dragging
+                    ? "grabbing"
+                    : "grab"
+                  : "default",
           }}
           aria-label="Preview compositor canvas"
           data-testid="preview-canvas"
+          data-tool-mode={toolMode}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
         />
 
+        {/* Marquee selection rectangle for Select Object tool */}
+        {isBoxSelectMode && marqueeBox ? (
+          <div
+            data-testid="preview-marquee-box"
+            aria-hidden="true"
+            className="pointer-events-none absolute z-30 rounded-[2px]"
+            style={{
+              left: `${marqueeBox.left}px`,
+              top: `${marqueeBox.top}px`,
+              width: `${marqueeBox.width}px`,
+              height: `${marqueeBox.height}px`,
+              border: "1.5px solid var(--accent-crimson)",
+              backgroundColor:
+                "color-mix(in srgb, var(--accent-crimson) 18%, transparent)",
+            }}
+          />
+        ) : null}
+
         {/* Interactive corner scale handles positioned around the selected clip's transformed bounds */}
         {showOverlays &&
+        !isBoxSelectMode &&
         selectedActiveClip &&
         selectedClipDisplayTransform &&
         !selectedClipLocked &&

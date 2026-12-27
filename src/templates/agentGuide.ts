@@ -60,9 +60,13 @@ assets/a-cut/         Primary camera footage (A-Cut track)
 assets/b-cut/         B-roll footage (B-Cut track)
 assets/voice/         Voice-over / TTS audio (Voice track)
 assets/refs/          Reference videos for AI inspiration
-.ai-editor/           Agent metadata (this guide, caches, skill)
+.ai-editor/           Agent metadata (this guide, CONTEXT.md, CONVERSATION.md,
+                      preferences.json, attachments/, caches, skills)
 .ai-editor/skills/cutcode-video-editor/
                       Bundled AI video-editing skill (SKILL.md + references/)
+.ai-editor/skills/learned/
+                      User-approved project learned skills & templates (INDEX.md,
+                      <slug>.md, templates/, pending/)
 \`\`\`
 
 This guide is written to \`.ai-editor/AGENT_GUIDE.md\` when the project is created.
@@ -86,7 +90,32 @@ and load the relevant reference in
 - \`voiceover-tts.md\` — zero-leak Gemini 3.8 TTS voiceover CLI
   (\`"$ANAKOT_CLI_BIN" --tts-cli\`), script cleanup, Khmer/vocal tags, and
   placing generated speech onto the voice track.
+- \`learned-skills.md\` — reusing active learned skills under
+  \`.ai-editor/skills/learned/\` and staging pending workflow/template proposals.
 - \`troubleshooting.md\` — validation checklist and common error fixes.
+
+## Shared conversation, preferences, selected object & attachments
+
+- **Shared cross-provider history:** read \`.ai-editor/CONVERSATION.md\` alongside
+  \`.ai-editor/CONTEXT.md\`. Conversation turns can span Claude, Codex,
+  Antigravity, and OpenCode — continue prior plans and decisions unless the user
+  redirects (no provider-native resume flags required).
+- **Editorial preferences & onboarding:** obey \`## Editorial Preferences\` in
+  \`CONTEXT.md\` (16:9 → 1920×1080, 9:16 → 1080×1920; \`tts\` → generate narration
+  via zero-leak \`"$ANAKOT_CLI_BIN" --tts-cli\`; \`user\` → do not generate TTS,
+  leave narration to user recordings). When preferences are incomplete on first
+  footage drop or first prompt, ask for format and voiceover mode via a
+  \`cutcode-question\` block unless already specified.
+- **Selected object:** when \`## Selected Object\` appears in \`CONTEXT.md\`, treat
+  vague references ("this", "it", "this object") as targeting that clip id.
+- **Attached images:** inspect files listed under \`## Attached Images\`
+  (\`.ai-editor/attachments/*\`) directly with file/image tools.
+- **Learned skills:** consult active entries in \`## Learned Skills & Templates\`
+  (\`.ai-editor/skills/learned/INDEX.md\`) before inventing workflows. Stage new
+  reusable workflows/templates ONLY as pending JSON under
+  \`.ai-editor/skills/learned/pending/<runId>-<slug>.json\` (using
+  \`$ANAKOT_RUN_ID\`), never overwrite active learned files, remember pending
+  items are not active until accepted, and ask the user whether to save them.
 
 ## Editorial craft
 

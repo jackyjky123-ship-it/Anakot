@@ -110,8 +110,8 @@
 //!   triggers the extended pipeline in `has_extended_sequences`).
 
 use super::ffmpeg::{
-    build_audio_chain, detect_overlay_sequence, format_rate, format_sec, resolve_clip_path,
-    DEFAULT_EXPORT_CRF,
+    build_audio_chain, build_audio_segment_chain, build_master_audio_mix, detect_overlay_sequence,
+    format_rate, format_sec, probe_has_audio_cached, resolve_clip_path, DEFAULT_EXPORT_CRF,
 };
 use crate::models::project::{
     channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
@@ -119,7 +119,7 @@ use crate::models::project::{
     StripType, TextAlign, TextValign, Track, TrackKind, WipeTransition,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const BOUNDARY_EPSILON: f64 = 1e-9;
 /// Minimum duration (seconds) for a residual unconsumed strip window after
@@ -2162,17 +2162,24 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
             .then_with(|| a.clip.id.cmp(&b.clip.id))
     });
 
-    // 1. Input gathering in channel order.
+    // 1. Input gathering in channel order (probing and caching `has_audio` for
+    //    existing movie/sound sources so silent files never add invalid `[idx:a]`).
     let mut inputs: Vec<String> = Vec::new();
     let mut input_count = 0_usize;
     let mut input_index_by_clip: HashMap<String, usize> = HashMap::new();
+    let mut audio_probe_cache: HashMap<PathBuf, Option<bool>> = HashMap::new();
+    let mut clip_has_audio: HashSet<String> = HashSet::new();
 
     for meta in &ordered {
         let clip = meta.clip;
         if !has_source(clip) {
             continue;
         }
-        let audio_ok = audio_allowed(meta);
+        let audio_ok = audio_allowed(meta)
+            && probe_has_audio_cached(project_root, clip, &mut audio_probe_cache) != Some(false);
+        if audio_ok {
+            clip_has_audio.insert(clip.id.clone());
+        }
         let is_image = meta.strip_type == StripType::Image;
         let wants_input = match meta.strip_type {
             StripType::Movie => !meta.hidden || audio_ok,
@@ -2330,7 +2337,11 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
     }
 
     // 3b. Emit planned effect chains in channel order.
-    let mut speed_inputs: HashMap<String, f64> = HashMap::new();
+    struct PlannedSpeedAudio {
+        window: (f64, f64),
+        speed: f64,
+    }
+    let mut speed_audio_by_clip: HashMap<String, Vec<PlannedSpeedAudio>> = HashMap::new();
     for planned in &planned_effects {
         let meta = &ordered[planned.meta_idx];
         let input1_meta = &ordered[planned.input1_idx];
@@ -2362,7 +2373,17 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
                         .speed
                         .filter(|value| value.is_finite() && *value > 0.0)
                         .unwrap_or(1.0);
-                    speed_inputs.insert(input1_meta.clip.id.clone(), speed);
+                    let fx_start = safe_start(meta.clip);
+                    let fx_end = fx_start + safe_duration(meta.clip);
+                    if fx_end - fx_start > BOUNDARY_EPSILON {
+                        speed_audio_by_clip
+                            .entry(input1_meta.clip.id.clone())
+                            .or_default()
+                            .push(PlannedSpeedAudio {
+                                window: (fx_start, fx_end),
+                                speed,
+                            });
+                    }
                 }
             }
         }
@@ -2529,41 +2550,94 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
     }
 
     // 5. Audio: all sound strips and movie strips with audio, any channel.
+    //    Speed effects consume only their active timeline window (applying
+    //    `atempo` immediately after source trim/asetpts and trimming to the
+    //    effect duration before volume/fades/holds/adelay); original-speed
+    //    audio is kept only for unconsumed movie windows.
     let mut audio_labels: Vec<String> = Vec::new();
     let mut audio_index = 0_usize;
     for meta in &ordered {
         let clip = meta.clip;
-        if !audio_allowed(meta) {
+        if !clip_has_audio.contains(&clip.id) {
             continue;
         }
         let Some(&input_index) = input_index_by_clip.get(&clip.id) else {
             continue;
         };
-        let mut chain = build_audio_chain(input_index, clip);
-        if let Some(&speed) = speed_inputs.get(&clip.id) {
-            for factor in atempo_factors(speed) {
-                chain.push_str(&format!(",atempo={}", num(factor)));
+
+        if let Some(speed_effects) = speed_audio_by_clip.get(&clip.id) {
+            let clip_start = safe_start(clip);
+            let clip_end = clip_start + safe_duration(clip);
+            let consumed: Vec<(f64, f64)> = speed_effects
+                .iter()
+                .map(|effect| effect.window)
+                .collect();
+            let unconsumed = subtract_windows(clip_start, clip_end, &consumed);
+
+            // Collect all audio segments (unconsumed 1x + speed-effect windows)
+            // in deterministic chronological order.
+            let mut segments: Vec<((f64, f64), Option<f64>)> = Vec::new();
+            for win in unconsumed {
+                segments.push((win, None));
             }
+            for effect in speed_effects {
+                let win_start = effect.window.0.max(clip_start);
+                let win_end = effect.window.1.min(clip_end);
+                if win_end - win_start >= MIN_REMAINING_WINDOW {
+                    segments.push(((win_start, win_end), Some(effect.speed)));
+                }
+            }
+            segments.sort_by(|a, b| {
+                a.0 .0
+                    .total_cmp(&b.0 .0)
+                    .then_with(|| a.0 .1.total_cmp(&b.0 .1))
+            });
+
+            if segments.is_empty() {
+                continue;
+            }
+
+            let input_pads: Vec<String> = if segments.len() == 1 {
+                vec![format!("[{input_index}:a]")]
+            } else {
+                let labels: Vec<String> = (0..segments.len())
+                    .map(|_| graph.label("asrc"))
+                    .collect();
+                let outputs: String = labels
+                    .iter()
+                    .map(|label| format!("[{label}]"))
+                    .collect::<Vec<_>>()
+                    .join("");
+                graph.push(format!(
+                    "[{input_index}:a]asplit={}{}",
+                    segments.len(),
+                    outputs
+                ));
+                labels
+                    .into_iter()
+                    .map(|label| format!("[{label}]"))
+                    .collect()
+            };
+
+            for (pad, (win, speed)) in input_pads.iter().zip(segments) {
+                let chain = build_audio_segment_chain(pad, clip, Some(win), speed);
+                let label = format!("aud{audio_index}");
+                graph.push(format!("{chain}[{label}]"));
+                audio_labels.push(label);
+                audio_index += 1;
+            }
+        } else {
+            let chain = build_audio_chain(input_index, clip);
+            let label = format!("aud{audio_index}");
+            graph.push(format!("{chain}[{label}]"));
+            audio_labels.push(label);
+            audio_index += 1;
         }
-        let label = format!("aud{audio_index}");
-        graph.push(format!("{}[{}]", chain, label));
-        audio_labels.push(label);
-        audio_index += 1;
     }
 
     let has_audio_output = !audio_labels.is_empty();
-    if audio_labels.len() == 1 {
-        graph.push(format!("[{}]anull[aout]", audio_labels[0]));
-    } else if audio_labels.len() > 1 {
-        let mix_inputs: String = audio_labels
-            .iter()
-            .map(|label| format!("[{label}]"))
-            .collect::<Vec<_>>()
-            .join("");
-        graph.push(format!(
-            "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
-            audio_labels.len()
-        ));
+    if let Some(master_audio) = build_master_audio_mix(&audio_labels) {
+        graph.push(master_audio);
     }
 
     // 6. Output arguments (same tail as the legacy builder).

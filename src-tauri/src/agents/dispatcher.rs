@@ -15,11 +15,16 @@ use crate::models::agent::{
     AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AgentQuestion, AgentQuestionOption,
     AiProviderId,
 };
+use crate::project::workspace as project_workspace;
 
 use super::context_builder;
 use super::providers;
 use super::pty_manager;
 use super::skill;
+
+/// Environment variable set on child AI agent processes containing the active
+/// run id so agents can name staged learned-skill proposals deterministically.
+pub const RUN_ID_ENV: &str = "ANAKOT_RUN_ID";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -209,11 +214,19 @@ impl NdjsonParser {
             }
         }
 
-        // Errors first: some providers report errors as result/turn events.
+        // Errors first: some providers report errors as result/turn events or
+        // untyped error envelopes.
         if matches!(
             top_type,
-            "error" | "turn.failed" | "session.error" | "failed" | "exception"
-        ) {
+            "error" | "fatal" | "turn.failed" | "session.error" | "failed" | "exception"
+        ) || (top_type.is_empty()
+            && obj
+                .get("error")
+                .is_some_and(|err| !err.is_null() && err.as_bool() != Some(false)))
+            || (top_type != "tool_result"
+                && top_type != "result"
+                && obj.get("is_error").and_then(Value::as_bool) == Some(true))
+        {
             return self.error_event(Some(extract_error_text(obj)));
         }
         if top_type == "result" {
@@ -1336,18 +1349,22 @@ impl RunRegistry {
     }
 }
 
-/// Apply the studio's zero-leak voiceover environment to a child agent CLI.
+/// Apply the studio's zero-leak voiceover & run-scoped environment to a child
+/// agent CLI.
 ///
 /// `ANAKOT_CLI_BIN` points agents at the running anakot executable so they can
-/// call `"$ANAKOT_CLI_BIN" --tts-cli`; when the saved secrets file already
+/// call `"$ANAKOT_CLI_BIN" --tts-cli`; `ANAKOT_RUN_ID` exposes the current run
+/// id for staging learned-skill proposals; when the saved secrets file already
 /// holds a key, strip any inherited `GEMINI_API_KEY` so the agent cannot read
 /// it from its environment.
 fn configure_agent_environment(
     command: &mut Command,
     cli_bin: &Path,
+    run_id: &str,
     secrets_file_has_key: bool,
 ) {
     command.env("ANAKOT_CLI_BIN", cli_bin);
+    command.env(RUN_ID_ENV, run_id);
     command.env(crate::HEADLESS_CLI_ENV, "1");
     if secrets_file_has_key {
         command.env_remove(crate::tts::gemini_client::GEMINI_API_KEY_ENV);
@@ -1377,6 +1394,8 @@ where
 
     let resolved_root = resolve_project_workspace(&request.project_root);
     let project_root = resolved_root.as_path();
+    let history = project_workspace::read_agent_history(project_root).unwrap_or_default();
+    context_builder::write_conversation_file(project_root, &history)?;
     context_builder::write_context_file(project_root, &request)?;
     skill::ensure_project_skill_files(project_root).map_err(|err| {
         format!(
@@ -1385,7 +1404,7 @@ where
         )
     })?;
 
-    let prompt = skill::build_agent_prompt(&request.prompt);
+    let prompt = skill::build_agent_prompt_for_request(&request, &run_id);
     let args = providers::build_prompt_args_with_model(
         request.provider_id,
         &prompt,
@@ -1402,7 +1421,7 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_agent_environment(&mut command, &cli_bin, has_secrets_file_key);
+    configure_agent_environment(&mut command, &cli_bin, &run_id, has_secrets_file_key);
     pty_manager::configure_new_process_group(&mut command);
 
     let mut child = command.spawn().map_err(|err| {
@@ -1434,26 +1453,36 @@ where
     }
 
     let provider_id = request.provider_id;
-    let saw_terminal = Arc::new(AtomicBool::new(false));
+    // Serialized terminal-event gate: guarantees every run emits at most ONE
+    // terminal event (Completed | Error | Stopped) and zero late events after
+    // it, with strict ordering across stdout reader and exit waiter threads.
+    let terminal_emitted = Arc::new(Mutex::new(false));
     let on_event: Arc<dyn Fn(AgentChatEvent) + Send + Sync> = Arc::new(on_event);
     let emit: Arc<dyn Fn(AgentChatEvent) + Send + Sync> = {
         let on_event = Arc::clone(&on_event);
-        let saw_terminal = Arc::clone(&saw_terminal);
+        let terminal_emitted = Arc::clone(&terminal_emitted);
         Arc::new(move |event: AgentChatEvent| {
-            if matches!(
+            let is_terminal = matches!(
                 event.kind,
                 AgentChatEventKind::Completed
                     | AgentChatEventKind::Error
                     | AgentChatEventKind::Stopped
-            ) {
-                saw_terminal.store(true, Ordering::SeqCst);
+            );
+            let mut finished = lock(&terminal_emitted);
+            if *finished {
+                return;
+            }
+            if is_terminal {
+                *finished = true;
             }
             on_event(event);
         })
     };
 
+    let stdout_plain_buffer = Arc::new(Mutex::new(String::new()));
     let stdout_emit = Arc::clone(&emit);
     let stdout_run_id = run_id.clone();
+    let stdout_plain_ref = Arc::clone(&stdout_plain_buffer);
     let stdout_handle = std::thread::spawn(move || {
         let mut parser = NdjsonParser::new(stdout_run_id, provider_id);
         let mut reader = BufReader::new(stdout);
@@ -1464,6 +1493,18 @@ where
                 Ok(0) => break,
                 Ok(_) => {
                     let chunk = String::from_utf8_lossy(&frame);
+                    let trimmed = chunk.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('{') {
+                        let mut guard = lock(&stdout_plain_ref);
+                        let captured = guard.chars().count();
+                        if captured < 2048 {
+                            let remaining = 2048 - captured;
+                            if !guard.is_empty() {
+                                guard.push('\n');
+                            }
+                            guard.extend(trimmed.chars().take(remaining));
+                        }
+                    }
                     for event in parser.push_chunk(chunk.as_ref()) {
                         stdout_emit(event);
                     }
@@ -1533,54 +1574,54 @@ where
                 timestamp: now_timestamp(),
             });
         } else {
-            let already_terminal = saw_terminal.load(Ordering::SeqCst);
-            if !already_terminal {
-                match status {
-                    Some(exit_status) if !exit_status.success() => {
-                        let stderr_text = lock(&stderr_buffer).trim().to_string();
-                        let text = if stderr_text.is_empty() {
-                            format!(
-                                "{} exited with status {exit_status}",
-                                providers::display_name(provider_id)
-                            )
-                        } else {
-                            truncate(stderr_text, 1000)
-                        };
-                        emit(AgentChatEvent {
-                            run_id: waiter_run_id.clone(),
-                            provider_id,
-                            kind: AgentChatEventKind::Error,
-                            text: Some(text),
-                            tool_name: None,
-                            file_path: None,
-                            questions: None,
-                            timestamp: now_timestamp(),
-                        });
-                    }
-                    Some(_) => {
-                        emit(AgentChatEvent {
-                            run_id: waiter_run_id.clone(),
-                            provider_id,
-                            kind: AgentChatEventKind::Completed,
-                            text: Some("Completed".to_string()),
-                            tool_name: None,
-                            file_path: None,
-                            questions: None,
-                            timestamp: now_timestamp(),
-                        });
-                    }
-                    None => {
-                        emit(AgentChatEvent {
-                            run_id: waiter_run_id.clone(),
-                            provider_id,
-                            kind: AgentChatEventKind::Error,
-                            text: Some("Agent process terminated unexpectedly".to_string()),
-                            tool_name: None,
-                            file_path: None,
-                            questions: None,
-                            timestamp: now_timestamp(),
-                        });
-                    }
+            match status {
+                Some(exit_status) if !exit_status.success() => {
+                    let stderr_text = lock(&stderr_buffer).trim().to_string();
+                    let stdout_plain = lock(&stdout_plain_buffer).trim().to_string();
+                    let text = if !stderr_text.is_empty() {
+                        truncate(stderr_text, 1000)
+                    } else if !stdout_plain.is_empty() {
+                        truncate(stdout_plain, 1000)
+                    } else {
+                        format!(
+                            "{} exited with status {exit_status}",
+                            providers::display_name(provider_id)
+                        )
+                    };
+                    emit(AgentChatEvent {
+                        run_id: waiter_run_id.clone(),
+                        provider_id,
+                        kind: AgentChatEventKind::Error,
+                        text: Some(text),
+                        tool_name: None,
+                        file_path: None,
+                        questions: None,
+                        timestamp: now_timestamp(),
+                    });
+                }
+                Some(_) => {
+                    emit(AgentChatEvent {
+                        run_id: waiter_run_id.clone(),
+                        provider_id,
+                        kind: AgentChatEventKind::Completed,
+                        text: Some("Completed".to_string()),
+                        tool_name: None,
+                        file_path: None,
+                        questions: None,
+                        timestamp: now_timestamp(),
+                    });
+                }
+                None => {
+                    emit(AgentChatEvent {
+                        run_id: waiter_run_id.clone(),
+                        provider_id,
+                        kind: AgentChatEventKind::Error,
+                        text: Some("Agent process terminated unexpectedly".to_string()),
+                        tool_name: None,
+                        file_path: None,
+                        questions: None,
+                        timestamp: now_timestamp(),
+                    });
                 }
             }
         }
@@ -1641,6 +1682,8 @@ mod tests {
             custom_binary_path,
             model: None,
             pty_session_id: None,
+            images: None,
+            selected_object: None,
         }
     }
 
@@ -2377,7 +2420,7 @@ mod tests {
             crate::tts::gemini_client::GEMINI_API_KEY_ENV,
             "AIzaSyCHILD_MUST_NOT_SEE_ME",
         );
-        configure_agent_environment(&mut command, cli_bin, true);
+        configure_agent_environment(&mut command, cli_bin, "run-env-1", true);
 
         let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = command
             .get_envs()
@@ -2386,6 +2429,10 @@ mod tests {
         assert_eq!(
             envs.get(std::ffi::OsStr::new("ANAKOT_CLI_BIN")),
             Some(&Some(cli_bin.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(RUN_ID_ENV)),
+            Some(&Some(std::ffi::OsString::from("run-env-1")))
         );
         assert_eq!(
             envs.get(std::ffi::OsStr::new(crate::HEADLESS_CLI_ENV)),
@@ -2408,7 +2455,7 @@ mod tests {
             crate::tts::gemini_client::GEMINI_API_KEY_ENV,
             "AIzaSyENV_ONLY_KEY",
         );
-        configure_agent_environment(&mut command, cli_bin, false);
+        configure_agent_environment(&mut command, cli_bin, "run-env-2", false);
 
         let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = command
             .get_envs()
@@ -2417,6 +2464,10 @@ mod tests {
         assert_eq!(
             envs.get(std::ffi::OsStr::new("ANAKOT_CLI_BIN")),
             Some(&Some(cli_bin.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(RUN_ID_ENV)),
+            Some(&Some(std::ffi::OsString::from("run-env-2")))
         );
         assert_eq!(
             envs.get(std::ffi::OsStr::new(crate::HEADLESS_CLI_ENV)),
@@ -2438,14 +2489,169 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command
             .arg("-c")
-            .arg("printf '%s|%s' \"$ANAKOT_CLI_BIN\" \"${GEMINI_API_KEY:-UNSET}\"")
+            .arg("printf '%s|%s|%s' \"$ANAKOT_CLI_BIN\" \"$ANAKOT_RUN_ID\" \"${GEMINI_API_KEY:-UNSET}\"")
             .env(crate::tts::gemini_client::GEMINI_API_KEY_ENV, secret);
-        configure_agent_environment(&mut command, cli_bin, true);
+        configure_agent_environment(&mut command, cli_bin, "run-child-7", true);
 
         let output = command.output().expect("child shell should run");
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(stdout, "/usr/local/bin/anakot|UNSET");
+        assert_eq!(stdout, "/usr/local/bin/anakot|run-child-7|UNSET");
         assert!(!stdout.contains(secret));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_emits_strictly_one_terminal_event_and_drops_late_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("noisy-terminal-claude");
+        // Emits Error, then a duplicate Completed, then a late Delta.
+        make_executable_script(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\"}'\n",
+                "printf '%s\\n' '{\"type\":\"error\",\"error\":{\"message\":\"Fatal parser error\"}}'\n",
+                "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Should be dropped\"}'\n",
+                "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Late delta\"}]}}'\n",
+                "exit 1\n",
+            ),
+        );
+
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        spawn_agent_run(request, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.contains("run-test") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!registry.contains("run-test"));
+
+        let events: Vec<AgentChatEvent> = rx.try_iter().collect();
+        let terminal_events: Vec<&AgentChatEvent> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    AgentChatEventKind::Completed
+                        | AgentChatEventKind::Error
+                        | AgentChatEventKind::Stopped
+                )
+            })
+            .collect();
+        assert_eq!(
+            terminal_events.len(),
+            1,
+            "expected exactly one terminal event, got {events:?}"
+        );
+        assert_eq!(terminal_events[0].kind, AgentChatEventKind::Error);
+        assert_eq!(
+            events.last().map(|e| e.kind),
+            Some(AgentChatEventKind::Error),
+            "no late events may follow terminal event: {events:?}"
+        );
+        assert!(terminal_events[0]
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Fatal parser error"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_empty_stdout_exit_zero_emits_single_completed_event() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("silent-claude");
+        make_executable_script(&script, "#!/bin/sh\nexit 0\n");
+
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        spawn_agent_run(request, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.contains("run-test") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let events: Vec<AgentChatEvent> = rx.try_iter().collect();
+        assert_eq!(kinds(&events), vec![AgentChatEventKind::Completed]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_writes_conversation_md_and_exposes_run_id_env() {
+        use crate::models::agent::{AgentHistoryEntry, AgentHistoryRole};
+
+        let temp = tempfile::tempdir().unwrap();
+        project_workspace::append_agent_history(
+            temp.path(),
+            AgentHistoryEntry {
+                id: "h-1".to_string(),
+                run_id: Some("run-prev".to_string()),
+                role: AgentHistoryRole::User,
+                content: "Keep the pacing punchy for 9:16".to_string(),
+                provider_id: Some(AiProviderId::OpenCode),
+                model: Some("anthropic/claude-sonnet-4-5".to_string()),
+                status: None,
+                error: None,
+                images: None,
+                selected_object: None,
+                reference_video_name: None,
+                timestamp: "2026-12-27T00:00:00Z".to_string(),
+            },
+        )
+        .unwrap();
+
+        let env_capture = temp.path().join("captured-run-id.txt");
+        let script = temp.path().join("env-claude");
+        make_executable_script(
+            &script,
+            &format!(
+                "#!/bin/sh\nprintf '%s' \"$ANAKOT_RUN_ID\" > '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"result\":\"OK\"}}'\n",
+                env_capture.display()
+            ),
+        );
+
+        let registry = Arc::new(RunRegistry::new());
+        let request = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(script.to_string_lossy().into_owned()),
+        );
+        spawn_agent_run(request, &registry, |_| {}).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.contains("run-test") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(&env_capture).unwrap(), "run-test");
+        let conv = std::fs::read_to_string(temp.path().join(".ai-editor/CONVERSATION.md")).unwrap();
+        assert!(conv.contains("Keep the pacing punchy for 9:16"));
+        assert!(conv.contains("opencode / anthropic/claude-sonnet-4-5"));
+    }
+
+    #[test]
+    fn parser_detects_untyped_json_error_envelopes() {
+        let mut parser = NdjsonParser::new("run-err", AiProviderId::OpenCode);
+        let events = parser.push_chunk("{\"error\":{\"message\":\"Authentication expired\"}}\n");
+        assert_eq!(kinds(&events), vec![AgentChatEventKind::Error]);
+        assert!(events[0]
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Authentication expired"));
     }
 }

@@ -9,12 +9,13 @@
 //!   faded, delayed to their timeline positions, resampled and mixed.
 
 use crate::export::ExportError;
-use crate::media::probe::{probe_media, ProbeInfo};
-use crate::export::filter_graph::{build_extended_export_args, connected_group_id};
+use crate::export::filter_graph::{atempo_factors, build_extended_export_args, connected_group_id};
+use crate::media::probe::probe_media;
 use crate::models::project::{
     infer_strip_type, Clip, ExportProgress, ExportRequest, ExportStatus, ProjectManifest,
     StripFilter, StripModifier, StripModifierType, StripType, TrackKind,
 };
+use crate::project::workspace;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -27,6 +28,12 @@ pub const DEFAULT_EXPORT_CRF: u8 = 20;
 pub const EMPTY_TIMELINE_DURATION: f64 = 1.0;
 /// Overlay PNG sequence filename pattern relative to `overlay_dir`.
 pub const OVERLAY_FRAME_PATTERN: &str = "frame_%06d.png";
+/// Master audio sample-rate / format normalization applied to exported audio.
+pub(super) const MASTER_AUDIO_RESAMPLE: &str =
+    "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+/// Master lookahead limiter preventing clipping when summing overlapping tracks.
+pub(super) const MASTER_AUDIO_LIMITER: &str =
+    "alimiter=limit=0.95:level=false:attack=5:release=50";
 
 pub(super) fn format_sec(value: f64) -> String {
     if value.is_finite() {
@@ -52,19 +59,22 @@ fn format_volume(value: f64) -> String {
     }
 }
 
-/// Inspect `dir` for an existing numbered PNG sequence and return its input
-/// pattern (e.g. `frame_%06d.png`) plus the first frame number. Falls back to
-/// [`OVERLAY_FRAME_PATTERN`] starting at 0 when the directory is missing or
-/// contains no numbered PNGs.
-pub(super) fn detect_overlay_sequence(dir: &str) -> (String, u32) {
-    let default = (OVERLAY_FRAME_PATTERN.to_string(), 0_u32);
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return default,
-    };
-
+/// Inspect `dir` for an existing numbered non-empty PNG sequence and return
+/// `(pattern, start_number, frame_count)`. Returns `None` when the directory
+/// is missing or contains no non-empty numbered PNGs.
+pub(super) fn inspect_overlay_sequence(dir: &Path) -> Option<(String, u32, usize)> {
+    let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(u32, String)> = None;
+    let mut count = 0_usize;
+
     for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() || sym_meta.len() == 0 {
+            continue;
+        }
         let file_name = entry.file_name().to_string_lossy().into_owned();
         let lower = file_name.to_ascii_lowercase();
         if !lower.ends_with(".png") {
@@ -85,6 +95,7 @@ pub(super) fn detect_overlay_sequence(dir: &str) -> (String, u32) {
         let Ok(number) = digits.parse::<u32>() else {
             continue;
         };
+        count += 1;
         let width = digits.len();
         match &best {
             Some((best_number, _)) if *best_number <= number => {}
@@ -92,10 +103,98 @@ pub(super) fn detect_overlay_sequence(dir: &str) -> (String, u32) {
         }
     }
 
-    match best {
-        Some((start, pattern)) => (pattern, start),
-        None => default,
+    best.filter(|_| count > 0)
+        .map(|(start, pattern)| (pattern, start, count))
+}
+
+/// Inspect `dir` for an existing numbered PNG sequence and return its input
+/// pattern (e.g. `frame_%06d.png`) plus the first frame number. Falls back to
+/// [`OVERLAY_FRAME_PATTERN`] starting at 0 when the directory is missing or
+/// contains no numbered PNGs.
+pub(super) fn detect_overlay_sequence(dir: &str) -> (String, u32) {
+    inspect_overlay_sequence(Path::new(dir))
+        .map(|(pattern, start, _)| (pattern, start))
+        .unwrap_or_else(|| (OVERLAY_FRAME_PATTERN.to_string(), 0_u32))
+}
+
+fn clips_have_active_motion(
+    manifest: &ProjectManifest,
+    clips: &[Clip],
+    parent_hidden: bool,
+) -> bool {
+    for clip in clips {
+        if !clip.duration.is_finite() || clip.duration <= 0.0 {
+            continue;
+        }
+        let (track_hidden, _) = track_flags(manifest, clip);
+        let hidden = parent_hidden || track_hidden;
+        if hidden {
+            continue;
+        }
+        let strip_type = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
+        if strip_type == StripType::Motion {
+            return true;
+        }
+        if strip_type == StripType::Meta {
+            if let Some(nested) = clip.meta_clips.as_deref() {
+                if clips_have_active_motion(manifest, nested, hidden) {
+                    return true;
+                }
+            }
+        }
     }
+    false
+}
+
+/// Return `true` when `manifest` contains at least one visible, positive-duration
+/// `Motion` strip (including inside visible `Meta` containers).
+pub fn manifest_has_active_motion(manifest: &ProjectManifest) -> bool {
+    clips_have_active_motion(manifest, &manifest.clips, false)
+}
+
+/// Validate motion overlay directory presence, path safety, and non-empty PNG
+/// frames before spawning FFmpeg. Prevents silent black/missing-motion exports.
+pub fn validate_export_overlays(request: &ExportRequest) -> Result<(), ExportError> {
+    if !request.include_motion_overlays {
+        return Ok(());
+    }
+    let overlay_dir = request
+        .overlay_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty());
+
+    let validated_dir = if let Some(dir) = overlay_dir {
+        Some(
+            workspace::validate_overlay_dir_path(Path::new(&request.project_root), dir)
+                .map_err(|err| ExportError::InvalidRequest(format!("invalid overlayDir: {err}")))?,
+        )
+    } else {
+        None
+    };
+
+    if manifest_has_active_motion(&request.manifest) {
+        let Some(dir_path) = validated_dir else {
+            return Err(ExportError::InvalidRequest(
+                "Manifest contains active motion graphics clips and motion overlays were requested, \
+but overlayDir is missing. Render motion overlay frames before exporting or disable motion overlays."
+                    .to_string(),
+            ));
+        };
+        if !dir_path.is_dir() {
+            return Err(ExportError::InvalidRequest(format!(
+                "Motion overlay directory does not exist: {}",
+                dir_path.display()
+            )));
+        }
+        if inspect_overlay_sequence(&dir_path).is_none() {
+            return Err(ExportError::InvalidRequest(format!(
+                "Motion graphics clips are active, but overlay directory '{}' contains no rendered PNG frames (expected {OVERLAY_FRAME_PATTERN}). Retry export to render motion overlays.",
+                dir_path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Resolve a clip's `sourcePath` against the project root (absolute paths kept
@@ -237,22 +336,36 @@ fn audio_hold_bounds(clip: &Clip, duration: f64) -> (f64, f64) {
     (hold_start, hold_end)
 }
 
-pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
-    let duration = if clip.duration.is_finite() {
+/// Build an FFmpeg audio chain from `input_pad` (e.g. `"[0:a]"` or `"[asrc1]"`),
+/// optionally scoped to a timeline sub-window `(win_start, win_end)` and/or a
+/// speed factor (`atempo`).
+///
+/// When `speed` is active, `atempo` factors are applied immediately after
+/// source `atrim` + `asetpts=PTS-STARTPTS` and trimmed to the exact effect
+/// duration BEFORE `areverse`, `volume`, `afade`, `sound_eq`, holds, timeline
+/// `adelay`, resample, and `pan`.
+pub(super) fn build_audio_segment_chain(
+    input_pad: &str,
+    clip: &Clip,
+    window: Option<(f64, f64)>,
+    speed: Option<f64>,
+) -> String {
+    let clip_duration = if clip.duration.is_finite() {
         clip.duration.max(0.0)
     } else {
         0.0
     };
-    let source_in = if clip.source_in.is_finite() {
+    let clip_source_in = if clip.source_in.is_finite() {
         clip.source_in.max(0.0)
     } else {
         0.0
     };
-    let start = if clip.timeline_start.is_finite() {
+    let clip_start = if clip.timeline_start.is_finite() {
         clip.timeline_start.max(0.0)
     } else {
         0.0
     };
+    let clip_end = clip_start + clip_duration;
     let reverse = clip.reverse_frames == Some(true);
     let offset = clip
         .sound_offset
@@ -260,57 +373,120 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
         .unwrap_or(0.0)
         .clamp(-3600.0, 3600.0);
     let skip_head = (-offset).max(0.0);
-    let offset_duration = if offset > 0.0 {
-        (duration - offset).max(0.0)
-    } else {
-        duration
+    let effective_speed =
+        speed.filter(|value| value.is_finite() && *value > 0.0 && (*value - 1.0).abs() > 1e-6);
+
+    let (seg_start, seg_end, at_clip_start, at_clip_end) = match window {
+        Some((win_start, win_end)) => {
+            let s = win_start.max(0.0);
+            let e = win_end.max(s);
+            (s, e, (s - clip_start).abs() <= 1e-6, (e - clip_end).abs() <= 1e-6)
+        }
+        None => (clip_start, clip_end, true, true),
     };
-    let (hold_start, hold_end) = audio_hold_bounds(clip, offset_duration);
+    let seg_duration = (seg_end - seg_start).max(0.0);
+
+    let (offset_duration, delay_sec, effective_source_in) = match window {
+        None => {
+            let offset_dur = if offset > 0.0 {
+                (seg_duration - offset).max(0.0)
+            } else {
+                seg_duration
+            };
+            (
+                offset_dur,
+                (seg_start + offset).max(0.0),
+                clip_source_in + skip_head,
+            )
+        }
+        Some(_) => {
+            if offset > 0.0 {
+                let audio_origin = clip_start + offset;
+                let active_start = seg_start.max(audio_origin);
+                let offset_dur = (seg_end - active_start).max(0.0);
+                let rel_source = (active_start - audio_origin).max(0.0);
+                (offset_dur, active_start.max(0.0), clip_source_in + rel_source)
+            } else {
+                let rel_source = (seg_start - clip_start).max(0.0);
+                let delay = if at_clip_start {
+                    (seg_start + offset).max(0.0)
+                } else {
+                    seg_start.max(0.0)
+                };
+                (seg_duration, delay, clip_source_in + skip_head + rel_source)
+            }
+        }
+    };
+
+    let (raw_hold_start, raw_hold_end) = audio_hold_bounds(clip, offset_duration);
+    let hold_start = if at_clip_start { raw_hold_start } else { 0.0 };
+    let hold_end = if at_clip_end { raw_hold_end } else { 0.0 };
     let has_holds = hold_start > 1e-6 || hold_end > 1e-6;
     let mut trim_duration = if has_holds {
         (offset_duration - hold_start - hold_end).max(0.0)
     } else {
         offset_duration
     };
-    if trim_duration <= 0.0 && duration > 0.0 {
+    if trim_duration <= 0.0 && seg_duration > 0.0 {
         trim_duration = 0.001;
     }
-    let effective_source_in = source_in + skip_head;
 
-    let mut chain = format!(
-        "[{input_index}:a]atrim=start={}:duration={},asetpts=PTS-STARTPTS",
-        format_sec(effective_source_in),
-        format_sec(trim_duration)
-    );
+    let mut chain = if let Some(spd) = effective_speed {
+        let source_trim_duration = (trim_duration * spd).max(0.001);
+        let mut s = format!(
+            "{input_pad}atrim=start={}:duration={},asetpts=PTS-STARTPTS",
+            format_sec(effective_source_in),
+            format_sec(source_trim_duration)
+        );
+        for factor in atempo_factors(spd) {
+            s.push_str(&format!(",atempo={factor:.3}"));
+        }
+        s.push_str(&format!(
+            ",atrim=duration={},asetpts=PTS-STARTPTS",
+            format_sec(trim_duration)
+        ));
+        s
+    } else {
+        format!(
+            "{input_pad}atrim=start={}:duration={},asetpts=PTS-STARTPTS",
+            format_sec(effective_source_in),
+            format_sec(trim_duration)
+        )
+    };
+
     if reverse {
         chain.push_str(",areverse");
     }
     chain.push_str(&format!(",volume={}", format_volume(clip.volume)));
 
-    if let Some(fade_in) = clip.fade_in {
-        let fade = if fade_in.is_finite() {
-            fade_in.clamp(0.0, trim_duration)
-        } else {
-            0.0
-        };
-        if fade > 0.0 {
-            chain.push_str(&format!(",afade=t=in:st=0.000:d={}", format_sec(fade)));
+    if at_clip_start {
+        if let Some(fade_in) = clip.fade_in {
+            let fade = if fade_in.is_finite() {
+                fade_in.clamp(0.0, trim_duration)
+            } else {
+                0.0
+            };
+            if fade > 0.0 {
+                chain.push_str(&format!(",afade=t=in:st=0.000:d={}", format_sec(fade)));
+            }
         }
     }
 
-    if let Some(fade_out) = clip.fade_out {
-        let fade = if fade_out.is_finite() {
-            fade_out.clamp(0.0, trim_duration)
-        } else {
-            0.0
-        };
-        if fade > 0.0 {
-            let fade_start = (trim_duration - fade).max(0.0);
-            chain.push_str(&format!(
-                ",afade=t=out:st={}:d={}",
-                format_sec(fade_start),
-                format_sec(fade)
-            ));
+    if at_clip_end {
+        if let Some(fade_out) = clip.fade_out {
+            let fade = if fade_out.is_finite() {
+                fade_out.clamp(0.0, trim_duration)
+            } else {
+                0.0
+            };
+            if fade > 0.0 {
+                let fade_start = (trim_duration - fade).max(0.0);
+                chain.push_str(&format!(
+                    ",afade=t=out:st={}:d={}",
+                    format_sec(fade_start),
+                    format_sec(fade)
+                ));
+            }
         }
     }
 
@@ -327,16 +503,14 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
         chain.push_str(&format!(",apad=pad_dur={}", format_sec(hold_end)));
     }
 
-    let delay_sec = (start + offset).max(0.0);
     let delay_ms = if delay_sec.is_finite() {
         (delay_sec * 1000.0).round().max(0.0) as u64
     } else {
         0
     };
     chain.push_str(&format!(",adelay={delay_ms}:all=1"));
-    chain.push_str(
-        ",aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
-    );
+    chain.push(',');
+    chain.push_str(MASTER_AUDIO_RESAMPLE);
 
     if let Some(pan) = clip.pan.filter(|value| value.is_finite()) {
         let pan = pan.clamp(-1.0, 1.0);
@@ -350,6 +524,31 @@ pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
         }
     }
     chain
+}
+
+pub(super) fn build_audio_chain(input_index: usize, clip: &Clip) -> String {
+    build_audio_segment_chain(&format!("[{input_index}:a]"), clip, None, None)
+}
+
+/// Final master audio mix + consistent 48kHz stereo float resample + limiter.
+pub(super) fn build_master_audio_mix(audio_labels: &[String]) -> Option<String> {
+    match audio_labels.len() {
+        0 => None,
+        1 => Some(format!(
+            "[{}]{MASTER_AUDIO_RESAMPLE},{MASTER_AUDIO_LIMITER}[aout]",
+            audio_labels[0]
+        )),
+        count => {
+            let mix_inputs: String = audio_labels
+                .iter()
+                .map(|label| format!("[{label}]"))
+                .collect::<Vec<_>>()
+                .join("");
+            Some(format!(
+                "{mix_inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,{MASTER_AUDIO_RESAMPLE},{MASTER_AUDIO_LIMITER}[aout]"
+            ))
+        }
+    }
 }
 
 struct VideoEntry<'a> {
@@ -405,6 +604,18 @@ pub fn has_extended_sequences(manifest: &ProjectManifest) -> bool {
             return true;
         }
         let inferred = infer_strip_type(clip);
+        let effective = clip.strip_type.unwrap_or(inferred);
+        if matches!(
+            effective,
+            StripType::Image
+                | StripType::Color
+                | StripType::Text
+                | StripType::Adjustment
+                | StripType::Effect
+                | StripType::Meta
+        ) {
+            return true;
+        }
         if clip.strip_type.is_some_and(|strip| strip != inferred) {
             return true;
         }
@@ -690,18 +901,8 @@ pub fn build_ffmpeg_export_args(request: &ExportRequest) -> Vec<String> {
     }
 
     let has_audio_output = !audio_labels.is_empty();
-    if audio_labels.len() == 1 {
-        graph.push(format!("[{}]anull[aout]", audio_labels[0]));
-    } else if audio_labels.len() > 1 {
-        let mix_inputs: String = audio_labels
-            .iter()
-            .map(|label| format!("[{label}]"))
-            .collect::<Vec<_>>()
-            .join("");
-        graph.push(format!(
-            "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
-            audio_labels.len()
-        ));
+    if let Some(master_audio) = build_master_audio_mix(&audio_labels) {
+        graph.push(master_audio);
     }
 
     let mut args: Vec<String> = Vec::new();
@@ -785,40 +986,89 @@ pub fn parse_progress_line(line: &str, last_time_us: &mut Option<i64>) -> Option
     }
 }
 
-fn probe_audio_for_clip(project_root: &str, clip: &Clip) -> Option<ProbeInfo> {
+/// Probe and cache `has_audio` for a clip's resolved media path. Returns
+/// `None` when the file does not exist on disk (e.g. offline filter-graph unit
+/// tests) or probing fails, `Some(true)` when audio is present, and
+/// `Some(false)` when the file has no audio stream.
+pub(super) fn probe_has_audio_cached(
+    project_root: &str,
+    clip: &Clip,
+    cache: &mut HashMap<PathBuf, Option<bool>>,
+) -> Option<bool> {
     let source = clip.source_path.as_deref()?.trim();
     if source.is_empty() {
         return None;
     }
     let path = resolve_clip_path(project_root, source);
-    probe_media(path).ok()
+    if let Some(cached) = cache.get(&path) {
+        return *cached;
+    }
+    let result = if path.is_file() {
+        probe_media(&path).ok().map(|info| info.has_audio)
+    } else {
+        None
+    };
+    cache.insert(path, result);
+    result
 }
 
-/// Prevent FFmpeg filter failures when a video clip has no audio stream by
-/// marking audio-less A/B clips as muted before building the filter graph.
-fn prepare_request(request: &ExportRequest) -> ExportRequest {
-    let mut prepared = request.clone();
-    for index in 0..prepared.manifest.clips.len() {
-        let clip = &prepared.manifest.clips[index];
+fn mute_audioless_clips_recursive(
+    project_root: &str,
+    tracks: &[crate::models::project::Track],
+    clips: &mut [Clip],
+    cache: &mut HashMap<PathBuf, Option<bool>>,
+) {
+    for clip in clips.iter_mut() {
         let strip_type = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
-        if !matches!(clip.kind, TrackKind::ACut | TrackKind::BCut)
-            && !matches!(strip_type, StripType::Movie)
-        {
+        if strip_type == StripType::Meta {
+            if let Some(nested) = clip.meta_clips.as_mut() {
+                mute_audioless_clips_recursive(project_root, tracks, nested, cache);
+            }
+            continue;
+        }
+        let may_produce_audio = matches!(strip_type, StripType::Movie | StripType::Sound)
+            || matches!(clip.kind, TrackKind::ACut | TrackKind::BCut | TrackKind::Voice);
+        if !may_produce_audio || strip_type == StripType::Image {
             continue;
         }
         if clip.muted == Some(true) {
             continue;
         }
-        let (_, track_muted) = track_flags(&prepared.manifest, clip);
+        let track_muted = tracks
+            .iter()
+            .find(|track| track.id == clip.track_id)
+            .map(|track| track.muted)
+            .unwrap_or(false);
         if track_muted {
             continue;
         }
-        let needs_mute = matches!(
-            probe_audio_for_clip(&request.project_root, clip),
-            Some(info) if !info.has_audio
-        );
-        if needs_mute {
-            prepared.manifest.clips[index].muted = Some(true);
+        if probe_has_audio_cached(project_root, clip, cache) == Some(false) {
+            clip.muted = Some(true);
+        }
+    }
+}
+
+/// Prevent FFmpeg filter failures when a movie or sound clip has no audio
+/// stream by caching `ffprobe` results per source path and marking silent
+/// sources as muted (including nested meta children) before building the graph.
+fn prepare_request(request: &ExportRequest) -> ExportRequest {
+    let mut prepared = request.clone();
+    let tracks = prepared.manifest.tracks.clone();
+    let mut cache: HashMap<PathBuf, Option<bool>> = HashMap::new();
+    mute_audioless_clips_recursive(
+        &request.project_root,
+        &tracks,
+        &mut prepared.manifest.clips,
+        &mut cache,
+    );
+    // If no active motion strips exist and an empty/missing overlay_dir was
+    // passed alongside include_motion_overlays, clear overlay_dir so FFmpeg
+    // does not fail trying to open a nonexistent PNG sequence.
+    if prepared.include_motion_overlays && !manifest_has_active_motion(&prepared.manifest) {
+        if let Some(dir) = prepared.overlay_dir.as_deref().map(str::trim) {
+            if dir.is_empty() || inspect_overlay_sequence(Path::new(dir)).is_none() {
+                prepared.overlay_dir = None;
+            }
         }
     }
     prepared
@@ -834,6 +1084,8 @@ fn run_export_inner<F: FnMut(ExportProgress)>(
             "output path cannot be empty".to_string(),
         ));
     }
+
+    validate_export_overlays(request)?;
 
     if let Some(parent) = Path::new(&request.output_path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -1225,7 +1477,9 @@ mod tests {
         assert!(filter.contains(
             "[2:a]atrim=start=0.000:duration=4.000,asetpts=PTS-STARTPTS,volume=1.000,afade=t=in:st=0.000:d=0.100,afade=t=out:st=3.750:d=0.250,adelay=500:all=1"
         ));
-        assert!(filter.contains("amix=inputs=3:duration=longest:dropout_transition=0:normalize=0[aout]"));
+        assert!(filter.contains(
+            "amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95:level=false:attack=5:release=50[aout]"
+        ));
 
         // Output arguments.
         assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "[vout]"));
@@ -2137,7 +2391,9 @@ mod tests {
         assert_eq!(args[input_positions[1] + 1], "/tmp/b.wav");
         assert!(filter.contains("[1:a]atrim=start=0.000:duration=2.000"));
         assert!(!filter.contains("[1:v]"));
-        assert!(filter.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]"));
+        assert!(filter.contains(
+            "amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95:level=false:attack=5:release=50[aout]"
+        ));
         assert!(args.windows(2).any(|w| w[0] == "-map" && w[1] == "[aout]"));
     }
 
@@ -3239,5 +3495,407 @@ mod tests {
         export_video_blocking(&request, |_| {}).expect("extended VSE export");
         let metadata = fs::metadata(&out_path).expect("output exists");
         assert!(metadata.len() > 1_000, "output too small: {}", metadata.len());
+    }
+
+    #[test]
+    fn master_audio_chain_applies_limiter_for_single_and_multi_streams() {
+        let single = make_clip("v1", "track-voice", TrackKind::Voice, "/tmp/v.wav", 0.0, 2.0);
+        let request = ExportRequest {
+            project_root: "/tmp/project".to_string(),
+            manifest: make_manifest(vec![single]),
+            output_path: "/tmp/out.mp4".to_string(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: None,
+        };
+        let filter = filter_complex_arg(&build_ffmpeg_export_args(&request));
+        assert!(
+            filter.contains(
+                "[aud0]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95:level=false:attack=5:release=50[aout]"
+            ),
+            "single stream missing master resample + limiter: {filter}"
+        );
+    }
+
+    #[test]
+    fn speed_audio_places_atempo_before_volume_fades_holds_and_adelay_and_keeps_unconsumed_windows() {
+        let mut movie = make_clip("m1", "ch-1", TrackKind::Channel, "/tmp/m.mp4", 0.0, 4.0);
+        movie.strip_type = Some(StripType::Movie);
+        movie.volume = 0.8;
+        movie.fade_in = Some(0.2);
+        movie.fade_out = Some(0.2);
+        movie.hold_start = Some(0.1);
+        movie.hold_end = Some(0.1);
+        movie.pan = Some(0.3);
+
+        // Speed effect covers middle window [1.0, 2.0] at 2.0x; unconsumed
+        // windows [0.0, 1.0] and [2.0, 4.0] must keep original 1.0x speed.
+        let mut speed_fx = make_clip("fx-spd", "ch-2", TrackKind::Channel, "", 1.0, 1.0);
+        speed_fx.source_path = None;
+        speed_fx.strip_type = Some(StripType::Effect);
+        speed_fx.effect = Some(StripEffect {
+            effect_type: EffectStripType::Speed,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: Some(2.0),
+            input1: Some("m1".to_string()),
+            input2: None,
+        });
+
+        let manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![movie, speed_fx],
+        );
+        let filter = filter_complex_arg(&build_args_for(manifest));
+
+        // Splits source audio into 3 non-overlapping chronological segments.
+        assert!(filter.contains("[0:a]asplit=3"), "missing asplit=3: {filter}");
+
+        // Find the speed segment containing atempo=2.000.
+        let speed_seg = filter
+            .split(';')
+            .find(|seg| seg.contains("atempo=2.000"))
+            .expect("speed audio segment present");
+        let idx_src_trim = speed_seg
+            .find("atrim=start=1.000:duration=2.000,asetpts=PTS-STARTPTS")
+            .expect("source trim scaled by speed");
+        let idx_atempo = speed_seg.find(",atempo=2.000").expect("atempo present");
+        let idx_effect_trim = speed_seg
+            .find(",atrim=duration=1.000,asetpts=PTS-STARTPTS")
+            .expect("effect duration trim after atempo");
+        let idx_volume = speed_seg.find(",volume=0.800").expect("volume present");
+        let idx_delay = speed_seg.find(",adelay=1000:all=1").expect("timeline delay present");
+        let idx_resample = speed_seg.find(",aresample=48000").expect("resample present");
+        let idx_pan = speed_seg.find(",pan=stereo").expect("pan present");
+
+        assert!(idx_src_trim < idx_atempo, "atempo must follow source trim: {speed_seg}");
+        assert!(idx_atempo < idx_effect_trim, "effect trim must follow atempo: {speed_seg}");
+        assert!(idx_effect_trim < idx_volume, "volume must follow effect trim: {speed_seg}");
+        assert!(idx_volume < idx_delay, "adelay must follow volume: {speed_seg}");
+        assert!(idx_delay < idx_resample, "resample must follow adelay: {speed_seg}");
+        assert!(idx_resample < idx_pan, "pan must follow resample: {speed_seg}");
+
+        // Unconsumed windows [0..1] and [2..4] must NOT have atempo.
+        let normal_segs: Vec<&str> = filter
+            .split(';')
+            .filter(|seg| seg.contains("atrim=start=") && !seg.contains("atempo="))
+            .collect();
+        assert_eq!(
+            normal_segs.len(),
+            2,
+            "expected 2 unconsumed 1x windows, got {normal_segs:?}"
+        );
+        assert!(normal_segs[0].contains("adelay=0:all=1"));
+        assert!(normal_segs[1].contains("adelay=2000:all=1"));
+        assert!(filter.contains("alimiter=limit=0.95:level=false:attack=5:release=50[aout]"));
+    }
+
+    #[test]
+    fn image_strip_on_legacy_track_routes_to_extended_pipeline() {
+        let img = make_clip("img1", "track-bcut", TrackKind::BCut, "assets/b-cut/slide.png", 0.0, 3.0);
+        let manifest = make_manifest(vec![img]);
+        assert!(has_extended_sequences(&manifest));
+    }
+
+    #[test]
+    fn validate_export_overlays_rejects_missing_or_empty_overlay_dir_when_motion_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut motion = make_clip("m1", "track-motion", TrackKind::MotionGfx, "", 0.0, 2.0);
+        motion.source_path = None;
+        motion.motion_module = Some("motion/title-reveal.ts".to_string());
+        let manifest = make_manifest(vec![motion]);
+
+        // Missing overlay_dir fails clearly.
+        let req_missing = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest: manifest.clone(),
+            output_path: dir.path().join("out.mp4").to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: true,
+            crf: None,
+        };
+        let err = validate_export_overlays(&req_missing).unwrap_err();
+        assert!(err.to_string().contains("overlayDir is missing"));
+
+        // Empty existing directory fails clearly.
+        let empty_dir = dir.path().join("empty_overlays");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let req_empty = ExportRequest {
+            overlay_dir: Some(empty_dir.to_string_lossy().into_owned()),
+            ..req_missing.clone()
+        };
+        let err = validate_export_overlays(&req_empty).unwrap_err();
+        assert!(err.to_string().contains("no rendered PNG frames"));
+
+        // Path traversal fails clearly.
+        let req_traversal = ExportRequest {
+            overlay_dir: Some("../escape".to_string()),
+            ..req_missing.clone()
+        };
+        assert!(validate_export_overlays(&req_traversal).is_err());
+
+        // Non-empty PNG frame passes validation.
+        fs::write(empty_dir.join("frame_000000.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+        assert!(validate_export_overlays(&req_empty).is_ok());
+
+        // Disabled motion overlays passes even without overlay_dir.
+        let req_disabled = ExportRequest {
+            include_motion_overlays: false,
+            ..req_missing
+        };
+        assert!(validate_export_overlays(&req_disabled).is_ok());
+    }
+
+    #[test]
+    fn extended_pipeline_skips_audio_for_silent_movie_sources_including_meta() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let silent_mp4 = dir.path().join("silent.mp4");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:size=160x90:rate=10:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&silent_mp4)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let mut nested = make_clip(
+            "silent-child",
+            "ch-1",
+            TrackKind::Channel,
+            &silent_mp4.to_string_lossy(),
+            0.0,
+            1.0,
+        );
+        nested.strip_type = Some(StripType::Movie);
+        let mut meta = make_clip("meta-wrap", "ch-1", TrackKind::Channel, "", 0.0, 1.0);
+        meta.source_path = None;
+        meta.strip_type = Some(StripType::Meta);
+        meta.meta_clips = Some(vec![nested]);
+
+        let mut manifest = extended_manifest(vec![channel_track("ch-1", 0, 1)], vec![meta]);
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+        let out_path = dir.path().join("silent-out.mp4");
+        let request = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: out_path.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(28),
+        };
+
+        // Direct build_ffmpeg_export_args skips [0:a] even before prepare_request.
+        let direct_filter = filter_complex_arg(&build_ffmpeg_export_args(&request));
+        assert!(
+            !direct_filter.contains(":a]"),
+            "silent movie must not emit audio chain: {direct_filter}"
+        );
+
+        export_video_blocking(&request, |_| {}).expect("silent meta movie export should succeed");
+        let probed = probe_media(&out_path).unwrap();
+        assert!(probed.has_video);
+        assert!(!probed.has_audio);
+    }
+
+    #[test]
+    fn live_ffmpeg_motion_only_non_black_unclipped_audio_and_speed_alignment() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Motion-only timeline with bright green RGBA overlay PNGs -> non-black frame.
+        let overlay_dir = workspace::create_export_overlay_dir(dir.path(), "live-motion").unwrap();
+        let gen_ov = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x00ff00:size=160x90:rate=10:duration=1,format=rgba",
+                "-start_number",
+                "0",
+            ])
+            .arg(overlay_dir.join("frame_%06d.png"))
+            .status()
+            .unwrap();
+        assert!(gen_ov.success());
+
+        // Generate two full-scale (0 dBFS) sine WAV files to test master limiter headroom.
+        let tone1 = dir.path().join("tone1.wav");
+        let tone2 = dir.path().join("tone2.wav");
+        for (path, freq) in [(&tone1, "440"), (&tone2, "660")] {
+            let st = Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency={freq}:sample_rate=48000:duration=1"),
+                ])
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+
+        let mut motion_clip = make_clip("m-only", "track-motion", TrackKind::MotionGfx, "", 0.0, 1.0);
+        motion_clip.source_path = None;
+        motion_clip.motion_module = Some("motion/title-reveal.ts".to_string());
+        let v1 = make_clip("v1", "track-voice", TrackKind::Voice, &tone1.to_string_lossy(), 0.0, 1.0);
+        let v2 = make_clip("v2", "track-voice", TrackKind::Voice, &tone2.to_string_lossy(), 0.0, 1.0);
+
+        let mut manifest = make_manifest(vec![motion_clip, v1, v2]);
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+        let out_motion = dir.path().join("motion-audio.mp4");
+        let req = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: out_motion.to_string_lossy().into_owned(),
+            overlay_dir: Some(overlay_dir.to_string_lossy().into_owned()),
+            include_motion_overlays: true,
+            crf: Some(23),
+        };
+        export_video_blocking(&req, |_| {}).expect("motion-only + overlapping audio export");
+
+        let (r, g, b) = sample_mp4_rgb_pixel(&out_motion, 0.5, 160, 90, 80, 45);
+        assert!(
+            g > 180 && r < 60 && b < 60,
+            "expected bright green motion frame (non-black), got rgb=({r},{g},{b})"
+        );
+
+        // Measure audio max_volume with FFmpeg volumedetect -> must be <= 0.0 dBFS.
+        let vol_out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-i"])
+            .arg(&out_motion)
+            .args(["-af", "volumedetect", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        let vol_stderr = String::from_utf8_lossy(&vol_out.stderr);
+        let max_db: f64 = vol_stderr
+            .lines()
+            .find_map(|line| {
+                let idx = line.find("max_volume:")?;
+                let rest = line[idx + "max_volume:".len()..].trim();
+                rest.split_whitespace().next()?.parse::<f64>().ok()
+            })
+            .unwrap_or_else(|| panic!("could not parse max_volume from:\n{vol_stderr}"));
+        assert!(
+            max_db <= 0.0,
+            "expected limited audio peak <= 0.0 dB, got {max_db} dB"
+        );
+
+        // 2. Speed-effect audio alignment integration check (3s movie, 2x speed on [1..2]).
+        let movie_src = dir.path().join("movie_audio.mp4");
+        let gen_mov = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=10:duration=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=4",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&movie_src)
+            .status()
+            .unwrap();
+        assert!(gen_mov.success());
+
+        let mut movie = make_clip(
+            "mov",
+            "ch-1",
+            TrackKind::Channel,
+            &movie_src.to_string_lossy(),
+            0.0,
+            3.0,
+        );
+        movie.strip_type = Some(StripType::Movie);
+        let mut speed_fx = make_clip("spd", "ch-2", TrackKind::Channel, "", 1.0, 1.0);
+        speed_fx.source_path = None;
+        speed_fx.strip_type = Some(StripType::Effect);
+        speed_fx.effect = Some(StripEffect {
+            effect_type: EffectStripType::Speed,
+            power: None,
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: Some(2.0),
+            input1: Some("mov".to_string()),
+            input2: None,
+        });
+        let mut spd_manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![movie, speed_fx],
+        );
+        spd_manifest.width = 160;
+        spd_manifest.height = 90;
+        spd_manifest.fps = 10.0;
+        let out_speed = dir.path().join("speed-aligned.mp4");
+        let spd_req = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest: spd_manifest,
+            output_path: out_speed.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(28),
+        };
+        export_video_blocking(&spd_req, |_| {}).expect("speed-effect audio export should succeed");
+        let spd_info = probe_media(&out_speed).unwrap();
+        assert!(spd_info.has_video);
+        assert!(spd_info.has_audio);
+        assert!(
+            (spd_info.duration - 3.0).abs() < 0.25,
+            "expected ~3.0s speed-aligned output, got {}s",
+            spd_info.duration
+        );
+
+        workspace::cleanup_export_overlay_dir(dir.path(), &overlay_dir).unwrap();
+        assert!(!overlay_dir.exists());
     }
 }

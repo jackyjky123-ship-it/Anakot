@@ -1,8 +1,12 @@
 //! Desktop AI coding agent bridge and interactive PTY session manager (Task 4).
 //!
 //! Tauri commands:
-//! - `detect_ai_providers`, `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`
+//! - `detect_ai_providers`, `list_ai_models`, `agent_provider_login`
+//! - `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`
 //! - `agent_send_prompt`, `agent_stop`
+//! - `read_agent_history`, `append_agent_history`, `save_chat_attachment`
+//! - `read_project_preferences`, `write_project_preferences`
+//! - `list_learned_skill_proposals`, `resolve_learned_skill_proposal`
 //!
 //! Tauri events:
 //! - `agent:pty-output` (`PtyOutputEvent`)
@@ -22,7 +26,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::models::agent::{
-    AgentPromptRequest, AiModelInfo, AiProviderId, AiProviderInfo,
+    AgentHistoryEntry, AgentPromptRequest, AiModelInfo, AiProviderId, AiProviderInfo,
+    ChatImageAttachment, LearnedSkillEntry, LearnedSkillProposal, ProjectPreferences,
 };
 use crate::project::{workspace as project_workspace, ProjectWatcherState};
 use std::path::Path;
@@ -248,6 +253,75 @@ pub fn agent_send_prompt(
 pub fn agent_stop(state: State<'_, AgentState>, run_id: String) -> Result<(), String> {
     state.runs.stop(&run_id);
     Ok(())
+}
+
+fn resolve_command_root(root_dir: &str) -> Result<PathBuf, String> {
+    let trimmed = root_dir.trim();
+    if trimmed.is_empty() {
+        return Err("project root cannot be empty".to_string());
+    }
+    Ok(dispatcher::resolve_project_workspace(trimmed))
+}
+
+#[tauri::command]
+pub fn read_agent_history(root_dir: String) -> Result<Vec<AgentHistoryEntry>, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::read_agent_history(&root).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn append_agent_history(
+    root_dir: String,
+    entry: AgentHistoryEntry,
+) -> Result<AgentHistoryEntry, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::append_agent_history(&root, entry).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn save_chat_attachment(
+    root_dir: String,
+    file_name: String,
+    data_base64: String,
+) -> Result<ChatImageAttachment, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::save_chat_attachment(&root, &file_name, &data_base64)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn read_project_preferences(root_dir: String) -> Result<ProjectPreferences, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::read_project_preferences(&root).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn write_project_preferences(
+    root_dir: String,
+    preferences: ProjectPreferences,
+) -> Result<ProjectPreferences, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::write_project_preferences(&root, preferences)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn list_learned_skill_proposals(
+    root_dir: String,
+) -> Result<Vec<LearnedSkillProposal>, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::list_learned_skill_proposals(&root).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub fn resolve_learned_skill_proposal(
+    root_dir: String,
+    proposal_id: String,
+    accept: bool,
+) -> Result<Option<LearnedSkillEntry>, String> {
+    let root = resolve_command_root(&root_dir)?;
+    project_workspace::resolve_learned_skill_proposal(&root, &proposal_id, accept)
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

@@ -3,16 +3,34 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::models::agent::AgentPromptRequest;
+use crate::models::agent::{
+    AgentHistoryEntry, AgentHistoryRole, AgentHistoryStatus, AgentPromptRequest, AiProviderId,
+    LearnedSkillEntry, LearnedSkillKind, ProjectPreferences, VideoFormat, VoiceoverMode,
+};
 use crate::models::project::{
     channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
     PropFieldType, PropValue, ProjectManifest, StripColorTag, StripFilter, StripModifier,
     StripModifierType, StripType, TemplateMeta, TextAlign, TextValign, Track, TrackKind,
     WipeTransition,
 };
+use crate::project::workspace;
 
 pub const CONTEXT_DIR: &str = ".ai-editor";
 pub const CONTEXT_FILE_NAME: &str = "CONTEXT.md";
+pub const CONVERSATION_FILE_NAME: &str = "CONVERSATION.md";
+/// Number of most-recent shared chat turns written to `.ai-editor/CONVERSATION.md`.
+pub const MAX_CONVERSATION_TURNS: usize = 20;
+/// Maximum characters included per turn in `.ai-editor/CONVERSATION.md`.
+pub const MAX_CONVERSATION_TURN_CHARS: usize = 2000;
+
+/// Optional workspace-derived context injected into `CONTEXT.md`.
+#[derive(Debug, Clone, Copy)]
+pub struct ContextExtras<'a> {
+    pub tts_configured: bool,
+    pub preferences: Option<&'a ProjectPreferences>,
+    pub learned_skills: &'a [LearnedSkillEntry],
+    pub conversation_turns: usize,
+}
 
 /// Build the full markdown context document for a prompt request.
 pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
@@ -24,6 +42,24 @@ pub fn build_context_markdown(request: &AgentPromptRequest) -> String {
 pub fn build_context_markdown_with_tts(
     request: &AgentPromptRequest,
     tts_configured: bool,
+) -> String {
+    build_context_markdown_with_extras(
+        request,
+        ContextExtras {
+            tts_configured,
+            preferences: None,
+            learned_skills: &[],
+            conversation_turns: 0,
+        },
+    )
+}
+
+/// Build the full markdown context document with explicit workspace extras
+/// (TTS boolean status, editorial preferences, active learned skills, and
+/// shared conversation turn count).
+pub fn build_context_markdown_with_extras(
+    request: &AgentPromptRequest,
+    extras: ContextExtras<'_>,
 ) -> String {
     let manifest = &request.manifest;
     let mut out = String::new();
@@ -50,6 +86,10 @@ pub fn build_context_markdown_with_tts(
     write_scene_settings(&mut out, manifest);
     writeln!(out).unwrap();
 
+    if let Some(prefs) = extras.preferences {
+        write_editorial_preferences(&mut out, prefs);
+    }
+
     write_tracks(&mut out, manifest);
     write_markers(&mut out, manifest);
 
@@ -71,13 +111,26 @@ pub fn build_context_markdown_with_tts(
         writeln!(out).unwrap();
     }
 
+    if let Some(selected_object) = &request.selected_object {
+        write_selected_object(&mut out, manifest, selected_object);
+    }
+
     if request.include_selected_clip_context {
         write_selected_clips(&mut out, manifest, &request.selected_clip_ids);
+    }
+
+    if let Some(images) = request.images.as_deref() {
+        if !images.is_empty() {
+            write_attached_images(&mut out, images);
+        }
     }
 
     if request.include_templates_context {
         write_templates(&mut out, &manifest.templates);
     }
+
+    write_learned_skills_section(&mut out, extras.learned_skills);
+    write_conversation_pointer(&mut out, extras.conversation_turns);
 
     if let Some(reference) = &request.reference_video {
         writeln!(out, "## Reference Video Blueprint").unwrap();
@@ -119,13 +172,14 @@ pub fn build_context_markdown_with_tts(
         writeln!(out).unwrap();
     }
 
-    write_voiceover_tts_section(&mut out, tts_configured);
+    write_voiceover_tts_section(&mut out, extras.tts_configured);
 
     write_available_capabilities(&mut out);
 
     out.push_str("## Editing Skill\n");
     out.push_str(
-        "Before editing, read `.ai-editor/skills/cutcode-video-editor/SKILL.md` and the relevant \
+        "Before editing, read `.ai-editor/CONVERSATION.md` (shared cross-provider chat history), \
+`.ai-editor/skills/cutcode-video-editor/SKILL.md`, and the relevant \
 reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
 - `sequencer-and-effects.md` — channels, strip types, effects/transitions, blend modes, modifiers, markers\n\
 - `footage-editing.md` — cutting, trimming, splitting, layering, audio, captions, reference matching\n\
@@ -133,6 +187,7 @@ reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
 - `keyframes.md` — transform, prop, and volume keyframes\n\
 - `templates-and-export.md` — templates and exported-MP4 capabilities\n\
 - `voiceover-tts.md` — zero-leak Gemini 3.8 TTS voiceover CLI, script prep, Khmer/vocal tags, timeline placement\n\
+- `learned-skills.md` — consulting active learned skills and staging pending workflow/template proposals\n\
 - `troubleshooting.md` — validation checklist and errors\n\n",
     );
 
@@ -150,7 +205,7 @@ Export facts: the extended sequencer pipeline renders channels, strip types (`mo
 `sound_eq`), static transforms/crop/flip, `reverseFrames`, `holdStart`/`holdEnd`, `strobe`, \
 `colorWidth`/`colorHeight`, `multiplyAlpha`, recursive meta flattening, and approximate `colorManagement` \
 curves; exported audio also applies `volume`/`fadeIn`/`fadeOut`, `pan`, `soundOffset`, holds, \
-`reverseFrames`, `sound_eq`, and `speed` `atempo`. Preview audio is basic sync and ignores extended audio \
+`reverseFrames`, `sound_eq`, and `speed` `atempo` (with master limiting). Preview audio is basic sync and ignores extended audio \
 fields/`sound_eq`; animated non-motion keyframes (transform/opacity/volume) are preview-only (`motion` \
 keyframes export via the PNG overlay pass). `previewRange` restricts preview transport playback only \
 (export renders the full timeline), `showWaveform` toggles timeline waveform display only, and proxy/cache \
@@ -160,19 +215,384 @@ controls are local UI state only; none alters export.\n",
     out
 }
 
+/// Render the shared cross-provider conversation history into markdown for
+/// `<project_root>/.ai-editor/CONVERSATION.md`.
+pub fn build_conversation_markdown(history: &[AgentHistoryEntry]) -> String {
+    let mut out = String::new();
+    writeln!(out, "# anakot Shared Conversation History").unwrap();
+    writeln!(out).unwrap();
+    writeln!(
+        out,
+        "This transcript is shared across all AI providers/agents (Claude, Codex, Antigravity, OpenCode) \
+in this project. Continue the prior plan, style, and editorial decisions unless the user redirects."
+    )
+    .unwrap();
+    writeln!(out).unwrap();
+
+    if history.is_empty() {
+        writeln!(out, "- (no previous turns in this project yet)").unwrap();
+        return out;
+    }
+
+    let start_idx = history.len().saturating_sub(MAX_CONVERSATION_TURNS);
+    let recent = &history[start_idx..];
+    if start_idx > 0 {
+        writeln!(
+            out,
+            "_Showing the most recent {} of {} saved turns._",
+            recent.len(),
+            history.len()
+        )
+        .unwrap();
+        writeln!(out).unwrap();
+    }
+
+    for (offset, entry) in recent.iter().enumerate() {
+        let turn_no = start_idx + offset + 1;
+        let role = match entry.role {
+            AgentHistoryRole::User => "User",
+            AgentHistoryRole::Assistant => "Assistant",
+            AgentHistoryRole::System => "System",
+        };
+        let mut meta_parts: Vec<String> = Vec::new();
+        if !entry.timestamp.trim().is_empty() {
+            meta_parts.push(entry.timestamp.trim().to_string());
+        }
+        if let Some(provider) = entry.provider_id {
+            let prov_label = provider_label(provider);
+            if let Some(model) = entry.model.as_deref().filter(|m| !m.trim().is_empty()) {
+                meta_parts.push(format!("{prov_label} / {}", model.trim()));
+            } else {
+                meta_parts.push(prov_label.to_string());
+            }
+        }
+        if let Some(status) = entry.status {
+            let status_str = match status {
+                AgentHistoryStatus::Completed => "completed",
+                AgentHistoryStatus::Error => "error",
+                AgentHistoryStatus::Stopped => "stopped",
+            };
+            meta_parts.push(format!("status: {status_str}"));
+        }
+        if meta_parts.is_empty() {
+            writeln!(out, "## Turn {turn_no} — {role}").unwrap();
+        } else {
+            writeln!(out, "## Turn {turn_no} — {role} ({})", meta_parts.join(" | ")).unwrap();
+        }
+        if let Some(sel) = &entry.selected_object {
+            writeln!(
+                out,
+                "- Selected Object: \"{}\" (`{}`, {})",
+                sel.name,
+                sel.clip_id,
+                strip_type_label(sel.strip_type)
+            )
+            .unwrap();
+        }
+        if let Some(images) = entry.images.as_deref().filter(|imgs| !imgs.is_empty()) {
+            let refs: Vec<String> = images
+                .iter()
+                .filter(|img| is_safe_relative_ref(&img.relative_path))
+                .map(|img| format!("`{}` ({})", img.relative_path, img.file_name))
+                .collect();
+            if !refs.is_empty() {
+                writeln!(out, "- Attached Images: {}", refs.join(", ")).unwrap();
+            }
+        }
+        if let Some(ref_name) = entry
+            .reference_video_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            writeln!(out, "- Reference Video: {}", ref_name.trim()).unwrap();
+        }
+
+        let body = cap_turn_body(&entry.content, MAX_CONVERSATION_TURN_CHARS);
+        if !body.is_empty() {
+            writeln!(out).unwrap();
+            writeln!(out, "{body}").unwrap();
+        }
+        if let Some(err) = entry.error.as_deref().filter(|e| !e.trim().is_empty()) {
+            writeln!(out).unwrap();
+            writeln!(out, "- Error: {}", cap_turn_body(err, 500)).unwrap();
+        }
+        writeln!(out).unwrap();
+    }
+
+    out
+}
+
+/// Write `.ai-editor/CONVERSATION.md` atomically inside `project_root`.
+pub fn write_conversation_file(
+    project_root: &Path,
+    history: &[AgentHistoryEntry],
+) -> Result<PathBuf, String> {
+    let path = workspace::resolve_ai_editor_path(project_root, CONVERSATION_FILE_NAME)
+        .map_err(|err| format!("Failed to resolve {}: {err}", CONVERSATION_FILE_NAME))?;
+    let markdown = build_conversation_markdown(history);
+    workspace::atomic_write(&path, &markdown)
+        .map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
+    Ok(path)
+}
+
 /// Write `CONTEXT.md` to `<project_root>/.ai-editor/CONTEXT.md`, creating directories as needed.
 pub fn write_context_file(
     project_root: &Path,
     request: &AgentPromptRequest,
 ) -> Result<PathBuf, String> {
-    let dir = project_root.join(CONTEXT_DIR);
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| format!("Failed to create {}: {err}", dir.display()))?;
-    let path = dir.join(CONTEXT_FILE_NAME);
-    let markdown = build_context_markdown(request);
-    std::fs::write(&path, markdown)
+    let path = workspace::resolve_ai_editor_path(project_root, CONTEXT_FILE_NAME)
+        .map_err(|err| format!("Failed to resolve {}: {err}", CONTEXT_FILE_NAME))?;
+    let preferences = workspace::read_project_preferences(project_root).ok();
+    let learned_skills = workspace::read_active_learned_skills(project_root).unwrap_or_default();
+    let history_turns = workspace::read_agent_history(project_root)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let markdown = build_context_markdown_with_extras(
+        request,
+        ContextExtras {
+            tts_configured: crate::tts::gemini_client::is_api_key_configured(),
+            preferences: preferences.as_ref(),
+            learned_skills: &learned_skills,
+            conversation_turns: history_turns,
+        },
+    );
+    workspace::atomic_write(&path, &markdown)
         .map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
     Ok(path)
+}
+
+fn provider_label(id: AiProviderId) -> &'static str {
+    match id {
+        AiProviderId::Claude => "claude",
+        AiProviderId::Codex => "codex",
+        AiProviderId::Agy => "agy",
+        AiProviderId::OpenCode => "opencode",
+    }
+}
+
+fn learned_kind_label(kind: LearnedSkillKind) -> &'static str {
+    match kind {
+        LearnedSkillKind::Workflow => "workflow",
+        LearnedSkillKind::Template => "template",
+        LearnedSkillKind::Both => "both",
+    }
+}
+
+fn cap_turn_body(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let prefix: String = trimmed.chars().take(max_chars).collect();
+        format!("{prefix}\n... [truncated]")
+    }
+}
+
+fn is_safe_relative_ref(path: &str) -> bool {
+    let trimmed = path.trim();
+    !trimmed.is_empty()
+        && !Path::new(trimmed).is_absolute()
+        && !trimmed.contains("..")
+        && !trimmed.contains('\0')
+}
+
+fn write_editorial_preferences(out: &mut String, prefs: &ProjectPreferences) {
+    writeln!(out, "## Editorial Preferences").unwrap();
+    let format_desc = match prefs.video_format {
+        Some(VideoFormat::Landscape16x9) => "16:9 (1920x1080 landscape)",
+        Some(VideoFormat::Portrait9x16) => "9:16 (1080x1920 vertical)",
+        None => "not set",
+    };
+    let voice_desc = match prefs.voiceover_mode {
+        Some(VoiceoverMode::Tts) => {
+            "tts — generated AI narration via zero-leak `\"$ANAKOT_CLI_BIN\" --tts-cli`"
+        }
+        Some(VoiceoverMode::User) => {
+            "user — user-recorded voiceover (do NOT generate AI TTS; leave narration to the user's audio)"
+        }
+        None => "not set",
+    };
+    writeln!(out, "- Video Format: {format_desc}").unwrap();
+    writeln!(out, "- Voiceover Mode: {voice_desc}").unwrap();
+    writeln!(
+        out,
+        "- Onboarding Completed: {}",
+        if prefs.onboarding_completed { "yes" } else { "no" }
+    )
+    .unwrap();
+    if !prefs.onboarding_completed || prefs.video_format.is_none() || prefs.voiceover_mode.is_none() {
+        writeln!(
+            out,
+            "- First-Time Onboarding Rule: Preferences are incomplete. On first footage drop or first editing prompt in this project, ask the user for video format (`16:9` vs `9:16`) and voiceover choice (generated AI TTS vs user-recorded voiceover) using a `cutcode-question` block unless already specified."
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "- Compliance: Follow this format for canvas sizing, pacing, safe margins, and template `aspectRatios`, and obey the voiceover mode strictly."
+        )
+        .unwrap();
+    }
+    writeln!(out).unwrap();
+}
+
+fn write_selected_object(
+    out: &mut String,
+    manifest: &ProjectManifest,
+    selected: &crate::models::agent::SelectedObjectRef,
+) {
+    writeln!(out, "## Selected Object").unwrap();
+    let Some(clip) = manifest.clips.iter().find(|c| c.id == selected.clip_id) else {
+        writeln!(
+            out,
+            "- Note: Selected object `{}` (\"{}\") was not found in the current manifest; verify the target clip before editing.",
+            selected.clip_id, selected.name
+        )
+        .unwrap();
+        writeln!(out).unwrap();
+        return;
+    };
+
+    let strip_type = effective_strip_type(clip);
+    writeln!(out, "- ID: `{}`", clip.id).unwrap();
+    writeln!(out, "- Name: {}", clip.name).unwrap();
+    writeln!(out, "- Strip Type: {}", strip_type_label(strip_type)).unwrap();
+    if let Some(track) = manifest.tracks.iter().find(|t| t.id == clip.track_id) {
+        let channel = channel_of_track(track, &manifest.tracks);
+        writeln!(
+            out,
+            "- Track: {} (`{}`, Channel {})",
+            track.name, track.id, channel
+        )
+        .unwrap();
+    } else {
+        writeln!(out, "- Track: `{}`", clip.track_id).unwrap();
+    }
+    writeln!(
+        out,
+        "- Time Window: {}s – {}s (duration {}s)",
+        format_number(clip.timeline_start),
+        format_number(clip.timeline_start + clip.duration),
+        format_number(clip.duration)
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Transform: x={}, y={}, scale={}, rotation={}, opacity={}",
+        format_number(clip.transform.x),
+        format_number(clip.transform.y),
+        format_number(clip.transform.scale),
+        format_number(clip.transform.rotation),
+        format_number(clip.transform.opacity)
+    )
+    .unwrap();
+    if let Some(module) = clip.motion_module.as_deref().filter(|m| !m.trim().is_empty()) {
+        writeln!(out, "- Motion Module: `{module}`").unwrap();
+    }
+    if let Some(source) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        writeln!(out, "- Source Path: `{source}`").unwrap();
+    }
+    writeln!(
+        out,
+        "- Reference Rule: Vague references in the user's request (\"this\", \"it\", \"this object\", \"that text\") target clip `{}`.",
+        clip.id
+    )
+    .unwrap();
+    writeln!(out).unwrap();
+}
+
+fn write_attached_images(
+    out: &mut String,
+    images: &[crate::models::agent::ChatImageAttachment],
+) {
+    let valid: Vec<_> = images
+        .iter()
+        .filter(|img| is_safe_relative_ref(&img.relative_path))
+        .collect();
+    if valid.is_empty() {
+        return;
+    }
+    writeln!(out, "## Attached Images").unwrap();
+    writeln!(
+        out,
+        "The user attached reference image(s) to this prompt. Inspect the actual image files using your file/image reading tools; never guess their contents from filenames."
+    )
+    .unwrap();
+    for img in valid {
+        writeln!(
+            out,
+            "- **{}** — `{}` ({}, {} bytes)",
+            img.file_name, img.relative_path, img.mime_type, img.size_bytes
+        )
+        .unwrap();
+    }
+    writeln!(out).unwrap();
+}
+
+fn write_learned_skills_section(out: &mut String, learned_skills: &[LearnedSkillEntry]) {
+    writeln!(out, "## Learned Skills & Templates").unwrap();
+    if learned_skills.is_empty() {
+        writeln!(
+            out,
+            "- (no active learned skills yet; index: `.ai-editor/skills/learned/INDEX.md`)"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            out,
+            "Consult these active user-approved workflows and templates (index: `.ai-editor/skills/learned/INDEX.md`) before inventing new ones:"
+        )
+        .unwrap();
+        for entry in learned_skills {
+            write!(
+                out,
+                "- `{}` — **{}** ({})",
+                entry.slug,
+                entry.title,
+                learned_kind_label(entry.kind)
+            )
+            .unwrap();
+            if let Some(category) = entry.category.as_deref().filter(|c| !c.trim().is_empty()) {
+                write!(out, " [{category}]").unwrap();
+            }
+            writeln!(out, ": {}", entry.summary).unwrap();
+            writeln!(out, "  - Skill Doc: `{}`", entry.skill_path).unwrap();
+            if let Some(ratios) = entry.aspect_ratios.as_ref().filter(|r| !r.is_empty()) {
+                writeln!(out, "  - Aspect Ratios: {}", ratios.join(", ")).unwrap();
+            }
+            if let Some(tags) = entry.tags.as_ref().filter(|t| !t.is_empty()) {
+                writeln!(out, "  - Tags: {}", tags.join(", ")).unwrap();
+            }
+            if let Some(meta_path) = entry.template_meta_path.as_deref() {
+                writeln!(out, "  - Template Metadata: `{meta_path}`").unwrap();
+            }
+            if let Some(module_path) = entry.motion_module_path.as_deref() {
+                writeln!(out, "  - Motion Module: `{module_path}`").unwrap();
+            }
+        }
+    }
+    writeln!(
+        out,
+        "- Proposal Rule: Stage reusable workflows/templates ONLY under `.ai-editor/skills/learned/pending/<runId>-<slug>.json` (using `$ANAKOT_RUN_ID`). Never overwrite active learned files; pending items are not active until accepted by the user. See `references/learned-skills.md`."
+    )
+    .unwrap();
+    writeln!(out).unwrap();
+}
+
+fn write_conversation_pointer(out: &mut String, conversation_turns: usize) {
+    writeln!(out, "## Shared Conversation").unwrap();
+    writeln!(
+        out,
+        "- Transcript: `.ai-editor/CONVERSATION.md` ({conversation_turns} saved turn{})",
+        if conversation_turns == 1 { "" } else { "s" }
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "- Cross-Provider Continuity: Conversation history can span Claude, Codex, Antigravity, and OpenCode. Read `.ai-editor/CONVERSATION.md` and continue prior decisions unless the user redirects."
+    )
+    .unwrap();
+    writeln!(out).unwrap();
 }
 
 fn project_duration(manifest: &ProjectManifest) -> f64 {
@@ -1470,6 +1890,8 @@ mod tests {
             custom_binary_path: None,
             model: None,
             pty_session_id: None,
+            images: None,
+            selected_object: None,
         }
     }
 
@@ -2196,5 +2618,174 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn context_markdown_renders_preferences_selected_object_images_and_learned_skills() {
+        use crate::models::agent::{ChatImageAttachment, SelectedObjectRef};
+
+        let mut request = sample_request();
+        request.selected_object = Some(SelectedObjectRef {
+            clip_id: "clip-1".to_string(),
+            name: "Lower Third".to_string(),
+            strip_type: StripType::Motion,
+            track_id: "t-motion".to_string(),
+            track_name: Some("Motion GFX".to_string()),
+            motion_module: Some("motion/kinetic-lower-third.ts".to_string()),
+        });
+        request.images = Some(vec![ChatImageAttachment {
+            id: "att-1".to_string(),
+            file_name: "style-ref.png".to_string(),
+            relative_path: ".ai-editor/attachments/att-1.png".to_string(),
+            absolute_path: "/tmp/demo/.ai-editor/attachments/att-1.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 4096,
+            created_at: "2026-12-27T00:00:00Z".to_string(),
+        }]);
+
+        let prefs = ProjectPreferences {
+            video_format: Some(VideoFormat::Portrait9x16),
+            voiceover_mode: Some(VoiceoverMode::User),
+            onboarding_completed: true,
+            updated_at: Some("2026-12-27T00:00:00Z".to_string()),
+        };
+        let learned = vec![LearnedSkillEntry {
+            id: "skill-1".to_string(),
+            slug: "fast-vertical-hook".to_string(),
+            title: "Fast Vertical Hook".to_string(),
+            summary: "High-energy 3s vertical opener".to_string(),
+            kind: LearnedSkillKind::Both,
+            category: Some("Hooks".to_string()),
+            tags: Some(vec!["9:16".to_string(), "hook".to_string()]),
+            aspect_ratios: Some(vec!["9:16".to_string()]),
+            default_duration: Some(3.0),
+            skill_path: ".ai-editor/skills/learned/fast-vertical-hook.md".to_string(),
+            template_meta_path: Some(
+                ".ai-editor/skills/learned/templates/fast-vertical-hook.template.json".to_string(),
+            ),
+            motion_module_path: Some(
+                ".ai-editor/skills/learned/templates/fast-vertical-hook.ts".to_string(),
+            ),
+            created_at: "2026-12-27T00:00:00Z".to_string(),
+        }];
+
+        let md = build_context_markdown_with_extras(
+            &request,
+            ContextExtras {
+                tts_configured: true,
+                preferences: Some(&prefs),
+                learned_skills: &learned,
+                conversation_turns: 4,
+            },
+        );
+
+        assert!(md.contains("## Editorial Preferences"));
+        assert!(md.contains("9:16 (1080x1920 vertical)"));
+        assert!(md.contains("do NOT generate AI TTS"));
+        assert!(md.contains("Onboarding Completed: yes"));
+
+        assert!(md.contains("## Selected Object"));
+        assert!(md.contains("- ID: `clip-1`"));
+        assert!(md.contains("- Name: Lower Third"));
+        assert!(md.contains("- Strip Type: motion"));
+        assert!(md.contains("motion/kinetic-lower-third.ts"));
+        assert!(md.contains("Vague references"));
+
+        assert!(md.contains("## Attached Images"));
+        assert!(md.contains("style-ref.png"));
+        assert!(md.contains(".ai-editor/attachments/att-1.png"));
+
+        assert!(md.contains("## Learned Skills & Templates"));
+        assert!(md.contains("Fast Vertical Hook"));
+        assert!(md.contains(".ai-editor/skills/learned/fast-vertical-hook.md"));
+        assert!(md.contains("pending items are not active until accepted"));
+
+        assert!(md.contains("## Shared Conversation"));
+        assert!(md.contains(".ai-editor/CONVERSATION.md"));
+        assert!(md.contains("4 saved turns"));
+
+        // Incomplete preferences include onboarding rule.
+        let incomplete = ProjectPreferences::default();
+        let md_incomplete = build_context_markdown_with_extras(
+            &request,
+            ContextExtras {
+                tts_configured: false,
+                preferences: Some(&incomplete),
+                learned_skills: &[],
+                conversation_turns: 0,
+            },
+        );
+        assert!(md_incomplete.contains("Onboarding Completed: no"));
+        assert!(md_incomplete.contains("First-Time Onboarding Rule"));
+        assert!(md_incomplete.contains("cutcode-question"));
+    }
+
+    #[test]
+    fn conversation_markdown_caps_turns_and_lengths_with_provider_labels() {
+        use crate::models::agent::{ChatImageAttachment, SelectedObjectRef};
+
+        let mut entries = Vec::new();
+        for i in 1..=25 {
+            entries.push(AgentHistoryEntry {
+                id: format!("msg-{i}"),
+                run_id: Some(format!("run-{i}")),
+                role: if i % 2 == 1 {
+                    AgentHistoryRole::User
+                } else {
+                    AgentHistoryRole::Assistant
+                },
+                content: if i == 25 {
+                    "X".repeat(2500)
+                } else {
+                    format!("Message number {i}")
+                },
+                provider_id: Some(if i % 2 == 1 {
+                    AiProviderId::Claude
+                } else {
+                    AiProviderId::OpenCode
+                }),
+                model: Some("sonnet".to_string()),
+                status: Some(AgentHistoryStatus::Completed),
+                error: None,
+                images: if i == 24 {
+                    Some(vec![ChatImageAttachment {
+                        id: "att-1".to_string(),
+                        file_name: "frame.png".to_string(),
+                        relative_path: ".ai-editor/attachments/att-1.png".to_string(),
+                        absolute_path: "/tmp/frame.png".to_string(),
+                        mime_type: "image/png".to_string(),
+                        size_bytes: 512,
+                        created_at: "2026-12-27T00:00:00Z".to_string(),
+                    }])
+                } else {
+                    None
+                },
+                selected_object: if i == 24 {
+                    Some(SelectedObjectRef {
+                        clip_id: "clip-9".to_string(),
+                        name: "Hero Title".to_string(),
+                        strip_type: StripType::Motion,
+                        track_id: "track-motion".to_string(),
+                        track_name: None,
+                        motion_module: None,
+                    })
+                } else {
+                    None
+                },
+                reference_video_name: None,
+                timestamp: format!("2026-12-27T00:00:{i:02}Z"),
+            });
+        }
+
+        let md = build_conversation_markdown(&entries);
+        assert!(md.contains("Showing the most recent 20 of 25 saved turns"));
+        assert!(!md.contains("Message number 1\n"));
+        assert!(!md.contains("Message number 5\n"));
+        assert!(md.contains("Message number 6"));
+        assert!(md.contains("opencode / sonnet"));
+        assert!(md.contains("claude / sonnet"));
+        assert!(md.contains("Selected Object: \"Hero Title\" (`clip-9`, motion)"));
+        assert!(md.contains("`.ai-editor/attachments/att-1.png` (frame.png)"));
+        assert!(md.contains("... [truncated]"));
     }
 }

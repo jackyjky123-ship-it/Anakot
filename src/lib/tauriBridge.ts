@@ -4,14 +4,27 @@ import {
 } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as dialogOpen, save as dialogSave } from "@tauri-apps/plugin-dialog";
+import {
+  mkdir as fsMkdir,
+  remove as fsRemove,
+  writeFile as fsWriteFile,
+} from "@tauri-apps/plugin-fs";
 import type {
   AgentChatEvent,
+  AgentHistoryEntry,
   AgentPromptRequest,
   AiModelInfo,
   AiProviderId,
   AiProviderInfo,
+  ChatImageAttachment,
+  LearnedSkillEntry,
+  LearnedSkillProposal,
   PtyExitEvent,
   PtyOutputEvent,
+} from "../types/agent";
+import {
+  CHAT_IMAGE_EXTENSIONS,
+  CHAT_IMAGE_MAX_BYTES,
 } from "../types/agent";
 import { AI_MODEL_OPTIONS } from "./aiModels";
 import {
@@ -26,6 +39,7 @@ import type {
   MediaMetadata,
   MotionFileEntry,
   ProjectManifest,
+  ProjectPreferences,
   ReferenceVideoInfo,
   TrackKind,
 } from "../types/project";
@@ -332,6 +346,104 @@ export async function exportVideo(request: ExportRequest): Promise<string> {
   return tauriInvoke<string>(IPC_COMMANDS.EXPORT_VIDEO, { request });
 }
 
+function sanitizeOverlayRunId(runId?: string): string {
+  const cleaned = (runId ?? "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (cleaned.length > 0) {
+    return cleaned.slice(0, 64);
+  }
+  return `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function decodeBase64Bytes(input: string): Uint8Array {
+  const trimmed = input.trim();
+  const commaIdx = trimmed.indexOf(",");
+  const raw =
+    trimmed.startsWith("data:") && commaIdx >= 0
+      ? trimmed.slice(commaIdx + 1)
+      : trimmed;
+  const cleaned = raw.replace(/\s+/g, "");
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Create a unique project-scoped overlay directory under
+ * `<projectRoot>/.ai-editor/export_overlays/<runId>`.
+ */
+export async function createExportOverlayDir(
+  projectRoot: string,
+  runId?: string
+): Promise<string> {
+  const trimmedRoot = projectRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmedRoot) {
+    throw new Error("Project root is required to create an overlay directory.");
+  }
+  const safeRunId = sanitizeOverlayRunId(runId);
+  const overlayDir = `${trimmedRoot}/.ai-editor/export_overlays/${safeRunId}`;
+  if (isTauriRuntime()) {
+    await fsMkdir(overlayDir, { recursive: true });
+  }
+  return overlayDir;
+}
+
+/**
+ * Write a rendered PNG motion overlay frame to disk (accepts raw PNG bytes
+ * from `canvas.toBlob` or a base64 / data-URL string).
+ */
+export async function writeOverlayFrameFile(
+  filePath: string,
+  data: Uint8Array | string
+): Promise<void> {
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    throw new Error("Overlay frame file path cannot be empty.");
+  }
+  const normalized = trimmed.replace(/\\/g, "/");
+  if (normalized.split("/").includes("..")) {
+    throw new Error("Overlay frame path must not contain parent traversal.");
+  }
+  if (!isTauriRuntime()) {
+    return;
+  }
+  const bytes = typeof data === "string" ? decodeBase64Bytes(data) : data;
+  await fsWriteFile(trimmed, bytes);
+}
+
+/**
+ * Safely remove a temporary export overlay directory created under
+ * `.ai-editor/export_overlays/<runId>`. No-ops if missing or outside the
+ * export overlays directory.
+ */
+export async function cleanupExportOverlayDir(
+  overlayDir: string
+): Promise<void> {
+  const trimmed = overlayDir.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return;
+  const normalized = trimmed.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  if (segments.includes("..")) return;
+  const marker = "/.ai-editor/export_overlays/";
+  const markerIdx = normalized.lastIndexOf(marker);
+  if (markerIdx < 0) return;
+  const leaf = normalized.slice(markerIdx + marker.length);
+  if (!leaf || leaf.includes("/")) return;
+  if (!isTauriRuntime()) {
+    return;
+  }
+  try {
+    await fsRemove(trimmed, { recursive: true });
+  } catch {
+    // Ignore cleanup errors (e.g. directory already removed).
+  }
+}
+
 // --- AI Desktop Agent & PTY IPC Commands ---
 
 export async function detectAiProviders(
@@ -463,6 +575,152 @@ export async function agentStop(runId: string): Promise<void> {
   return tauriInvoke<void>(IPC_COMMANDS.AGENT_STOP, { runId });
 }
 
+// --- Shared AI History, Attachments, Preferences & Learned Skills ---
+
+export async function readAgentHistory(
+  rootDir: string
+): Promise<AgentHistoryEntry[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return tauriInvoke<AgentHistoryEntry[]>(IPC_COMMANDS.READ_AGENT_HISTORY, {
+    rootDir,
+  });
+}
+
+export async function appendAgentHistory(
+  rootDir: string,
+  entry: AgentHistoryEntry
+): Promise<AgentHistoryEntry> {
+  if (!isTauriRuntime()) {
+    return {
+      ...entry,
+      id: entry.id || `msg_${Date.now()}`,
+      timestamp: entry.timestamp || new Date().toISOString(),
+    };
+  }
+  return tauriInvoke<AgentHistoryEntry>(IPC_COMMANDS.APPEND_AGENT_HISTORY, {
+    rootDir,
+    entry,
+  });
+}
+
+function guessImageMime(ext: string): string {
+  switch (ext) {
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+export async function saveChatAttachment(
+  rootDir: string,
+  fileName: string,
+  dataBase64: string
+): Promise<ChatImageAttachment> {
+  if (!isTauriRuntime()) {
+    const safeName = fileName.split(/[\\/]/).pop()?.trim() || "image.png";
+    const ext = safeName.split(".").pop()?.toLowerCase() ?? "";
+    if (
+      !(CHAT_IMAGE_EXTENSIONS as readonly string[]).includes(ext)
+    ) {
+      throw new Error(
+        `Unsupported image format ".${ext}". Allowed: png, jpg, jpeg, webp, gif.`
+      );
+    }
+    const bytes = decodeBase64Bytes(dataBase64);
+    if (bytes.byteLength === 0) {
+      throw new Error("Image attachment is empty.");
+    }
+    if (bytes.byteLength > CHAT_IMAGE_MAX_BYTES) {
+      throw new Error("Image attachment exceeds the 10 MB limit.");
+    }
+    const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const relativePath = `.ai-editor/attachments/${id}.${ext}`;
+    const trimmedRoot = rootDir.trim().replace(/[\\/]+$/, "");
+    return {
+      id,
+      fileName: safeName,
+      relativePath,
+      absolutePath: trimmedRoot ? `${trimmedRoot}/${relativePath}` : relativePath,
+      mimeType: guessImageMime(ext),
+      sizeBytes: bytes.byteLength,
+      createdAt: new Date().toISOString(),
+    };
+  }
+  return tauriInvoke<ChatImageAttachment>(IPC_COMMANDS.SAVE_CHAT_ATTACHMENT, {
+    rootDir,
+    fileName,
+    dataBase64,
+  });
+}
+
+export async function readProjectPreferences(
+  rootDir: string
+): Promise<ProjectPreferences> {
+  if (!isTauriRuntime()) {
+    return {
+      videoFormat: null,
+      voiceoverMode: null,
+      onboardingCompleted: false,
+    };
+  }
+  return tauriInvoke<ProjectPreferences>(
+    IPC_COMMANDS.READ_PROJECT_PREFERENCES,
+    { rootDir }
+  );
+}
+
+export async function writeProjectPreferences(
+  rootDir: string,
+  preferences: ProjectPreferences
+): Promise<ProjectPreferences> {
+  if (!isTauriRuntime()) {
+    return {
+      ...preferences,
+      updatedAt: preferences.updatedAt ?? new Date().toISOString(),
+    };
+  }
+  return tauriInvoke<ProjectPreferences>(
+    IPC_COMMANDS.WRITE_PROJECT_PREFERENCES,
+    { rootDir, preferences }
+  );
+}
+
+export async function listLearnedSkillProposals(
+  rootDir: string
+): Promise<LearnedSkillProposal[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return tauriInvoke<LearnedSkillProposal[]>(
+    IPC_COMMANDS.LIST_LEARNED_SKILL_PROPOSALS,
+    { rootDir }
+  );
+}
+
+export async function resolveLearnedSkillProposal(
+  rootDir: string,
+  proposalId: string,
+  accept: boolean
+): Promise<LearnedSkillEntry | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return tauriInvoke<LearnedSkillEntry | null>(
+    IPC_COMMANDS.RESOLVE_LEARNED_SKILL_PROPOSAL,
+    { rootDir, proposalId, accept }
+  );
+}
+
 // --- Gemini 3.8 TTS IPC Commands ---
 
 export async function ttsSynthesize(
@@ -581,6 +839,9 @@ export const tauriBridge = {
   importMedia,
   extractReferenceVideo,
   exportVideo,
+  createExportOverlayDir,
+  writeOverlayFrameFile,
+  cleanupExportOverlayDir,
   detectAiProviders,
   listAiModels,
   startProviderLogin,
@@ -590,6 +851,13 @@ export const tauriBridge = {
   ptyKill,
   agentSendPrompt,
   agentStop,
+  readAgentHistory,
+  appendAgentHistory,
+  saveChatAttachment,
+  readProjectPreferences,
+  writeProjectPreferences,
+  listLearnedSkillProposals,
+  resolveLearnedSkillProposal,
   ttsSynthesize,
   ttsGetQuota,
   ttsSaveApiKey,

@@ -229,16 +229,25 @@ between two pipelines automatically:
      (`normal`/`alpha_over`) or `blend` (the other 12 blend modes).
      `adjustment` strips filter and blend the accumulated frame below them.
      `motion` strips gate copies of the rendered PNG overlay sequence
-     (`frame_%06d.png` in `<project>/.anakot_overlays/export_<timestamp>/`) to
+     (`frame_%06d.png` in `<project>/.ai-editor/export_overlays/<runId>/`) to
      each strip's `[timelineStart, timelineStart + duration]` window at its
-     channel position. A final `colorManagement` `curves=master` pass is
-     applied to the composite when non-identity.
+     channel position. When active `motion` strips are present and motion
+     overlays are enabled, Rust export validates that a non-empty PNG sequence
+     exists and fails with a clear error instead of silently rendering black. A
+     final `colorManagement` `curves=master` pass is applied to the composite
+     when non-identity.
   5. **Audio:** mixes audio from every non-muted `sound` and `movie` strip on
      any channel (`atrim`, static `volume`, `fadeIn`, `fadeOut`, `adelay`,
      `soundOffset`, `holdStart`/`holdEnd`, `reverseFrames`/`areverse`,
-     `pan`, `sound_eq` peaking bands, 48kHz stereo; `speed` effects chain
-     `atempo` filters in `0.5..=2.0`). Video clips without an audio stream are
-     auto-muted automatically. `volume` keyframes are NOT applied in export.
+     `pan`, `sound_eq` peaking bands, 48kHz stereo float). For `speed` effects,
+     audio mirrors the consumed video window (`atrim` source scaled by speed,
+     `atempo` factors in `0.5..=2.0`, exact effect-duration `atrim`, then
+     volume/fades/holds/timeline `adelay`), while original-speed audio plays
+     only for unconsumed windows. Both legacy and extended outputs pass through
+     a master 48 kHz stereo float resample + lookahead `alimiter` (`limit=0.95`,
+     preventing clipping on summed tracks). Video/sound clips without an audio
+     stream are probed (cached per file) and skipped automatically. `volume`
+     keyframes are NOT applied in export.
   6. **Output:** H.264/AAC MP4 (`yuv420p`, `-movflags +faststart`), optional
      CRF (default `20`).
 
@@ -338,7 +347,7 @@ Implications:
 
 ### Overlay frame budget
 
-The export pass renders `ceil(timelineDuration * fps)` PNG frames (capped at
-3600 by default → 120s at 30fps). Long timelines with motion clips will be
-slow to export. Keep motion_overlay clips focused; if the project is very long,
-ensure the export dialog's limit covers the timeline or split the edit.
+The export pass renders `ceil(timelineDuration * fps)` PNG frames into a
+project-scoped temporary folder under `.ai-editor/export_overlays/<runId>/` and
+cleans it up after export. Long timelines with motion clips take longer to
+render; keep motion overlay clips focused on the moments where graphics appear.

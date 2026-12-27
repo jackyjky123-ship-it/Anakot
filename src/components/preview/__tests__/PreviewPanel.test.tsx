@@ -392,6 +392,81 @@ describe("TransportBar", () => {
       "00:00:02:15"
     );
   });
+
+  it("handles sequencer variant Current frame input valid, invalid, clamped, and Escape edits without uncontrolled/controlled warnings or playback re-renders", () => {
+    loadProject([makeClip({ duration: 10 })], { fps: 30 });
+    act(() => useEditorStore.getState().setCurrentTime(0));
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    let transportRenders = 0;
+    try {
+      render(
+        <Profiler
+          id="transport-bar-sequencer"
+          onRender={() => {
+            transportRenders += 1;
+          }}
+        >
+          <TransportBar variant="sequencer" fps={30} />
+        </Profiler>
+      );
+
+      const frameInput = screen.getByLabelText(
+        "Current frame"
+      ) as HTMLInputElement;
+      expect(frameInput.value).toBe("0");
+
+      // Invalid text when already at frame 0 must reset displayed value to "0"
+      fireEvent.focus(frameInput);
+      fireEvent.change(frameInput, { target: { value: "abc" } });
+      fireEvent.blur(frameInput);
+      expect(frameInput.value).toBe("0");
+      expect(useEditorStore.getState().currentTime).toBe(0);
+
+      // Valid frame commit seeks accurately
+      fireEvent.focus(frameInput);
+      fireEvent.change(frameInput, { target: { value: "45" } });
+      fireEvent.keyDown(frameInput, { key: "Enter" });
+      expect(useEditorStore.getState().currentTime).toBeCloseTo(1.5, 5);
+      expect(frameInput.value).toBe("45");
+
+      // Out-of-range commit clamps to endFrame (300) and resets display even when already at endFrame
+      act(() => useEditorStore.getState().setCurrentTime(10));
+      expect(frameInput.value).toBe("300");
+      fireEvent.focus(frameInput);
+      fireEvent.change(frameInput, { target: { value: "99999" } });
+      fireEvent.blur(frameInput);
+      expect(frameInput.value).toBe("300");
+      expect(useEditorStore.getState().currentTime).toBeCloseTo(10, 5);
+
+      // Escape restores live frame without mutating currentTime
+      fireEvent.focus(frameInput);
+      fireEvent.change(frameInput, { target: { value: "12" } });
+      fireEvent.keyDown(frameInput, { key: "Escape" });
+      expect(frameInput.value).toBe("300");
+      expect(useEditorStore.getState().currentTime).toBeCloseTo(10, 5);
+
+      // 0 React re-renders during currentTime ticks while input value stays synced
+      transportRenders = 0;
+      act(() => {
+        useEditorStore.getState().setCurrentTime(2);
+        useEditorStore.getState().setCurrentTime(3);
+      });
+      expect(transportRenders).toBe(0);
+      expect(frameInput.value).toBe("90");
+
+      // Zero React uncontrolled <-> controlled warnings
+      const warningText = consoleErrorSpy.mock.calls
+        .map((call) => call.map(String).join(" "))
+        .join("\n");
+      expect(warningText).not.toMatch(/uncontrolled|controlled/i);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
 
 describe("VideoStage & PreviewPanel", () => {

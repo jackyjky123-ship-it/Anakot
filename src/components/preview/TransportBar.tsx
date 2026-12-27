@@ -127,8 +127,10 @@ interface TransportFrameInputProps {
 }
 
 /**
- * Isolated frame-number input for the sequencer transport bar. Updates DOM
- * input value directly via `playbackClock` when not actively being edited.
+ * Isolated frame-number input for the sequencer transport bar. Purely
+ * uncontrolled input that updates its DOM value directly via `playbackClock`
+ * when not actively being edited, and always resets to the clamped numeric
+ * frame on commit or Escape (0 React re-renders during playback).
  */
 const TransportFrameInput = memo(function TransportFrameInput({
   fps,
@@ -136,9 +138,7 @@ const TransportFrameInput = memo(function TransportFrameInput({
   onCommitTime,
 }: TransportFrameInputProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [frameDraft, setFrameDraft] = useState<string | null>(null);
   const editingRef = useRef(false);
-  editingRef.current = frameDraft !== null;
 
   const computeFrame = (time: number) =>
     Math.min(
@@ -160,14 +160,18 @@ const TransportFrameInput = memo(function TransportFrameInput({
   }, [fps, endFrame]);
 
   const commitFrame = () => {
-    if (frameDraft === null) return;
-    const trimmed = frameDraft.trim();
+    if (!editingRef.current) return;
+    editingRef.current = false;
+    const raw = inputRef.current?.value ?? "";
+    const trimmed = raw.trim();
     const parsed = Number(trimmed);
     const clamped =
       trimmed !== "" && Number.isFinite(parsed)
         ? Math.min(endFrame, Math.max(0, Math.round(parsed)))
         : 0;
-    setFrameDraft(null);
+    if (inputRef.current) {
+      inputRef.current.value = String(clamped);
+    }
     onCommitTime(clamped / fps);
   };
 
@@ -175,12 +179,14 @@ const TransportFrameInput = memo(function TransportFrameInput({
     if (event.key === "Enter") {
       event.preventDefault();
       commitFrame();
+      inputRef.current?.blur();
     } else if (event.key === "Escape") {
       event.preventDefault();
-      setFrameDraft(null);
+      editingRef.current = false;
       if (inputRef.current) {
         inputRef.current.value = String(computeFrame(getCurrentTime()));
       }
+      inputRef.current?.blur();
     }
   };
 
@@ -193,13 +199,10 @@ const TransportFrameInput = memo(function TransportFrameInput({
         inputMode="numeric"
         aria-label="Current frame"
         defaultValue={String(initialFrame)}
-        value={frameDraft !== null ? frameDraft : undefined}
         onFocus={(event) => {
-          const liveFrame = String(computeFrame(getCurrentTime()));
-          if (frameDraft === null) setFrameDraft(liveFrame);
+          editingRef.current = true;
           event.currentTarget.select();
         }}
-        onChange={(event) => setFrameDraft(event.target.value)}
         onBlur={commitFrame}
         onKeyDown={handleFrameKeyDown}
         className="h-6 w-12 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-sunken)] px-1 text-right text-[11px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-crimson)]"

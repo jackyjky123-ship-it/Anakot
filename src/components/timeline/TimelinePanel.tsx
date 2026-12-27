@@ -129,6 +129,7 @@ export function TimelinePanel({
     Record<string, { hidden: boolean; muted: boolean }> | null
   >(null);
   const activeCleanupRef = useRef<(() => void) | null>(null);
+  const panPointerHandledRef = useRef(false);
 
   const [viewportWidth, setViewportWidth] = useState(1000);
   const [snapGuides, setSnapGuides] = useState<number[]>([]);
@@ -432,12 +433,23 @@ export function TimelinePanel({
       e: ReactPointerEvent<HTMLDivElement> | ReactMouseEvent<HTMLDivElement>,
       mode: "pointer" | "mouse"
     ) => {
+      if (mode === "pointer") {
+        const isMiddle = e.button === 1;
+        const isAltLeft = e.button === 0 && e.altKey;
+        if (!isMiddle && !isAltLeft) return;
+        panPointerHandledRef.current = true;
+      } else if (panPointerHandledRef.current) {
+        panPointerHandledRef.current = false;
+        return;
+      }
+
       const isMiddle = e.button === 1;
       const isAltLeft = e.button === 0 && e.altKey;
       if (!isMiddle && !isAltLeft) return;
       const scrollEl = scrollRef.current;
       if (!scrollEl) return;
 
+      activeCleanupRef.current?.();
       e.preventDefault();
       e.stopPropagation();
 
@@ -479,6 +491,7 @@ export function TimelinePanel({
       };
 
       const finish = () => {
+        activeCleanupRef.current = null;
         if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
           window.cancelAnimationFrame(rafId);
           rafId = null;
@@ -494,6 +507,8 @@ export function TimelinePanel({
         }
         window.removeEventListener("blur", finish);
       };
+
+      activeCleanupRef.current = finish;
 
       if (mode === "pointer") {
         window.addEventListener("pointermove", onMove);
@@ -536,17 +551,6 @@ export function TimelinePanel({
         safeZoom
       );
 
-      // Snapshot lane vertical offsets at drag start so GPU translate3d Y-offsets are exact.
-      const trackTopById = new Map<string, number>();
-      for (const track of orderedVisibleTracks) {
-        const el = laneRefs.current.get(track.id);
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          if (rect.height > 0) {
-            trackTopById.set(track.id, rect.top);
-          }
-        }
-      }
       const clipById = new Map(baseManifest.clips.map((c) => [c.id, c]));
       const origChannelByTrackId = new Map(
         (baseManifest.tracks ?? []).map((t) => [
@@ -589,10 +593,20 @@ export function TimelinePanel({
           const dxPx = (placement.start - origClip.timelineStart) * safeZoom;
           let dyPx = 0;
           if (placement.trackId !== origClip.trackId) {
-            const origTop = trackTopById.get(origClip.trackId);
-            const destTop = trackTopById.get(placement.trackId);
-            if (origTop !== undefined && destTop !== undefined) {
-              dyPx = destTop - origTop;
+            // Measure live lane rects so newly expanded keyframe lanes stay 1:1 aligned.
+            const origRect = laneRefs.current
+              .get(origClip.trackId)
+              ?.getBoundingClientRect();
+            const destRect = laneRefs.current
+              .get(placement.trackId)
+              ?.getBoundingClientRect();
+            if (
+              origRect &&
+              destRect &&
+              origRect.height > 0 &&
+              destRect.height > 0
+            ) {
+              dyPx = destRect.top - origRect.top;
             } else {
               const origCh = origChannelByTrackId.get(origClip.trackId) ?? 1;
               dyPx = (origCh - placement.channel) * BASE_ROW_HEIGHT;
@@ -720,9 +734,9 @@ export function TimelinePanel({
           scrollEl.scrollLeft = Math.max(0, prevLeft + scrollDx);
           if (scrollEl.scrollLeft !== prevLeft) {
             evaluateDragAt(lastClientX, lastClientY);
-          }
-          if (typeof window.requestAnimationFrame === "function") {
-            edgeScrollRafId = window.requestAnimationFrame(tickEdgeScroll);
+            if (typeof window.requestAnimationFrame === "function") {
+              edgeScrollRafId = window.requestAnimationFrame(tickEdgeScroll);
+            }
           }
         }
       };
@@ -868,7 +882,7 @@ export function TimelinePanel({
       window.addEventListener("keydown", handleKeyDown, true);
       window.addEventListener("blur", handleAbort);
     },
-    [headerWidth, orderedVisibleTracks, resolveChannelAtClientY, safeZoom]
+    [headerWidth, resolveChannelAtClientY, safeZoom]
   );
 
   // Rubber-band marquee box-select on empty track lane space.
@@ -893,6 +907,19 @@ export function TimelinePanel({
       const contentRectAtStart = contentEl.getBoundingClientRect();
 
       const toContentCoords = (clientX: number, clientY: number) => {
+        const scrollRect = scrollEl.getBoundingClientRect();
+        if (scrollRect.width > 0 && scrollRect.height > 0) {
+          return {
+            x: Math.max(
+              headerWidth,
+              clientX - scrollRect.left + scrollEl.scrollLeft
+            ),
+            y: Math.max(
+              TIME_RULER_HEIGHT,
+              clientY - scrollRect.top + scrollEl.scrollTop
+            ),
+          };
+        }
         const rect = contentEl.getBoundingClientRect();
         const refRect = rect.width > 0 ? rect : contentRectAtStart;
         return {
@@ -904,12 +931,17 @@ export function TimelinePanel({
       const startPt = toContentCoords(startClientX, startClientY);
       let dragging = false;
       let cancelled = false;
+      let lastClientX = startClientX;
+      let lastClientY = startClientY;
       let lastAppliedSelection = initialSelection;
       let rafId: number | null = null;
+      let edgeScrollRafId: number | null = null;
       let pendingPoint: { x: number; y: number } | null = null;
 
       const applyMarquee = (clientX: number, clientY: number) => {
         if (cancelled) return;
+        lastClientX = clientX;
+        lastClientY = clientY;
         const dx = clientX - startClientX;
         const dy = clientY - startClientY;
         if (!dragging && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
@@ -978,12 +1010,85 @@ export function TimelinePanel({
         }
       };
 
+      const stopEdgeScroll = () => {
+        if (
+          edgeScrollRafId !== null &&
+          typeof window.cancelAnimationFrame === "function"
+        ) {
+          window.cancelAnimationFrame(edgeScrollRafId);
+          edgeScrollRafId = null;
+        }
+      };
+
+      const tickEdgeScroll = () => {
+        edgeScrollRafId = null;
+        if (cancelled || !dragging) return;
+        const rect = scrollEl.getBoundingClientRect();
+        if (rect.width <= 0) return;
+
+        const leftBound = rect.left + headerWidth;
+        const rightBound = rect.right;
+        let scrollDx = 0;
+
+        if (lastClientX < leftBound + EDGE_SCROLL_MARGIN_PX) {
+          const ratio = Math.min(
+            1,
+            Math.max(
+              0,
+              (leftBound + EDGE_SCROLL_MARGIN_PX - lastClientX) /
+                EDGE_SCROLL_MARGIN_PX
+            )
+          );
+          scrollDx = -Math.ceil(ratio * EDGE_SCROLL_MAX_SPEED_PX);
+        } else if (lastClientX > rightBound - EDGE_SCROLL_MARGIN_PX) {
+          const ratio = Math.min(
+            1,
+            Math.max(
+              0,
+              (lastClientX - (rightBound - EDGE_SCROLL_MARGIN_PX)) /
+                EDGE_SCROLL_MARGIN_PX
+            )
+          );
+          scrollDx = Math.ceil(ratio * EDGE_SCROLL_MAX_SPEED_PX);
+        }
+
+        if (scrollDx !== 0) {
+          const prevLeft = scrollEl.scrollLeft;
+          scrollEl.scrollLeft = Math.max(0, prevLeft + scrollDx);
+          if (scrollEl.scrollLeft !== prevLeft) {
+            applyMarquee(lastClientX, lastClientY);
+            if (typeof window.requestAnimationFrame === "function") {
+              edgeScrollRafId = window.requestAnimationFrame(tickEdgeScroll);
+            }
+          }
+        }
+      };
+
+      const maybeStartEdgeScroll = () => {
+        if (
+          edgeScrollRafId !== null ||
+          !dragging ||
+          typeof window.requestAnimationFrame !== "function"
+        ) {
+          return;
+        }
+        const rect = scrollEl.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const nearLeft =
+          lastClientX < rect.left + headerWidth + EDGE_SCROLL_MARGIN_PX;
+        const nearRight = lastClientX > rect.right - EDGE_SCROLL_MARGIN_PX;
+        if (nearLeft || nearRight) {
+          edgeScrollRafId = window.requestAnimationFrame(tickEdgeScroll);
+        }
+      };
+
       const flushPending = () => {
         rafId = null;
         if (pendingPoint && !cancelled) {
           const pt = pendingPoint;
           pendingPoint = null;
           applyMarquee(pt.x, pt.y);
+          maybeStartEdgeScroll();
           if (typeof window.requestAnimationFrame === "function") {
             rafId = window.requestAnimationFrame(flushPending);
           }
@@ -994,6 +1099,7 @@ export function TimelinePanel({
         if (cancelled) return;
         if (rafId === null) {
           applyMarquee(ev.clientX, ev.clientY);
+          maybeStartEdgeScroll();
           if (typeof window.requestAnimationFrame === "function") {
             rafId = window.requestAnimationFrame(flushPending);
           }
@@ -1008,6 +1114,7 @@ export function TimelinePanel({
           window.cancelAnimationFrame(rafId);
           rafId = null;
         }
+        stopEdgeScroll();
         if (mode === "pointer") {
           window.removeEventListener("pointermove", handleMove);
           window.removeEventListener("pointerup", handleUp);

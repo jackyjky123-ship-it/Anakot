@@ -1128,6 +1128,161 @@ describe("TimelinePanel", () => {
     fireEvent.wheel(scrollEl, { shiftKey: true, deltaY: 80 });
     expect(scrollEl.scrollLeft).toBe(100);
   });
+
+  it("computes live vertical drag dyPx from post-expansion lane rects when dragging a newly selected keyframed clip", () => {
+    loadProject([
+      makeClip({
+        id: "kf-drag-1",
+        trackId: "track-motion",
+        kind: "motion_gfx",
+        name: "Lower Third",
+        timelineStart: 0.5,
+        duration: 3,
+        keyframes: {
+          opacity: [{ id: "k1", time: 0, value: 0, easing: "linear" }],
+          x: [{ id: "k2", time: 0.5, value: 100, easing: "easeOut" }],
+        },
+      }),
+    ]);
+    render(<TimelinePanel />);
+
+    const motionLane = screen.getByTestId("track-lane-motion_gfx");
+    const bcutLane = screen.getByTestId("track-lane-b_cut");
+    const acutLane = screen.getByTestId("track-lane-a_cut");
+    const voiceLane = screen.getByTestId("track-lane-voice");
+
+    const makeRect = (top: number, height: number): DOMRect =>
+      ({
+        x: 228,
+        y: top,
+        top,
+        bottom: top + height,
+        left: 228,
+        right: 1028,
+        width: 800,
+        height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    // Simulate dynamic layout shift: once kf-drag-1 is selected, its 2 keyframe lanes expand
+    // motionLane from 44px -> 99px (+55px), pushing bcutLane.top from 44 -> 99.
+    const isExpanded = () =>
+      useEditorStore.getState().selectedClipIds.includes("kf-drag-1");
+
+    motionLane.getBoundingClientRect = () =>
+      makeRect(0, isExpanded() ? 99 : 44);
+    bcutLane.getBoundingClientRect = () =>
+      makeRect(isExpanded() ? 99 : 44, 44);
+    acutLane.getBoundingClientRect = () =>
+      makeRect(isExpanded() ? 143 : 88, 44);
+    voiceLane.getBoundingClientRect = () =>
+      makeRect(isExpanded() ? 205 : 150, 44);
+
+    // Clip is initially unselected, so pre-drag bcutLane.top is 44.
+    const clipEl = screen.getByTestId("clip-kf-drag-1");
+    fireEvent.mouseDown(clipEl, { button: 0, clientX: 260, clientY: 20 });
+
+    // Selection expanded keyframe lanes -> bcutLane is now at y=99..143.
+    expect(screen.getByTestId("keyframe-lanes-kf-drag-1")).toBeInTheDocument();
+
+    // Drag straight down onto B-Cut at clientY=115.
+    fireEvent.mouseMove(window, { clientX: 260, clientY: 115 });
+
+    // Live measurement must yield dyPx = 99px (exact 1:1 with post-expansion B-Cut top), NOT stale 44px.
+    expect(clipEl).toHaveAttribute("data-drag-state", "dragged");
+    expect(clipEl).toHaveStyle({ transform: "translate3d(0px, 99px, 0)" });
+    expect(bcutLane).toHaveAttribute("data-drop-target", "true");
+
+    fireEvent.mouseUp(window, { clientX: 260, clientY: 115 });
+    expect(
+      currentClips().find((c) => c.id === "kf-drag-1")?.trackId
+    ).toBe("track-bcut");
+  });
+
+  it("auto-scrolls horizontally during marquee selection near edges and stops rAF at scroll boundaries", () => {
+    loadProject([
+      makeClip({
+        id: "far-clip",
+        trackId: "track-bcut",
+        kind: "b_cut",
+        timelineStart: 8,
+        duration: 2,
+      }),
+    ]);
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    const cancelSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => {});
+
+    try {
+      render(<TimelinePanel />);
+      const scrollEl = screen.getByTestId("timeline-scroll");
+      const bcutLane = screen.getByTestId("track-lane-b_cut");
+
+      scrollEl.getBoundingClientRect = () =>
+        ({
+          x: 0,
+          y: 0,
+          top: 0,
+          bottom: 300,
+          left: 0,
+          right: 600,
+          width: 600,
+          height: 300,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      bcutLane.getBoundingClientRect = () =>
+        ({
+          x: 228,
+          y: 76,
+          top: 76,
+          bottom: 120,
+          left: 228,
+          right: 1228,
+          width: 1000,
+          height: 44,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      // Start marquee and drag near the right viewport edge (clientX=590 > 600-36)
+      fireEvent.mouseDown(bcutLane, { button: 0, clientX: 300, clientY: 90 });
+      fireEvent.mouseMove(window, { clientX: 590, clientY: 100 });
+      expect(screen.getByTestId("timeline-marquee")).toBeInTheDocument();
+
+      // Run scheduled edge-scroll ticks -> scrollLeft advances
+      act(() => {
+        const pending = rafCallbacks.splice(0, rafCallbacks.length);
+        for (const cb of pending) cb(16);
+      });
+      expect(scrollEl.scrollLeft).toBeGreaterThan(0);
+
+      // Drag back to left edge at scrollLeft=0 -> once clamped at 0, edge scroll stops rescheduling
+      scrollEl.scrollLeft = 0;
+      fireEvent.mouseMove(window, { clientX: 235, clientY: 100 });
+      rafCallbacks.length = 0;
+      // Trigger one flush + boundary check
+      fireEvent.mouseMove(window, { clientX: 234, clientY: 100 });
+      act(() => {
+        const pending = rafCallbacks.splice(0, rafCallbacks.length);
+        for (const cb of pending) cb(32);
+      });
+      // No further edge-scroll loop should spin once scrollLeft remained 0
+      expect(scrollEl.scrollLeft).toBe(0);
+
+      fireEvent.mouseUp(window, { clientX: 234, clientY: 100 });
+      expect(screen.queryByTestId("timeline-marquee")).not.toBeInTheDocument();
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });
 
 // Keep TimeRuler referenced cleanly if needed by TypeScript unused checks

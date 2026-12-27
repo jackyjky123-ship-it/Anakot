@@ -428,6 +428,14 @@ export const ClipBlock = memo(function ClipBlock({
   const pointerDownHandledRef = useRef(false);
   const downHandledRef = useRef(false);
   const trimPointerHandledRef = useRef(false);
+  const activeGestureCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeGestureCleanupRef.current?.();
+      activeGestureCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -541,6 +549,7 @@ export const ClipBlock = memo(function ClipBlock({
   };
 
   const startStandaloneDrag = (startX: number, startY: number) => {
+    activeGestureCleanupRef.current?.();
     const baseClip = clip;
     const storeState = useEditorStore.getState();
     const markers = storeState.manifest?.markers;
@@ -557,6 +566,7 @@ export const ClipBlock = memo(function ClipBlock({
     let hoveredChannel: number | null = null;
 
     const cleanup = () => {
+      activeGestureCleanupRef.current = null;
       window.removeEventListener("mousemove", handleMove);
       window.removeEventListener("mouseup", handleUp);
       window.removeEventListener("keydown", handleKeyDown, true);
@@ -653,6 +663,7 @@ export const ClipBlock = memo(function ClipBlock({
       }
     };
 
+    activeGestureCleanupRef.current = handleAbort;
     window.addEventListener("mousemove", handleMove);
     window.addEventListener("mouseup", handleUp);
     window.addEventListener("keydown", handleKeyDown, true);
@@ -764,6 +775,7 @@ export const ClipBlock = memo(function ClipBlock({
     pointerId?: number
   ) => {
     if (isLocked || toolMode !== "select") return;
+    activeGestureCleanupRef.current?.();
     selectClip(clip.id);
 
     const baseClip = clip;
@@ -890,6 +902,7 @@ export const ClipBlock = memo(function ClipBlock({
     };
 
     const cleanup = () => {
+      activeGestureCleanupRef.current = null;
       if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(rafId);
         rafId = null;
@@ -954,6 +967,8 @@ export const ClipBlock = memo(function ClipBlock({
         trimClip(baseClip.id, edge, lastRequested);
       }
     };
+
+    activeGestureCleanupRef.current = handleAbort;
 
     if (mode === "pointer") {
       window.addEventListener("pointermove", handleMove);

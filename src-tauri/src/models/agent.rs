@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use super::project::{ProjectManifest, ReferenceVideoInfo, StripType, TemplateMeta};
 
+/// Maximum number of image attachments accepted per chat prompt.
+pub const CHAT_IMAGE_MAX_COUNT: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VideoFormat {
     #[serde(rename = "16:9")]

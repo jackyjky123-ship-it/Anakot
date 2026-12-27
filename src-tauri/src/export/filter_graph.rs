@@ -111,7 +111,8 @@
 
 use super::ffmpeg::{
     build_audio_chain, build_audio_segment_chain, build_master_audio_mix, detect_overlay_sequence,
-    format_rate, format_sec, probe_has_audio_cached, resolve_clip_path, DEFAULT_EXPORT_CRF,
+    format_rate, format_sec, probe_has_audio_cached, resolve_clip_path, resolve_overlay_dir,
+    DEFAULT_EXPORT_CRF,
 };
 use crate::models::project::{
     channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
@@ -2215,7 +2216,9 @@ pub(crate) fn build_extended_export_args(request: &ExportRequest) -> Vec<String>
         .filter(|dir| !dir.is_empty());
     let has_overlay = request.include_motion_overlays && overlay_dir.is_some();
     let overlay_input_index = if has_overlay {
-        let dir = overlay_dir.unwrap_or("").trim_end_matches(['/', '\\']);
+        let resolved = resolve_overlay_dir(project_root, overlay_dir.unwrap_or(""));
+        let resolved_str = resolved.to_string_lossy();
+        let dir = resolved_str.trim_end_matches(['/', '\\']);
         let (pattern, start_number) = detect_overlay_sequence(dir);
         inputs.push("-framerate".to_string());
         inputs.push(fps_text.clone());

@@ -10,7 +10,7 @@
 //! graphics, keyframes, templates, and what the FFmpeg exporter actually
 //! renders (including documented approximations and preview/export limits).
 
-use crate::models::agent::AgentPromptRequest;
+use crate::models::agent::{AgentPromptRequest, CHAT_IMAGE_MAX_COUNT};
 use crate::models::project::{infer_strip_type, StripType};
 use std::fmt::Write as _;
 use std::fs;
@@ -208,6 +208,7 @@ pub fn build_agent_prompt_for_request(request: &AgentPromptRequest, run_id: &str
                 let rel = img.relative_path.trim();
                 !rel.is_empty() && !Path::new(rel).is_absolute() && !rel.contains("..")
             })
+            .take(CHAT_IMAGE_MAX_COUNT)
             .collect();
         if !safe_images.is_empty() {
             let _ = writeln!(
@@ -763,5 +764,27 @@ mod tests {
         assert!(prompt.contains("motion/callout-badge.ts"));
         assert!(prompt.contains(".ai-editor/attachments/att-1.png"));
         assert!(!prompt.contains("../../etc/passwd"));
+
+        // Passing more than CHAT_IMAGE_MAX_COUNT (4) valid images caps at 4.
+        let mut many_req = request;
+        many_req.images = Some(
+            (1..=6)
+                .map(|i| ChatImageAttachment {
+                    id: format!("att-{i}"),
+                    file_name: format!("img-{i}.png"),
+                    relative_path: format!(".ai-editor/attachments/att-{i}.png"),
+                    absolute_path: format!("/tmp/demo/.ai-editor/attachments/att-{i}.png"),
+                    mime_type: "image/png".to_string(),
+                    size_bytes: 128,
+                    created_at: "2026-12-27T00:00:00Z".to_string(),
+                })
+                .collect(),
+        );
+        let capped_prompt = build_agent_prompt_for_request(&many_req, "run-43");
+        for i in 1..=CHAT_IMAGE_MAX_COUNT {
+            assert!(capped_prompt.contains(&format!("att-{i}.png")));
+        }
+        assert!(!capped_prompt.contains("att-5.png"));
+        assert!(!capped_prompt.contains("att-6.png"));
     }
 }

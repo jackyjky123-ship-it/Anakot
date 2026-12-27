@@ -1461,13 +1461,18 @@ where
     let emit: Arc<dyn Fn(AgentChatEvent) + Send + Sync> = {
         let on_event = Arc::clone(&on_event);
         let terminal_emitted = Arc::clone(&terminal_emitted);
-        Arc::new(move |event: AgentChatEvent| {
+        Arc::new(move |mut event: AgentChatEvent| {
             let is_terminal = matches!(
                 event.kind,
                 AgentChatEventKind::Completed
                     | AgentChatEventKind::Error
                     | AgentChatEventKind::Stopped
             );
+            if event.kind == AgentChatEventKind::Error {
+                if let Some(text) = event.text.as_deref() {
+                    event.text = Some(project_workspace::scrub_sensitive_text(text));
+                }
+            }
             let mut finished = lock(&terminal_emitted);
             if *finished {
                 return;
@@ -1576,8 +1581,10 @@ where
         } else {
             match status {
                 Some(exit_status) if !exit_status.success() => {
-                    let stderr_text = lock(&stderr_buffer).trim().to_string();
-                    let stdout_plain = lock(&stdout_plain_buffer).trim().to_string();
+                    let stderr_text =
+                        project_workspace::scrub_sensitive_text(lock(&stderr_buffer).trim());
+                    let stdout_plain =
+                        project_workspace::scrub_sensitive_text(lock(&stdout_plain_buffer).trim());
                     let text = if !stderr_text.is_empty() {
                         truncate(stderr_text, 1000)
                     } else if !stdout_plain.is_empty() {
@@ -2653,5 +2660,71 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("Authentication expired"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatch_scrubs_secrets_from_stderr_and_stdout_error_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let leaked_key = "AIzaSyDISPATCH_STDERR_LEAK_CHECK_9876";
+
+        // 1. Nonzero exit leaking key on stderr.
+        let stderr_script = temp.path().join("fail-stderr");
+        make_executable_script(
+            &stderr_script,
+            &format!("#!/bin/sh\necho 'failed with key {leaked_key}' >&2\nexit 2\n"),
+        );
+        let registry = Arc::new(RunRegistry::new());
+        let (tx, rx) = mpsc::channel();
+        let mut req = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(stderr_script.to_string_lossy().into_owned()),
+        );
+        req.run_id = Some("run-sec-stderr".to_string());
+        spawn_agent_run(req, &registry, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.contains("run-sec-stderr") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let events: Vec<AgentChatEvent> = rx.try_iter().collect();
+        let err = events
+            .iter()
+            .find(|e| e.kind == AgentChatEventKind::Error)
+            .expect("expected Error event");
+        let text = err.text.as_deref().unwrap_or("");
+        assert!(!text.contains(leaked_key), "stderr secret leaked: {text}");
+        assert!(text.contains("[REDACTED]"), "expected redaction: {text}");
+
+        // 2. Nonzero exit leaking key on plain stdout (empty stderr).
+        let stdout_script = temp.path().join("fail-stdout");
+        make_executable_script(
+            &stdout_script,
+            &format!("#!/bin/sh\necho 'plain stdout error {leaked_key}'\nexit 2\n"),
+        );
+        let (tx2, rx2) = mpsc::channel();
+        let mut req2 = sample_request(
+            &temp.path().to_string_lossy(),
+            Some(stdout_script.to_string_lossy().into_owned()),
+        );
+        req2.run_id = Some("run-sec-stdout".to_string());
+        spawn_agent_run(req2, &registry, move |event| {
+            let _ = tx2.send(event);
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.contains("run-sec-stdout") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let events2: Vec<AgentChatEvent> = rx2.try_iter().collect();
+        let err2 = events2
+            .iter()
+            .find(|e| e.kind == AgentChatEventKind::Error)
+            .expect("expected Error event for stdout");
+        let text2 = err2.text.as_deref().unwrap_or("");
+        assert!(!text2.contains(leaked_key), "stdout secret leaked: {text2}");
+        assert!(text2.contains("[REDACTED]"), "expected redaction: {text2}");
     }
 }

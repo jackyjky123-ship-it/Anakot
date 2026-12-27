@@ -208,6 +208,17 @@ pub fn resolve_clip_path(project_root: &str, source_path: &str) -> PathBuf {
     }
 }
 
+/// Resolve an `overlay_dir` against `project_root` (absolute paths kept as-is).
+pub(super) fn resolve_overlay_dir(project_root: &str, overlay_dir: &str) -> PathBuf {
+    let trimmed = overlay_dir.trim();
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        Path::new(project_root).join(path)
+    }
+}
+
 /// Total timeline duration implied by the manifest clips (max of
 /// `timelineStart + duration`). Returns `0.0` for an empty manifest.
 pub fn timeline_duration(manifest: &ProjectManifest) -> f64 {
@@ -803,7 +814,9 @@ pub fn build_ffmpeg_export_args(request: &ExportRequest) -> Vec<String> {
         .filter(|dir| !dir.is_empty());
     let has_overlay = request.include_motion_overlays && overlay_dir.is_some();
     let overlay_input_index = if has_overlay {
-        let dir = overlay_dir.unwrap_or("").trim_end_matches(['/', '\\']);
+        let resolved = resolve_overlay_dir(project_root, overlay_dir.unwrap_or(""));
+        let resolved_str = resolved.to_string_lossy();
+        let dir = resolved_str.trim_end_matches(['/', '\\']);
         let (pattern, start_number) = detect_overlay_sequence(dir);
         inputs.push("-framerate".to_string());
         inputs.push(fps_text.clone());
@@ -1066,7 +1079,8 @@ fn prepare_request(request: &ExportRequest) -> ExportRequest {
     // does not fail trying to open a nonexistent PNG sequence.
     if prepared.include_motion_overlays && !manifest_has_active_motion(&prepared.manifest) {
         if let Some(dir) = prepared.overlay_dir.as_deref().map(str::trim) {
-            if dir.is_empty() || inspect_overlay_sequence(Path::new(dir)).is_none() {
+            let resolved = resolve_overlay_dir(&request.project_root, dir);
+            if dir.is_empty() || inspect_overlay_sequence(&resolved).is_none() {
                 prepared.overlay_dir = None;
             }
         }
@@ -1685,7 +1699,10 @@ mod tests {
         }
 
         // 4. Full multi-track export with A-cut video + Voice audio + overlay.
-        let overlay_dir = dir.path().join("overlays");
+        let overlay_dir = project_root
+            .join(".ai-editor")
+            .join("export_overlays")
+            .join("e2e");
         fs::create_dir_all(&overlay_dir).unwrap();
         let overlay_status = Command::new("ffmpeg")
             .args([
@@ -3771,8 +3788,13 @@ mod tests {
         let mut motion_clip = make_clip("m-only", "track-motion", TrackKind::MotionGfx, "", 0.0, 1.0);
         motion_clip.source_path = None;
         motion_clip.motion_module = Some("motion/title-reveal.ts".to_string());
-        let v1 = make_clip("v1", "track-voice", TrackKind::Voice, &tone1.to_string_lossy(), 0.0, 1.0);
-        let v2 = make_clip("v2", "track-voice", TrackKind::Voice, &tone2.to_string_lossy(), 0.0, 1.0);
+        // FFmpeg `sine` defaults to -18 dBFS (~0.125 amplitude); drive both
+        // overlapping tracks at volume=8.0 so the pre-limiter sum exceeds
+        // +6 dBFS and genuinely exercises `alimiter=limit=0.95`.
+        let mut v1 = make_clip("v1", "track-voice", TrackKind::Voice, &tone1.to_string_lossy(), 0.0, 1.0);
+        v1.volume = 8.0;
+        let mut v2 = make_clip("v2", "track-voice", TrackKind::Voice, &tone2.to_string_lossy(), 0.0, 1.0);
+        v2.volume = 8.0;
 
         let mut manifest = make_manifest(vec![motion_clip, v1, v2]);
         manifest.width = 160;
@@ -3795,7 +3817,8 @@ mod tests {
             "expected bright green motion frame (non-black), got rgb=({r},{g},{b})"
         );
 
-        // Measure audio max_volume with FFmpeg volumedetect -> must be <= 0.0 dBFS.
+        // Measure audio max_volume with FFmpeg volumedetect -> must engage
+        // limiter ceiling (~ -0.45 dBFS) without exceeding 0.0 dBFS.
         let vol_out = Command::new("ffmpeg")
             .args(["-hide_banner", "-i"])
             .arg(&out_motion)
@@ -3812,8 +3835,8 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("could not parse max_volume from:\n{vol_stderr}"));
         assert!(
-            max_db <= 0.0,
-            "expected limited audio peak <= 0.0 dB, got {max_db} dB"
+            (-2.0..=0.0).contains(&max_db),
+            "expected hot overlapping audio limited near -0.45 dB (in -2.0..=0.0 dB), got {max_db} dB"
         );
 
         // 2. Speed-effect audio alignment integration check (3s movie, 2x speed on [1..2]).
@@ -3897,5 +3920,95 @@ mod tests {
 
         workspace::cleanup_export_overlay_dir(dir.path(), &overlay_dir).unwrap();
         assert!(!overlay_dir.exists());
+    }
+
+    #[test]
+    fn live_ffmpeg_exports_with_relative_overlay_dir_from_different_cwd() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project_root = dir.path().join("proj-rel-overlay");
+        fs::create_dir_all(&project_root).unwrap();
+        assert_ne!(
+            std::env::current_dir().unwrap().canonicalize().unwrap(),
+            project_root.canonicalize().unwrap(),
+            "test requires project_root to differ from process CWD"
+        );
+
+        let rel_overlay = ".ai-editor/export_overlays/rel-motion";
+        let abs_overlay = project_root.join(rel_overlay);
+        fs::create_dir_all(&abs_overlay).unwrap();
+        let gen_ov = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x00ff00:size=160x90:rate=10:duration=1,format=rgba",
+                "-start_number",
+                "0",
+            ])
+            .arg(abs_overlay.join("frame_%06d.png"))
+            .status()
+            .unwrap();
+        assert!(gen_ov.success());
+
+        // 1. Legacy path with relative overlay_dir.
+        let mut motion = make_clip("m-rel", "track-motion", TrackKind::MotionGfx, "", 0.0, 1.0);
+        motion.source_path = None;
+        motion.motion_module = Some("motion/title-reveal.ts".to_string());
+        let mut legacy_manifest = make_manifest(vec![motion.clone()]);
+        legacy_manifest.width = 160;
+        legacy_manifest.height = 90;
+        legacy_manifest.fps = 10.0;
+        let legacy_out = project_root.join("legacy-rel.mp4");
+        let legacy_req = ExportRequest {
+            project_root: project_root.to_string_lossy().into_owned(),
+            manifest: legacy_manifest,
+            output_path: legacy_out.to_string_lossy().into_owned(),
+            overlay_dir: Some(rel_overlay.to_string()),
+            include_motion_overlays: true,
+            crf: Some(23),
+        };
+        export_video_blocking(&legacy_req, |_| {}).expect("legacy export with relative overlay_dir");
+        let (r, g, b) = sample_mp4_rgb_pixel(&legacy_out, 0.5, 160, 90, 80, 45);
+        assert!(
+            g > 180 && r < 60 && b < 60,
+            "expected green motion frame in legacy relative overlay export, got rgb=({r},{g},{b})"
+        );
+
+        // 2. Extended path (color strip + motion strip) with relative overlay_dir.
+        let bg = color_clip("bg-blue", "ch-1", "#0000ff", 0.0, 1.0);
+        let mut ext_motion = make_clip("m-ext", "ch-2", TrackKind::Channel, "", 0.0, 1.0);
+        ext_motion.source_path = None;
+        ext_motion.strip_type = Some(StripType::Motion);
+        ext_motion.motion_module = Some("motion/title-reveal.ts".to_string());
+        let mut ext_manifest = extended_manifest(
+            vec![channel_track("ch-1", 0, 1), channel_track("ch-2", 1, 2)],
+            vec![bg, ext_motion],
+        );
+        ext_manifest.width = 160;
+        ext_manifest.height = 90;
+        ext_manifest.fps = 10.0;
+        let ext_out = project_root.join("extended-rel.mp4");
+        let ext_req = ExportRequest {
+            project_root: project_root.to_string_lossy().into_owned(),
+            manifest: ext_manifest,
+            output_path: ext_out.to_string_lossy().into_owned(),
+            overlay_dir: Some(rel_overlay.to_string()),
+            include_motion_overlays: true,
+            crf: Some(23),
+        };
+        export_video_blocking(&ext_req, |_| {}).expect("extended export with relative overlay_dir");
+        let (r2, g2, b2) = sample_mp4_rgb_pixel(&ext_out, 0.5, 160, 90, 80, 45);
+        assert!(
+            g2 > 180 && r2 < 60 && b2 < 60,
+            "expected green motion frame in extended relative overlay export, got rgb=({r2},{g2},{b2})"
+        );
     }
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::models::agent::{
     AgentHistoryEntry, AgentHistoryRole, AgentHistoryStatus, AgentPromptRequest, AiProviderId,
     LearnedSkillEntry, LearnedSkillKind, ProjectPreferences, VideoFormat, VoiceoverMode,
+    CHAT_IMAGE_MAX_COUNT,
 };
 use crate::models::project::{
     channel_of_track, infer_strip_type, BlendMode, Clip, ColorViewTransform, EffectStripType,
@@ -216,8 +217,20 @@ controls are local UI state only; none alters export.\n",
 }
 
 /// Render the shared cross-provider conversation history into markdown for
-/// `<project_root>/.ai-editor/CONVERSATION.md`.
+/// `<project_root>/.ai-editor/CONVERSATION.md`, scrubbing configured secrets
+/// and `AIzaSy...` tokens.
 pub fn build_conversation_markdown(history: &[AgentHistoryEntry]) -> String {
+    let secrets = crate::tts::gemini_client::all_configured_secrets();
+    build_conversation_markdown_with_secrets(history, &secrets)
+}
+
+/// Pure helper allowing unit tests to verify secret scrubbing with explicit
+/// secret values.
+pub fn build_conversation_markdown_with_secrets(
+    history: &[AgentHistoryEntry],
+    secrets: &[String],
+) -> String {
+    let scrub = |text: &str| workspace::scrub_sensitive_text_with(text, secrets);
     let mut out = String::new();
     writeln!(out, "# anakot Shared Conversation History").unwrap();
     writeln!(out).unwrap();
@@ -261,7 +274,7 @@ in this project. Continue the prior plan, style, and editorial decisions unless 
         if let Some(provider) = entry.provider_id {
             let prov_label = provider_label(provider);
             if let Some(model) = entry.model.as_deref().filter(|m| !m.trim().is_empty()) {
-                meta_parts.push(format!("{prov_label} / {}", model.trim()));
+                meta_parts.push(format!("{prov_label} / {}", scrub(model.trim())));
             } else {
                 meta_parts.push(prov_label.to_string());
             }
@@ -283,7 +296,7 @@ in this project. Continue the prior plan, style, and editorial decisions unless 
             writeln!(
                 out,
                 "- Selected Object: \"{}\" (`{}`, {})",
-                sel.name,
+                scrub(&sel.name),
                 sel.clip_id,
                 strip_type_label(sel.strip_type)
             )
@@ -293,7 +306,8 @@ in this project. Continue the prior plan, style, and editorial decisions unless 
             let refs: Vec<String> = images
                 .iter()
                 .filter(|img| is_safe_relative_ref(&img.relative_path))
-                .map(|img| format!("`{}` ({})", img.relative_path, img.file_name))
+                .take(CHAT_IMAGE_MAX_COUNT)
+                .map(|img| format!("`{}` ({})", img.relative_path, scrub(&img.file_name)))
                 .collect();
             if !refs.is_empty() {
                 writeln!(out, "- Attached Images: {}", refs.join(", ")).unwrap();
@@ -304,17 +318,17 @@ in this project. Continue the prior plan, style, and editorial decisions unless 
             .as_deref()
             .filter(|name| !name.trim().is_empty())
         {
-            writeln!(out, "- Reference Video: {}", ref_name.trim()).unwrap();
+            writeln!(out, "- Reference Video: {}", scrub(ref_name.trim())).unwrap();
         }
 
-        let body = cap_turn_body(&entry.content, MAX_CONVERSATION_TURN_CHARS);
+        let body = cap_turn_body(&scrub(&entry.content), MAX_CONVERSATION_TURN_CHARS);
         if !body.is_empty() {
             writeln!(out).unwrap();
             writeln!(out, "{body}").unwrap();
         }
         if let Some(err) = entry.error.as_deref().filter(|e| !e.trim().is_empty()) {
             writeln!(out).unwrap();
-            writeln!(out, "- Error: {}", cap_turn_body(err, 500)).unwrap();
+            writeln!(out, "- Error: {}", cap_turn_body(&scrub(err), 500)).unwrap();
         }
         writeln!(out).unwrap();
     }
@@ -508,6 +522,7 @@ fn write_attached_images(
     let valid: Vec<_> = images
         .iter()
         .filter(|img| is_safe_relative_ref(&img.relative_path))
+        .take(CHAT_IMAGE_MAX_COUNT)
         .collect();
     if valid.is_empty() {
         return;
@@ -2787,5 +2802,56 @@ mod tests {
         assert!(md.contains("Selected Object: \"Hero Title\" (`clip-9`, motion)"));
         assert!(md.contains("`.ai-editor/attachments/att-1.png` (frame.png)"));
         assert!(md.contains("... [truncated]"));
+    }
+
+    #[test]
+    fn conversation_markdown_scrubs_configured_secrets_and_aizasy_keys() {
+        let aizasy_key = "AIzaSyCONVERSATION_LEAK_CHECK_9999";
+        let custom_secret = "configured-secret-non-aizasy-4242";
+        let entry = AgentHistoryEntry {
+            id: "msg-1".to_string(),
+            run_id: Some("run-1".to_string()),
+            role: AgentHistoryRole::User,
+            content: format!("Check {aizasy_key} and {custom_secret}"),
+            provider_id: Some(AiProviderId::Claude),
+            model: None,
+            status: Some(AgentHistoryStatus::Error),
+            error: Some(format!("Error with {aizasy_key} and {custom_secret}")),
+            images: None,
+            selected_object: None,
+            reference_video_name: None,
+            timestamp: "2026-12-27T00:00:00Z".to_string(),
+        };
+
+        let md = build_conversation_markdown_with_secrets(&[entry], &[custom_secret.to_string()]);
+        assert!(!md.contains(aizasy_key));
+        assert!(!md.contains(custom_secret));
+        assert!(md.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn attached_images_are_capped_to_chat_image_max_count() {
+        use crate::models::agent::ChatImageAttachment;
+
+        let mut request = sample_request();
+        request.images = Some(
+            (1..=6)
+                .map(|i| ChatImageAttachment {
+                    id: format!("att-{i}"),
+                    file_name: format!("img-{i}.png"),
+                    relative_path: format!(".ai-editor/attachments/att-{i}.png"),
+                    absolute_path: format!("/tmp/demo/.ai-editor/attachments/att-{i}.png"),
+                    mime_type: "image/png".to_string(),
+                    size_bytes: 100,
+                    created_at: "2026-12-27T00:00:00Z".to_string(),
+                })
+                .collect(),
+        );
+        let md = build_context_markdown_with_tts(&request, false);
+        for i in 1..=CHAT_IMAGE_MAX_COUNT {
+            assert!(md.contains(&format!("att-{i}.png")), "missing image {i}");
+        }
+        assert!(!md.contains("att-5.png"));
+        assert!(!md.contains("att-6.png"));
     }
 }

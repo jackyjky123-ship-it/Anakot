@@ -22,6 +22,7 @@ import {
   ptyKill,
   ptyWrite,
   readAgentHistory,
+  readClipboardImages,
   resolveLearnedSkillProposal,
   saveChatAttachment,
   startProviderLogin,
@@ -762,6 +763,7 @@ export function AiChatPane({
   const [extracting, setExtracting] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [isDraggingMedia, setIsDraggingMedia] = useState(false);
+  const readingClipboardImageRef = useRef(false);
 
   const handleAddImageFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -855,6 +857,80 @@ export function AiChatPane({
   const handleRemoveImage = (imageId: string) => {
     setAttachedImages((prev) => prev.filter((img) => img.id !== imageId));
     setAttachmentError(null);
+  };
+
+  const handlePasteClipboardFallback = async (): Promise<boolean> => {
+    if (readingClipboardImageRef.current) return false;
+    readingClipboardImageRef.current = true;
+    try {
+      // 1. Native desktop clipboard (fixes Linux WebKitGTK `<textarea>` paste
+      // where clipboard images & copied file URIs are hidden from DOM events).
+      if (typeof readClipboardImages === "function") {
+        try {
+          const payloads = await readClipboardImages();
+          if (Array.isArray(payloads) && payloads.length > 0) {
+            const files: File[] = [];
+            for (const item of payloads) {
+              if (!item || typeof item.dataBase64 !== "string" || !item.dataBase64) {
+                continue;
+              }
+              const binary = atob(item.dataBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i += 1) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              files.push(
+                new File([bytes], item.fileName || "pasted-image.png", {
+                  type: item.mimeType || "image/png",
+                })
+              );
+            }
+            if (files.length > 0) {
+              await handleAddImageFiles(files);
+              return true;
+            }
+          }
+        } catch {
+          // Fall through to browser Async Clipboard API below.
+        }
+      }
+
+      // 2. Browser Async Clipboard API fallback (non-Tauri or WebView with read()).
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.read === "function"
+      ) {
+        try {
+          const clipboardItems = await navigator.clipboard.read();
+          const files: File[] = [];
+          for (const item of clipboardItems) {
+            const imageType = item.types.find((t) =>
+              t.toLowerCase().startsWith("image/")
+            );
+            if (!imageType) continue;
+            const blob = await item.getType(imageType);
+            const ext = extensionFromMime(imageType) ?? "png";
+            files.push(
+              new File([blob], `pasted-image-${Date.now()}-${files.length}.${ext}`, {
+                type: imageType,
+              })
+            );
+            if (files.length >= CHAT_IMAGE_MAX_COUNT) break;
+          }
+          if (files.length > 0) {
+            await handleAddImageFiles(files);
+            return true;
+          }
+        } catch {
+          // Clipboard read permission denied or unsupported — ignore silently.
+        }
+      }
+
+      return false;
+    } finally {
+      readingClipboardImageRef.current = false;
+    }
   };
 
   const handleReferencePath = async (path: string) => {
@@ -1831,6 +1907,7 @@ export function AiChatPane({
         onAttachReference={() => void handleAttachClick()}
         onRemoveReference={() => setReferenceVideo(null)}
         onAddImages={(files) => void handleAddImageFiles(files)}
+        onPasteClipboardFallback={handlePasteClipboardFallback}
         onRemoveImage={handleRemoveImage}
         onClearSelectedObject={clearSelectedObject}
         onSend={() => void dispatchPrompt(prompt)}

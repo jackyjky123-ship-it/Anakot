@@ -18,6 +18,7 @@ import {
   ptyKill,
   ptyWrite,
   readAgentHistory,
+  readClipboardImages,
   readProjectPreferences,
   resolveLearnedSkillProposal,
   saveChatAttachment,
@@ -61,6 +62,7 @@ vi.mock("../../../lib/tauriBridge", () => ({
   readAgentHistory: vi.fn(),
   appendAgentHistory: vi.fn(),
   saveChatAttachment: vi.fn(),
+  readClipboardImages: vi.fn(),
   readProjectPreferences: vi.fn(),
   writeProjectPreferences: vi.fn(),
   listLearnedSkillProposals: vi.fn(),
@@ -84,6 +86,7 @@ const mockedConvertFileSrc = vi.mocked(convertFileSrc);
 const mockedReadAgentHistory = vi.mocked(readAgentHistory);
 const mockedAppendAgentHistory = vi.mocked(appendAgentHistory);
 const mockedSaveChatAttachment = vi.mocked(saveChatAttachment);
+const mockedReadClipboardImages = vi.mocked(readClipboardImages);
 const mockedReadProjectPreferences = vi.mocked(readProjectPreferences);
 const mockedWriteProjectPreferences = vi.mocked(writeProjectPreferences);
 const mockedListLearnedSkillProposals = vi.mocked(listLearnedSkillProposals);
@@ -209,6 +212,7 @@ beforeEach(() => {
 
   mockedDetectAiProviders.mockResolvedValue(createProviders());
   mockedListAiModels.mockResolvedValue([]);
+  mockedReadClipboardImages.mockResolvedValue([]);
   mockedStartProviderLogin.mockResolvedValue(undefined);
   mockedPtyWrite.mockResolvedValue(undefined);
   mockedPtyKill.mockResolvedValue(undefined);
@@ -1774,5 +1778,142 @@ describe("AiChatPane", () => {
       expect(mockedAgentSendPrompt).toHaveBeenCalledTimes(1);
     });
     expect(screen.getAllByTestId("transcript-user-row")).toHaveLength(1);
+  });
+
+  it("attaches pasted images when clipboardData.items has non-image entries and image is in clipboardData.files", async () => {
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const imageFile = new File([pngBytes], "copied.png", { type: "image/png" });
+
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: "string", type: "text/html", getAsFile: () => null }],
+        files: [imageFile],
+        getData: (type: string) =>
+          type === "text/html" ? "<img src='https://example.com/a.png'>" : "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockedSaveChatAttachment).toHaveBeenCalledWith(
+        "/tmp/proj",
+        "copied.png",
+        expect.any(String)
+      );
+    });
+    expect(await screen.findByTestId("chat-pending-images")).toHaveTextContent(
+      "copied.png"
+    );
+  });
+
+  it("falls back to native readClipboardImages when WebKitGTK paste event has empty clipboardData", async () => {
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    mockedReadClipboardImages.mockResolvedValueOnce([
+      {
+        fileName: "pasted-image.png",
+        mimeType: "image/png",
+        dataBase64: tinyPngBase64,
+      },
+    ]);
+
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [],
+        files: [],
+        getData: () => "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockedReadClipboardImages).toHaveBeenCalledTimes(1);
+      expect(mockedSaveChatAttachment).toHaveBeenCalledWith(
+        "/tmp/proj",
+        "pasted-image.png",
+        expect.any(String)
+      );
+    });
+    expect(await screen.findByTestId("chat-pending-images")).toHaveTextContent(
+      "pasted-image.png"
+    );
+  });
+
+  it("falls back to native readClipboardImages on Ctrl+V when WebKitGTK does not fire paste for image-only clipboards", async () => {
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    mockedReadClipboardImages.mockResolvedValueOnce([
+      {
+        fileName: "screenshot.png",
+        mimeType: "image/png",
+        dataBase64: tinyPngBase64,
+      },
+    ]);
+
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    fireEvent.keyDown(textarea, { key: "v", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(mockedReadClipboardImages).toHaveBeenCalledTimes(1);
+      expect(mockedSaveChatAttachment).toHaveBeenCalledWith(
+        "/tmp/proj",
+        "screenshot.png",
+        expect.any(String)
+      );
+    });
+    expect(await screen.findByTestId("chat-pending-images")).toHaveTextContent(
+      "screenshot.png"
+    );
+  });
+
+  it("does not invoke native image clipboard fallback when pasting normal plain text", async () => {
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    fireEvent.keyDown(textarea, { key: "v", ctrlKey: true });
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        files: [],
+        getData: (type: string) =>
+          type === "text/plain" ? "Add a kinetic title at 2s" : "",
+      },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(mockedReadClipboardImages).not.toHaveBeenCalled();
+    expect(mockedSaveChatAttachment).not.toHaveBeenCalled();
+  });
+
+  it("extracts inline data:image URLs pasted via text/html clipboard payloads", async () => {
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    render(<AiChatPane />);
+
+    const textarea = screen.getByLabelText("Prompt");
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        items: [{ kind: "string", type: "text/html", getAsFile: () => null }],
+        files: [],
+        getData: (type: string) =>
+          type === "text/html"
+            ? `<img src="data:image/png;base64,${tinyPngBase64}" />`
+            : "",
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockedSaveChatAttachment).toHaveBeenCalledWith(
+        "/tmp/proj",
+        expect.stringMatching(/^pasted-image-.*\.png$/),
+        expect.any(String)
+      );
+    });
   });
 });

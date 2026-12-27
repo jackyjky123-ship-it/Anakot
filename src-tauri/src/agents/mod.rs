@@ -13,6 +13,7 @@
 //! - `agent:pty-exit` (`PtyExitEvent`)
 //! - `agent:chat-event` (`AgentChatEvent`)
 
+pub mod clipboard;
 pub mod context_builder;
 pub mod dispatcher;
 pub mod providers;
@@ -27,7 +28,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::models::agent::{
     AgentHistoryEntry, AgentPromptRequest, AiModelInfo, AiProviderId, AiProviderInfo,
-    ChatImageAttachment, LearnedSkillEntry, LearnedSkillProposal, ProjectPreferences,
+    ChatImageAttachment, ClipboardImagePayload, LearnedSkillEntry, LearnedSkillProposal,
+    ProjectPreferences,
 };
 use crate::project::{workspace as project_workspace, ProjectWatcherState};
 use std::path::Path;
@@ -287,6 +289,13 @@ pub fn save_chat_attachment(
     let root = resolve_command_root(&root_dir)?;
     project_workspace::save_chat_attachment(&root, &file_name, &data_base64)
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn read_clipboard_images(app: AppHandle) -> Result<Vec<ClipboardImagePayload>, String> {
+    tokio::task::spawn_blocking(move || clipboard::read_clipboard_images(&app))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

@@ -93,6 +93,7 @@ pub fn run() {
             agents::read_agent_history,
             agents::append_agent_history,
             agents::save_chat_attachment,
+            agents::read_clipboard_images,
             agents::read_project_preferences,
             agents::write_project_preferences,
             agents::list_learned_skill_proposals,

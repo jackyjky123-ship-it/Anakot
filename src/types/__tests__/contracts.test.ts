@@ -250,12 +250,12 @@ describe("Canonical Data Contracts", () => {
     expect(JSON.parse(raw)).toEqual(manifest);
   });
 
-  it("pins all 28 IPC command names and all 6 IPC event names", () => {
+  it("pins all 29 IPC command names and all 6 IPC event names", () => {
     const commands = Object.values(IPC_COMMANDS);
     const events = Object.values(IPC_EVENTS);
 
-    expect(commands).toHaveLength(28);
-    expect(new Set(commands).size).toBe(28);
+    expect(commands).toHaveLength(29);
+    expect(new Set(commands).size).toBe(29);
     expect(commands).toEqual(
       expect.arrayContaining([
         "create_project",
@@ -278,6 +278,7 @@ describe("Canonical Data Contracts", () => {
         "read_agent_history",
         "append_agent_history",
         "save_chat_attachment",
+        "read_clipboard_images",
         "read_project_preferences",
         "write_project_preferences",
         "list_learned_skill_proposals",
@@ -449,6 +450,8 @@ describe("Canonical Data Contracts", () => {
     await expect(
       tauriBridge.saveChatAttachment("/tmp/proj", "evil.svg", pngBase64)
     ).rejects.toThrow(/Unsupported image format/);
+
+    expect(await tauriBridge.readClipboardImages()).toEqual([]);
 
     const historyEntry: AgentHistoryEntry = {
       id: "msg-1",

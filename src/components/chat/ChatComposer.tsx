@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { convertFileSrc } from "../../lib/tauriBridge";
 import {
+  CHAT_IMAGE_EXTENSIONS,
   CHAT_IMAGE_MAX_COUNT,
   type ChatImageAttachment,
 } from "../../types/agent";
@@ -54,10 +55,139 @@ export interface ChatComposerProps {
   onAttachReference: () => void;
   onRemoveReference: () => void;
   onAddImages?: (files: File[]) => void;
+  onPasteClipboardFallback?: () => Promise<boolean> | boolean | void;
   onRemoveImage?: (imageId: string) => void;
   onClearSelectedObject?: () => void;
   onSend: () => void;
   onStop: () => void;
+}
+
+const ALLOWED_IMAGE_EXTENSIONS = new Set<string>(CHAT_IMAGE_EXTENSIONS);
+
+function hasAllowedImageExtension(name: string): boolean {
+  const base = (name || "").split(/[\\/]/).pop()?.trim() ?? "";
+  const idx = base.lastIndexOf(".");
+  if (idx <= 0 || idx === base.length - 1) return false;
+  return ALLOWED_IMAGE_EXTENSIONS.has(base.slice(idx + 1).toLowerCase());
+}
+
+function isImageFileCandidate(file: File, itemType?: string): boolean {
+  if (typeof itemType === "string" && itemType.toLowerCase().startsWith("image/")) {
+    return true;
+  }
+  if (typeof file.type === "string" && file.type.toLowerCase().startsWith("image/")) {
+    return true;
+  }
+  return hasAllowedImageExtension(file.name);
+}
+
+function decodeBase64ToFile(
+  mimeType: string,
+  base64Data: string,
+  index: number
+): File | null {
+  try {
+    const clean = base64Data.replace(/\s+/g, "");
+    if (!clean || typeof atob !== "function") return null;
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const lowerMime = mimeType.toLowerCase();
+    const ext =
+      lowerMime === "image/jpeg" || lowerMime === "image/jpg"
+        ? "jpg"
+        : lowerMime === "image/webp"
+          ? "webp"
+          : lowerMime === "image/gif"
+            ? "gif"
+            : "png";
+    return new File([bytes], `pasted-image-${Date.now()}-${index}.${ext}`, {
+      type: lowerMime,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extract pasted image `File`s from a DOM `DataTransfer`.
+ * Checks `items` (including file items with empty MIME types), always falls
+ * through to `files` when `items` yields no images (e.g. mixed HTML + file
+ * clipboards), and decodes inline `<img src="data:image/...">` from HTML.
+ */
+export function extractPastedImageFiles(
+  clipboardData: DataTransfer | null | undefined
+): File[] {
+  if (!clipboardData) return [];
+  const files: File[] = [];
+
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file && isImageFileCandidate(file, item.type)) {
+          files.push(file);
+        }
+      }
+    }
+  }
+
+  if (files.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+    for (const file of Array.from(clipboardData.files)) {
+      if (isImageFileCandidate(file)) {
+        files.push(file);
+      }
+    }
+  }
+
+  if (files.length === 0 && typeof clipboardData.getData === "function") {
+    try {
+      const html = clipboardData.getData("text/html") || "";
+      const dataImgRegex =
+        /<img[^>]+src=["'](data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([^"']+))["']/gi;
+      let match: RegExpExecArray | null = dataImgRegex.exec(html);
+      let idx = 0;
+      while (match && files.length < CHAT_IMAGE_MAX_COUNT) {
+        const decoded = decodeBase64ToFile(match[2], match[3], idx);
+        if (decoded) files.push(decoded);
+        idx += 1;
+        match = dataImgRegex.exec(html);
+      }
+    } catch {
+      // ignore synthetic ClipboardEvent implementations without getData
+    }
+  }
+
+  return files;
+}
+
+/** True when all non-empty lines look like local image file URIs or absolute paths. */
+export function looksLikeImageUriOrPath(raw: string): boolean {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+  if (lines.length === 0 || lines.length > CHAT_IMAGE_MAX_COUNT) return false;
+  return lines.every((line) => {
+    if (line.toLowerCase().startsWith("file://")) {
+      const withoutQuery = line.split(/[?#]/)[0] ?? line;
+      return hasAllowedImageExtension(decodeURIComponentSafe(withoutQuery));
+    }
+    if (line.startsWith("/") || /^[A-Za-z]:[\\/]/.test(line)) {
+      return hasAllowedImageExtension(line);
+    }
+    return false;
+  });
+}
+
+function decodeURIComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function formatBytes(bytes: number): string {
@@ -95,6 +225,7 @@ export function ChatComposer({
   onAttachReference,
   onRemoveReference,
   onAddImages,
+  onPasteClipboardFallback,
   onRemoveImage,
   onClearSelectedObject,
   onSend,
@@ -102,6 +233,19 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const lastPasteEventAtRef = useRef(0);
+  const pasteFallbackTimerRef = useRef<number | null>(null);
+  const promptRef = useRef(prompt);
+  promptRef.current = prompt;
+
+  useEffect(() => {
+    return () => {
+      if (pasteFallbackTimerRef.current !== null) {
+        window.clearTimeout(pasteFallbackTimerRef.current);
+        pasteFallbackTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (focusNonce > 0) {
@@ -121,31 +265,90 @@ export function ChatComposer({
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (canSend) onSend();
+      return;
+    }
+
+    // Linux WebKitGTK often does not fire DOM `paste` on `<textarea>` when the
+    // OS clipboard contains only an image (e.g. screenshot or Copy Image).
+    // Let native paste run untouched; if neither `onPaste` fired nor text value
+    // changed shortly after Ctrl/Cmd+V, fall back to native clipboard reading.
+    if (
+      onPasteClipboardFallback &&
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      const beforeValue = event.currentTarget.value;
+      const beforePasteAt = lastPasteEventAtRef.current;
+      if (pasteFallbackTimerRef.current !== null) {
+        window.clearTimeout(pasteFallbackTimerRef.current);
+      }
+      pasteFallbackTimerRef.current = window.setTimeout(() => {
+        pasteFallbackTimerRef.current = null;
+        if (lastPasteEventAtRef.current !== beforePasteAt) return;
+        const currentVal = textareaRef.current?.value ?? promptRef.current;
+        if (currentVal !== beforeValue) return;
+        void onPasteClipboardFallback();
+      }, 60);
     }
   };
 
   const handlePaste = (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-    if (!onAddImages) return;
-    const clipboardData = event.clipboardData;
-    if (!clipboardData) return;
-    const files: File[] = [];
-    if (clipboardData.items && clipboardData.items.length > 0) {
-      for (const item of Array.from(clipboardData.items)) {
-        if (item.kind === "file" && item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) files.push(file);
-        }
-      }
-    } else if (clipboardData.files && clipboardData.files.length > 0) {
-      for (const file of Array.from(clipboardData.files)) {
-        if (file.type.startsWith("image/")) {
-          files.push(file);
-        }
-      }
+    lastPasteEventAtRef.current = Date.now();
+    if (pasteFallbackTimerRef.current !== null) {
+      window.clearTimeout(pasteFallbackTimerRef.current);
+      pasteFallbackTimerRef.current = null;
     }
-    if (files.length > 0) {
+    if (!onAddImages && !onPasteClipboardFallback) return;
+    const clipboardData = event.clipboardData;
+    if (!clipboardData) {
+      void onPasteClipboardFallback?.();
+      return;
+    }
+
+    const files = extractPastedImageFiles(clipboardData);
+    if (files.length > 0 && onAddImages) {
       event.preventDefault();
       onAddImages(files);
+      return;
+    }
+
+    if (!onPasteClipboardFallback) return;
+
+    let plainText = "";
+    let uriList = "";
+    if (typeof clipboardData.getData === "function") {
+      try {
+        plainText = clipboardData.getData("text/plain") || "";
+        uriList = clipboardData.getData("text/uri-list") || "";
+      } catch {
+        plainText = "";
+        uriList = "";
+      }
+    }
+
+    // Copied image file URI/path (e.g. Nautilus/Dolphin/Thunar): try native
+    // clipboard image attach; if none attaches, restore text so nothing is lost.
+    if (looksLikeImageUriOrPath(uriList) || looksLikeImageUriOrPath(plainText)) {
+      event.preventDefault();
+      const el = event.currentTarget;
+      const selStart = el.selectionStart ?? promptRef.current.length;
+      const selEnd = el.selectionEnd ?? promptRef.current.length;
+      void Promise.resolve(onPasteClipboardFallback()).then((attached) => {
+        if (!attached && plainText) {
+          const current = promptRef.current;
+          const next = `${current.slice(0, selStart)}${plainText}${current.slice(selEnd)}`;
+          onPromptChange(next);
+        }
+      });
+      return;
+    }
+
+    // Empty plain text on paste is the standard WebKitGTK signature when the
+    // clipboard holds a raw image (screenshot / Copy Image).
+    if (plainText.length === 0) {
+      void onPasteClipboardFallback();
     }
   };
 

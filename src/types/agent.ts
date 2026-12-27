@@ -27,6 +27,12 @@ export interface ChatImageAttachment {
   createdAt: string;
 }
 
+export interface ClipboardImagePayload {
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
 export type AgentHistoryRole = "user" | "assistant" | "system";
 export type AgentHistoryStatus = "completed" | "error" | "stopped";
 

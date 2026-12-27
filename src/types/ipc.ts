@@ -30,6 +30,7 @@ export const IPC_COMMANDS = {
   READ_AGENT_HISTORY: "read_agent_history",
   APPEND_AGENT_HISTORY: "append_agent_history",
   SAVE_CHAT_ATTACHMENT: "save_chat_attachment",
+  READ_CLIPBOARD_IMAGES: "read_clipboard_images",
   READ_PROJECT_PREFERENCES: "read_project_preferences",
   WRITE_PROJECT_PREFERENCES: "write_project_preferences",
   LIST_LEARNED_SKILL_PROPOSALS: "list_learned_skill_proposals",

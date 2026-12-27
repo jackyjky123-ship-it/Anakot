@@ -17,6 +17,7 @@ import type {
   AiProviderId,
   AiProviderInfo,
   ChatImageAttachment,
+  ClipboardImagePayload,
   LearnedSkillEntry,
   LearnedSkillProposal,
   PtyExitEvent,
@@ -663,6 +664,15 @@ export async function saveChatAttachment(
   });
 }
 
+export async function readClipboardImages(): Promise<ClipboardImagePayload[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return tauriInvoke<ClipboardImagePayload[]>(
+    IPC_COMMANDS.READ_CLIPBOARD_IMAGES
+  );
+}
+
 export async function readProjectPreferences(
   rootDir: string
 ): Promise<ProjectPreferences> {
@@ -854,6 +864,7 @@ export const tauriBridge = {
   readAgentHistory,
   appendAgentHistory,
   saveChatAttachment,
+  readClipboardImages,
   readProjectPreferences,
   writeProjectPreferences,
   listLearnedSkillProposals,

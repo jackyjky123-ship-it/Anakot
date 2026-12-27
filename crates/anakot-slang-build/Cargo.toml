@@ -1,0 +1,12 @@
+[package]
+name = "anakot-slang-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Build-script helper compiling Khronos Slang (.slang) shaders into WGSL via slangc"
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

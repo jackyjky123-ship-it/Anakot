@@ -1,0 +1,15 @@
+[package]
+name = "anakot-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tauri-free multi-track FFmpeg exporter with offscreen wgpu RGBA frame piping"
+
+[dependencies]
+anakot-core.workspace = true
+anakot-gpu.workspace = true
+anakot-media.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,5 +1,11 @@
 //! Offscreen `wgpu` RGBA8 frame capture piped directly into FFmpeg stdin
 //! (`rawvideo` `-pix_fmt rgba -i pipe:0`), optionally muxed with timeline audio.
+//!
+//! - Validates even dimensions (`>= 2`) required by `yuv420p` / `libx264`.
+//! - Drains FFmpeg `stderr` concurrently on a background thread to prevent
+//!   pipe deadlocks on long exports.
+//! - Honors `track.hidden` and selects active [`MotionScene`] clips by highest
+//!   sequencer `channel` (matching studio compositing order).
 
 use crate::ffmpeg::{
     build_audio_chain, build_master_audio_mix, effective_timeline_duration, format_rate,
@@ -7,13 +13,13 @@ use crate::ffmpeg::{
 };
 use crate::ExportError;
 use anakot_core::{
-    infer_strip_type, Clip, ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
-    TransitionPlacement,
+    channel_of_track, infer_strip_type, Clip, ExportProgress, ExportStatus, MotionScene,
+    ProjectManifest, StripType, TransitionPlacement,
 };
 use anakot_gpu::{ActiveTransition, GpuContext, StageCompositor};
 use anakot_media::waveform::ffmpeg_binary;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -45,6 +51,63 @@ impl PipeExportOptions {
     }
 }
 
+/// Validate [`PipeExportOptions`] before initializing GPU or spawning FFmpeg.
+pub fn validate_pipe_export_options(options: &PipeExportOptions) -> Result<(), ExportError> {
+    if options.output_path.trim().is_empty() {
+        return Err(ExportError::InvalidRequest(
+            "outputPath cannot be empty".to_string(),
+        ));
+    }
+    if options.width < 2
+        || options.height < 2
+        || !options.width.is_multiple_of(2)
+        || !options.height.is_multiple_of(2)
+    {
+        return Err(ExportError::InvalidRequest(format!(
+            "export dimensions must be even and >= 2 for yuv420p/libx264 (got {}x{})",
+            options.width, options.height
+        )));
+    }
+    if !options.fps.is_finite() || options.fps <= 0.0 {
+        return Err(ExportError::InvalidRequest(format!(
+            "export fps must be finite and positive (got {})",
+            options.fps
+        )));
+    }
+    Ok(())
+}
+
+/// Select the top-most visible [`MotionScene`] clip at `time_sec`, skipping
+/// hidden tracks and prioritizing higher sequencer `channel`.
+pub fn select_active_motion_clip<'a>(
+    manifest: &'a ProjectManifest,
+    scenes: &'a BTreeMap<String, MotionScene>,
+    time_sec: f64,
+) -> Option<(&'a Clip, &'a MotionScene)> {
+    manifest
+        .clips
+        .iter()
+        .filter(|c| time_sec >= c.timeline_start && time_sec < c.timeline_end())
+        .filter_map(|c| {
+            let track = manifest.tracks.iter().find(|t| t.id == c.track_id);
+            if track.is_some_and(|t| t.hidden) {
+                return None;
+            }
+            let channel = track
+                .map(|t| channel_of_track(t, &manifest.tracks))
+                .unwrap_or(1);
+            let path = c.motion_path()?;
+            let scene = scenes.get(path)?;
+            Some((channel, c, scene))
+        })
+        .max_by(|(ch_a, a, _), (ch_b, b, _)| {
+            ch_a.cmp(ch_b)
+                .then_with(|| a.timeline_start.total_cmp(&b.timeline_start))
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|(_, clip, scene)| (clip, scene))
+}
+
 /// Build FFmpeg arguments that read raw RGBA8 frames from stdin (`pipe:0`) and
 /// optionally mix audio clips from `manifest`.
 pub fn build_rawvideo_pipe_args(
@@ -60,6 +123,7 @@ pub fn build_rawvideo_pipe_args(
     let mut args = vec![
         "-y".to_string(),
         "-hide_banner".to_string(),
+        "-nostats".to_string(),
         "-f".to_string(),
         "rawvideo".to_string(),
         "-pix_fmt".to_string(),
@@ -188,15 +252,16 @@ pub fn export_timeline_with_wgpu_pipe<F>(
 where
     F: FnMut(ExportProgress),
 {
+    validate_pipe_export_options(options)?;
     let ffmpeg = ffmpeg_binary()?;
     let ctx = GpuContext::new_headless()?;
     let mut compositor = StageCompositor::new(&ctx, ctx.surface_format());
 
     let total = effective_timeline_duration(manifest);
-    let fps = options.fps.max(1.0);
+    let fps = options.fps;
     let total_frames = ((total * fps).ceil() as usize).max(1);
-    let width = options.width.max(2);
-    let height = options.height.max(2);
+    let width = options.width;
+    let height = options.height;
 
     if let Some(parent) = Path::new(&options.output_path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -221,29 +286,29 @@ where
         .stderr(Stdio::piped())
         .spawn()?;
 
+    // Drain FFmpeg stderr concurrently so multi-second exports never deadlock
+    // on the OS pipe buffer.
+    let stderr = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut err) = stderr {
+            let _ = err.read_to_string(&mut buf);
+        }
+        buf
+    });
+
     let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| ExportError::Ffmpeg("failed to open ffmpeg stdin pipe".to_string()))?;
 
     let black_frame = vec![0u8; (width * height * 4) as usize];
+    let mut write_err: Option<std::io::Error> = None;
 
     for frame_idx in 0..total_frames {
         let t = frame_idx as f64 / fps;
 
-        // Find the top-most visible MotionScene clip at time `t`.
-        let active_motion = manifest
-            .clips
-            .iter()
-            .filter(|c| t >= c.timeline_start && t < c.timeline_end())
-            .filter_map(|c| {
-                let path = c.motion_path()?;
-                let scene = scenes.get(path)?;
-                Some((c, scene))
-            })
-            .next();
-
-        let rgba = match active_motion {
+        let rgba = match select_active_motion_clip(manifest, scenes, t) {
             Some((clip, scene)) => {
                 let local_t = (t - clip.timeline_start).max(0.0);
                 let transition = active_transition_for_clip(clip, local_t);
@@ -252,7 +317,10 @@ where
             None => black_frame.clone(),
         };
 
-        stdin.write_all(&rgba)?;
+        if let Err(err) = stdin.write_all(&rgba) {
+            write_err = Some(err);
+            break;
+        }
 
         let pct = (((frame_idx + 1) as f64 / total_frames as f64) * 99.0).clamp(0.0, 99.0);
         on_progress(ExportProgress {
@@ -266,18 +334,24 @@ where
     }
 
     drop(stdin);
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let status = child.wait()?;
+    let stderr_output = stderr_thread.join().unwrap_or_default();
+
+    if !status.success() {
+        let msg = stderr_output.trim().to_string();
         on_progress(ExportProgress {
             percent: 0.0,
             current_time_sec: 0.0,
             total_duration_sec: total,
             status: ExportStatus::Failed,
-            message: Some(stderr.clone()),
+            message: Some(msg.clone()),
             output_path: None,
         });
-        return Err(ExportError::Ffmpeg(stderr));
+        return Err(ExportError::Ffmpeg(msg));
+    }
+
+    if let Some(err) = write_err {
+        return Err(ExportError::Io(err));
     }
 
     on_progress(ExportProgress {
@@ -294,7 +368,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anakot_core::create_demo_project;
+    use anakot_core::{create_demo_project, TrackKind};
 
     #[test]
     fn builds_rawvideo_pipe_args_for_wgpu_export() {
@@ -304,7 +378,51 @@ mod tests {
         assert!(args.contains(&"rawvideo".to_string()));
         assert!(args.contains(&"rgba".to_string()));
         assert!(args.contains(&"pipe:0".to_string()));
+        assert!(args.contains(&"-nostats".to_string()));
         assert!(args.contains(&"1920x1080".to_string()));
+    }
+
+    #[test]
+    fn review1_high4_rejects_odd_dimensions_and_honors_hidden_tracks_and_channel_priority() {
+        let demo = create_demo_project();
+        let odd_opts = PipeExportOptions {
+            project_root: "/tmp/demo".into(),
+            output_path: "/tmp/odd.mp4".into(),
+            width: 161,
+            height: 91,
+            fps: 30.0,
+            crf: 20,
+        };
+        assert!(matches!(
+            validate_pipe_export_options(&odd_opts),
+            Err(ExportError::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            export_timeline_with_wgpu_pipe(&demo.manifest, &demo.motion_scenes, &odd_opts, |_| {}),
+            Err(ExportError::InvalidRequest(_))
+        ));
+
+        // Put a lower-channel clip BEFORE a higher-channel clip in manifest.clips
+        // and verify channel priority picks V2 (channel 4) over V1 (channel 3).
+        let mut manifest = demo.manifest.clone();
+        let mut lower = Clip::new("clip-lower", "track-v1", TrackKind::Video, "Lower", 0.0, 4.0);
+        lower.motion_scene = Some("motion/scene-2-lower-third.motion.json".into());
+        let mut upper = Clip::new("clip-upper", "track-v2", TrackKind::Video, "Upper", 0.0, 4.0);
+        upper.motion_scene = Some("motion/scene-1-hook.motion.json".into());
+        manifest.clips = vec![lower, upper];
+
+        let (selected, _) = select_active_motion_clip(&manifest, &demo.motion_scenes, 1.0).unwrap();
+        assert_eq!(selected.id, "clip-upper", "higher channel V2 must win over V1");
+
+        // Now hide track-v2 -> must skip hidden track and select V1.
+        manifest
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v2")
+            .unwrap()
+            .hidden = true;
+        let (fallback, _) = select_active_motion_clip(&manifest, &demo.motion_scenes, 1.0).unwrap();
+        assert_eq!(fallback.id, "clip-lower", "hidden track must be skipped");
     }
 
     #[test]
@@ -316,7 +434,6 @@ mod tests {
         let out_mp4 = tmp.path().join("pipe_test.mp4");
 
         let mut demo = create_demo_project();
-        // Keep duration very short (0.3s @ 10 fps = 3 frames) for fast test execution.
         demo.manifest.clips.retain(|c| c.id == "clip-scene-1");
         demo.manifest.clips[0].duration = 0.3;
 

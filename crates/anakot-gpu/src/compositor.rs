@@ -5,6 +5,7 @@
 //! texture/surface or an offscreen target for headless FFmpeg export.
 
 use crate::context::{GpuContext, GpuError};
+use crate::ui_batch::UiRect;
 use crate::COMPOSITOR_WGSL;
 use anakot_core::{
     evaluate_scene, EvaluatedFrame, EvaluatedPrimitiveKind, MotionScene, TransitionKind,
@@ -302,7 +303,7 @@ impl StageCompositor {
         self.media_textures.remove(key);
     }
 
-    /// Evaluate and render a [`MotionScene`] at `time_sec` into `target_view`.
+    /// Evaluate and render a [`MotionScene`] at `time_sec` into the full `target_view`.
     pub fn render_scene(
         &mut self,
         ctx: &GpuContext,
@@ -313,10 +314,45 @@ impl StageCompositor {
         transition: Option<ActiveTransition>,
     ) {
         let frame = evaluate_scene(scene, time_sec);
-        self.render_evaluated_frame(ctx, encoder, target_view, &frame, transition);
+        self.render_evaluated_frame_in_viewport(
+            ctx,
+            encoder,
+            target_view,
+            &frame,
+            transition,
+            None,
+            true,
+        );
     }
 
-    /// Render a pre-evaluated [`EvaluatedFrame`] into `target_view`.
+    /// Evaluate and render a [`MotionScene`] inside an optional sub-rectangle
+    /// `viewport` of `target_view` (e.g. the center preview pane of the main
+    /// `winit` swapchain) without disturbing pixels outside `viewport`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_in_viewport(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        scene: &MotionScene,
+        time_sec: f64,
+        transition: Option<ActiveTransition>,
+        viewport: Option<UiRect>,
+        clear_background: bool,
+    ) {
+        let frame = evaluate_scene(scene, time_sec);
+        self.render_evaluated_frame_in_viewport(
+            ctx,
+            encoder,
+            target_view,
+            &frame,
+            transition,
+            viewport,
+            clear_background,
+        );
+    }
+
+    /// Render a pre-evaluated [`EvaluatedFrame`] into the full `target_view`.
     pub fn render_evaluated_frame(
         &mut self,
         ctx: &GpuContext,
@@ -324,6 +360,39 @@ impl StageCompositor {
         target_view: &wgpu::TextureView,
         frame: &EvaluatedFrame,
         transition: Option<ActiveTransition>,
+    ) {
+        self.render_evaluated_frame_in_viewport(
+            ctx,
+            encoder,
+            target_view,
+            frame,
+            transition,
+            None,
+            true,
+        );
+    }
+
+    /// Render a pre-evaluated [`EvaluatedFrame`] into `target_view`, optionally
+    /// constrained to a sub-rectangle `viewport` (physical pixels) for direct
+    /// zero-readback compositing alongside `UiBatchRenderer`.
+    ///
+    /// - When `viewport` is `Some(rect)`, the render pass uses `LoadOp::Load` and
+    ///   restricts drawing with `set_viewport` + `set_scissor_rect` so surrounding
+    ///   UI panels remain untouched; if `clear_background` is `true`, the scene's
+    ///   background color is painted as an opaque backdrop quad inside `rect`.
+    /// - When `viewport` is `None`, `clear_background = true` clears the entire
+    ///   target with `frame.background` (`LoadOp::Clear`), while `false` preserves
+    ///   prior target contents (`LoadOp::Load`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_evaluated_frame_in_viewport(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        frame: &EvaluatedFrame,
+        transition: Option<ActiveTransition>,
+        viewport: Option<UiRect>,
+        clear_background: bool,
     ) {
         let scene_w = frame.width.max(1) as f32;
         let scene_h = frame.height.max(1) as f32;
@@ -354,8 +423,24 @@ impl StageCompositor {
                 }
             };
 
-        let mut gpu_layers: Vec<StageLayerGpu> = Vec::with_capacity(frame.primitives.len());
-        let mut tex_keys: Vec<Option<String>> = Vec::with_capacity(frame.primitives.len());
+        let mut gpu_layers: Vec<StageLayerGpu> = Vec::with_capacity(frame.primitives.len() + 1);
+        let mut tex_keys: Vec<Option<String>> = Vec::with_capacity(frame.primitives.len() + 1);
+
+        // When targeting a sub-viewport with `clear_background`, draw an opaque
+        // backdrop layer spanning the scene so surrounding UI pixels stay intact.
+        if viewport.is_some() && clear_background {
+            gpu_layers.push(StageLayerGpu {
+                bounds: [0.0, 0.0, scene_w, scene_h],
+                transform: [0.5, 0.5, 1.0, 1.0],
+                color_a: frame.background,
+                color_b: [0.0; 4],
+                style: [0.0, 0.0, 0.0, 0.0],
+                extra: [1.0, 0.0, frame.time_sec as f32, 1.0], // extra.w=1.0 -> ignore transition
+                shader_params: [0.0; 4],
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+            });
+            tex_keys.push(None);
+        }
 
         for prim in &frame.primitives {
             let mut bounds = prim.bounds;
@@ -495,11 +580,15 @@ impl StageCompositor {
         }
 
         let bg = frame.background;
-        let clear = wgpu::Color {
-            r: bg[0] as f64,
-            g: bg[1] as f64,
-            b: bg[2] as f64,
-            a: bg[3] as f64,
+        let load = if viewport.is_none() && clear_background {
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: bg[0] as f64,
+                g: bg[1] as f64,
+                b: bg[2] as f64,
+                a: bg[3] as f64,
+            })
+        } else {
+            wgpu::LoadOp::Load
         };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -508,7 +597,7 @@ impl StageCompositor {
                 view: target_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -516,6 +605,20 @@ impl StageCompositor {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
+
+        if let Some(vp) = viewport {
+            let x = vp.x.max(0.0);
+            let y = vp.y.max(0.0);
+            let w = vp.w.max(1.0);
+            let h = vp.h.max(1.0);
+            pass.set_viewport(x, y, w, h, 0.0, 1.0);
+            pass.set_scissor_rect(
+                x.floor() as u32,
+                y.floor() as u32,
+                w.ceil() as u32,
+                h.ceil() as u32,
+            );
+        }
 
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bg0, &[]);

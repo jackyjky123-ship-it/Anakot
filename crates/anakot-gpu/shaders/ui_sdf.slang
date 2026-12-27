@@ -181,8 +181,9 @@ float4 fs_main(VsOut input) : SV_Target {
     } else if (kind > 2.5 && kind < 3.5) {
         // 3: Textured Quad or Glyph Atlas
         if (prim.params.w > 0.5) {
-            // Single-channel glyph coverage stored in alpha (or red) tinted by prim.color.
-            float cov = max(sampled.a, sampled.r);
+            // Standard RGBA8 white+alpha glyph coverage mask ([255, 255, 255, cov])
+            // matching cosmic-text SwashContent::Mask uploads: coverage lives in `.a`.
+            float cov = sampled.a;
             base_col = float4(prim.color.rgb, prim.color.a * cov);
         } else {
             base_col = sampled * prim.color;

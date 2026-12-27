@@ -10,7 +10,8 @@ pub use ffmpeg::{
     parse_ffmpeg_progress_line, timeline_duration, DEFAULT_EXPORT_CRF, EMPTY_TIMELINE_DURATION,
 };
 pub use pipe_export::{
-    build_rawvideo_pipe_args, export_timeline_with_wgpu_pipe, PipeExportOptions,
+    build_rawvideo_pipe_args, export_timeline_with_wgpu_pipe, select_active_motion_clip,
+    validate_pipe_export_options, PipeExportOptions,
 };
 
 use anakot_gpu::GpuError;

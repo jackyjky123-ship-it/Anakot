@@ -123,6 +123,18 @@ fn create_overflow_track(manifest: &mut ProjectManifest, kind: TrackKind) -> Str
     id
 }
 
+fn allocate_unique_id(used_ids: &mut HashSet<String>, base: &str) -> String {
+    for suffix in 1_u32.. {
+        let candidate = format!("{base}_{suffix}");
+        if used_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    let fallback = format!("{base}_{}", uuid::Uuid::new_v4().simple());
+    used_ids.insert(fallback.clone());
+    fallback
+}
+
 /// Resolve overlaps on `track_id` caused by `placed` clips under `Overwrite`.
 fn apply_overwrite_collisions(
     manifest: &mut ProjectManifest,
@@ -135,7 +147,7 @@ fn apply_overwrite_collisions(
         .map(|c| (c.track_id.clone(), c.timeline_start, c.timeline_end()))
         .collect();
 
-    let mut split_additions: Vec<Clip> = Vec::new();
+    let mut used_ids: HashSet<String> = manifest.clips.iter().map(|c| c.id.clone()).collect();
     let mut keep: Vec<Clip> = Vec::with_capacity(manifest.clips.len());
 
     for clip in std::mem::take(&mut manifest.clips) {
@@ -156,29 +168,30 @@ fn apply_overwrite_collisions(
                 }
                 let f_start = frag.timeline_start;
                 let f_end = frag.timeline_end();
+                let has_left = *p_start > f_start + MIN_CLIP_DURATION;
+                let has_right = *p_end < f_end - MIN_CLIP_DURATION;
 
                 // Left surviving portion
-                if *p_start > f_start + MIN_CLIP_DURATION {
+                if has_left {
                     let mut left = frag.clone();
                     left.duration = *p_start - f_start;
                     left.outro_transition = None;
                     next_fragments.push(left);
                 }
 
-                // Right surviving portion
-                if *p_end < f_end - MIN_CLIP_DURATION {
+                // Right surviving portion — pushed back into `next_fragments` so
+                // subsequent placed clips in a batch move also carve it cleanly!
+                if has_right {
                     let cut_offset = *p_end - f_start;
                     frag.timeline_start = *p_end;
                     frag.duration = f_end - *p_end;
                     frag.source_in += cut_offset;
                     frag.intro_transition = None;
-                    if *p_start > f_start + MIN_CLIP_DURATION {
-                        // Original clip was bisected: right half gets a fresh ID.
-                        frag.id = format!("{}_r_{}", frag.id, split_additions.len() + 1);
-                        split_additions.push(frag);
-                    } else {
-                        next_fragments.push(frag);
+                    if has_left {
+                        let base = format!("{}_r", frag.id);
+                        frag.id = allocate_unique_id(&mut used_ids, &base);
                     }
+                    next_fragments.push(frag);
                 }
             }
             fragments = next_fragments;
@@ -186,7 +199,6 @@ fn apply_overwrite_collisions(
         keep.extend(fragments);
     }
 
-    keep.extend(split_additions);
     manifest.clips = keep;
 }
 
@@ -198,7 +210,12 @@ pub fn move_clips(
     target_track_id: Option<&str>,
     collision_mode: CollisionMode,
 ) -> Result<(), TimelineEditError> {
-    if clip_ids.is_empty() || !delta_sec.is_finite() {
+    if !delta_sec.is_finite() {
+        return Err(TimelineEditError::InvalidOperation(
+            "move delta must be finite".to_string(),
+        ));
+    }
+    if clip_ids.is_empty() {
         return Ok(());
     }
     if let Some(tid) = target_track_id {
@@ -449,6 +466,25 @@ pub fn trim_clip(
         let mut set = HashSet::new();
         set.insert(clip_id.to_string());
         apply_overwrite_collisions(manifest, &set);
+    } else if collision_mode == CollisionMode::NewTrack {
+        let trimmed_track = manifest.clips[idx].track_id.clone();
+        let trimmed_kind = manifest.clips[idx].kind;
+        let collides = manifest.clips.iter().any(|other| {
+            other.id != clip_id
+                && other.track_id == trimmed_track
+                && intervals_overlap(
+                    new_start,
+                    new_end,
+                    other.timeline_start,
+                    other.timeline_end(),
+                )
+        });
+        if collides {
+            let overflow_tid = create_overflow_track(manifest, trimmed_kind);
+            if let Some(target) = manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+                target.track_id = overflow_tid;
+            }
+        }
     }
 
     normalize_manifest(manifest);
@@ -463,6 +499,12 @@ pub fn ripple_trim_to_playhead(
     playhead_sec: f64,
     side: RippleTrimSide,
 ) -> Result<(), TimelineEditError> {
+    if !playhead_sec.is_finite() || playhead_sec < 0.0 {
+        return Err(TimelineEditError::InvalidOperation(
+            "playhead time must be finite and non-negative".to_string(),
+        ));
+    }
+
     let idx = manifest
         .clips
         .iter()
@@ -746,6 +788,12 @@ pub fn set_intro_outro_transition(
     kind: TransitionKind,
     duration: f64,
 ) -> Result<(), TimelineEditError> {
+    if !duration.is_finite() {
+        return Err(TimelineEditError::InvalidOperation(
+            "transition duration must be finite".to_string(),
+        ));
+    }
+
     let idx = manifest
         .clips
         .iter()
@@ -957,5 +1005,75 @@ mod tests {
 
         let selected = box_select_clips(&m, 3.5, 5.0, &["v1".into()]);
         assert_eq!(selected.len(), 2);
+    }
+
+    #[test]
+    fn review1_medium1_nan_rejected_batch_overwrite_splits_all_and_trim_new_track() {
+        // 1. NaN playhead in ripple_trim_to_playhead fails cleanly without mutating clips.
+        let mut m_nan = sample_manifest();
+        let before = m_nan.clone();
+        assert!(matches!(
+            ripple_trim_to_playhead(&mut m_nan, "c1", f64::NAN, RippleTrimSide::Start),
+            Err(TimelineEditError::InvalidOperation(_))
+        ));
+        assert!(matches!(
+            ripple_trim_to_playhead(&mut m_nan, "c1", f64::INFINITY, RippleTrimSide::End),
+            Err(TimelineEditError::InvalidOperation(_))
+        ));
+        assert_eq!(m_nan, before);
+
+        // 2. Batch overwrite splits a long clip into 3 non-overlapping segments with unique IDs.
+        let mut m_ow = sample_manifest();
+        m_ow.tracks.push(Track {
+            id: "v2".into(),
+            kind: TrackKind::Video,
+            name: "V2".into(),
+            muted: false,
+            hidden: false,
+            locked: false,
+            order: -1,
+            channel: Some(3),
+        });
+        m_ow.clips = vec![
+            Clip::new("long", "v1", TrackKind::Video, "Long", 0.0, 20.0),
+            Clip::new("p1", "v2", TrackKind::Video, "P1", 2.0, 2.0),
+            Clip::new("p2", "v2", TrackKind::Video, "P2", 8.0, 2.0),
+        ];
+        move_clips(
+            &mut m_ow,
+            &["p1".into(), "p2".into()],
+            0.0,
+            Some("v1"),
+            CollisionMode::Overwrite,
+        )
+        .unwrap();
+
+        let mut v1_clips: Vec<(f64, f64, String)> = m_ow
+            .clips
+            .iter()
+            .filter(|c| c.track_id == "v1")
+            .map(|c| (c.timeline_start, c.timeline_end(), c.id.clone()))
+            .collect();
+        v1_clips.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        assert_eq!(v1_clips.len(), 5, "expected 3 split fragments + p1 + p2, got {v1_clips:?}");
+        // Verify zero overlaps and globally unique IDs.
+        let unique_ids: HashSet<&str> = v1_clips.iter().map(|(_, _, id)| id.as_str()).collect();
+        assert_eq!(unique_ids.len(), 5);
+        for pair in v1_clips.windows(2) {
+            assert!(
+                pair[0].1 <= pair[1].0 + 1e-6,
+                "overlapping clips after batch overwrite: {v1_clips:?}"
+            );
+        }
+
+        // 3. trim_clip with CollisionMode::NewTrack moves the trimmed clip to a fresh overflow track.
+        let mut m_trim = sample_manifest();
+        let initial_tracks = m_trim.tracks.len();
+        trim_clip(&mut m_trim, "c1", TrimEdge::End, 6.0, CollisionMode::NewTrack).unwrap();
+        assert_eq!(m_trim.tracks.len(), initial_tracks + 1);
+        let c1 = m_trim.clips.iter().find(|c| c.id == "c1").unwrap();
+        assert_ne!(c1.track_id, "v1");
+        assert!((c1.duration - 6.0).abs() < 1e-6);
     }
 }

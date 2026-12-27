@@ -1,13 +1,14 @@
 //! Non-blocking hybrid chat controller for active AI runs.
 //!
 //! Guarantees the chat composer is NEVER locked while an agent is working:
-//! - Status / check-in queries (*"you done?"*, *"status?"*, *"what scene are you on?"*)
+//! - Clear status / check-in queries (*"you done?"*, *"status?"*, *"what scene are you on?"*)
 //!   return an instant inline telemetry response grounded in [`LiveRunSnapshot`]
 //!   without stopping or interrupting the active worker.
 //! - Substantive edit instructions sent mid-run are appended to a visible,
 //!   editable/removable queue (`VecDeque<QueuedPrompt>`), with one-click
 //!   [`HybridChatController::steer_now`] interrupt-and-redirect support that
 //!   preserves all scenes already committed on disk.
+//! - Blank / whitespace-only inputs are safely ignored (`MidRunAction::Ignored`).
 
 use crate::dispatcher::RunRegistry;
 use anakot_core::AiProviderId;
@@ -66,6 +67,8 @@ pub struct QueuedPrompt {
 /// Result of submitting a user chat message while a run may be active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MidRunAction {
+    /// Blank or whitespace-only input — ignored without dispatching or queueing.
+    Ignored,
     /// Instant telemetry reply — worker continues uninterrupted.
     InstantStatusReply(String),
     /// Added to the follow-up queue — will auto-dispatch after current run finishes,
@@ -85,76 +88,158 @@ pub struct SteerCommand {
     pub steering_prompt: String,
 }
 
-/// Returns `true` when `text` is a short status/progress check-in rather than
-/// a substantive editing instruction.
+fn tokenize_lower(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+        .map(|tok| tok.trim_matches('\'').to_ascii_lowercase())
+        .filter(|tok| !tok.is_empty())
+        .collect()
+}
+
+fn contains_token_seq(tokens: &[String], seq: &[&str]) -> bool {
+    if seq.is_empty() || tokens.len() < seq.len() {
+        return false;
+    }
+    tokens
+        .windows(seq.len())
+        .any(|win| win.iter().zip(seq.iter()).all(|(a, b)| a == b))
+}
+
+fn equals_tokens(tokens: &[String], target: &[&str]) -> bool {
+    tokens.len() == target.len() && tokens.iter().zip(target.iter()).all(|(a, b)| a == b)
+}
+
+/// Returns `true` ONLY when `text` is a clear status/progress check-in (using
+/// whole-word/whole-phrase matching so words like `detail`, `metallic`,
+/// `retake`, `metadata`, or imperative edits like `Update Scene 1...` are
+/// never misclassified).
 pub fn classify_is_status_query(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;
     }
 
-    // Long multi-clause instructions are almost certainly substantive edits.
-    let word_count = trimmed.split_whitespace().count();
-    if word_count > 12 {
+    let tokens = tokenize_lower(trimmed);
+    if tokens.is_empty() || tokens.len() > 10 {
         return false;
     }
 
-    let normalized: String = trimmed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c.is_whitespace() || c == '\'' {
-                c.to_ascii_lowercase()
-            } else {
-                ' '
-            }
-        })
-        .collect();
-    let compact = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Never hijack UI/component references like "status bar" or "progress bar".
+    if contains_token_seq(&tokens, &["status", "bar"])
+        || contains_token_seq(&tokens, &["progress", "bar"])
+    {
+        return false;
+    }
 
-    // Action/edit verbs override status classification if the user is giving a command.
-    const EDIT_VERBS: [&str; 18] = [
-        "add", "change", "make", "edit", "cut", "trim", "delete", "remove", "replace", "move",
-        "create", "build", "render", "export", "fix", "swap", "animate", "rewrite",
+    // Exact standalone check-ins (always whole-prompt matches).
+    const EXACT_QUERIES: &[&[&str]] = &[
+        &["status"],
+        &["progress"],
+        &["eta"],
+        &["update"],
+        &["updates"],
+        &["done"],
+        &["finished"],
+        &["status", "update"],
+        &["status", "check"],
+        &["quick", "status"],
+        &["quick", "update"],
+        &["any", "update"],
+        &["any", "updates"],
+        &["any", "progress"],
+        &["any", "eta"],
+        &["you", "done"],
+        &["u", "done"],
+        &["done", "yet"],
+        &["finished", "yet"],
+        &["almost", "done"],
+        &["still", "working"],
+        &["still", "going"],
+        &["still", "running"],
+        &["still", "busy"],
+        &["how", "long"],
+        &["how", "much", "longer"],
+        &["check", "status"],
+        &["show", "status"],
+        &["give", "me", "status"],
+        &["give", "me", "a", "status"],
+        &["give", "me", "an", "update"],
+        &["give", "me", "a", "status", "update"],
     ];
-    let first_word = compact.split_whitespace().next().unwrap_or("");
-    if EDIT_VERBS.contains(&first_word) {
-        return false;
+    if EXACT_QUERIES.iter().any(|q| equals_tokens(&tokens, q)) {
+        return true;
     }
-    if compact.contains("status bar") || compact.contains("progress bar") {
+
+    // Imperative editing verbs at the start of a multi-word prompt always mean
+    // a substantive edit instruction, not a status check-in.
+    const EDIT_START_VERBS: &[&str] = &[
+        "add", "adjust", "animate", "apply", "build", "change", "check", "create", "cut",
+        "delete", "draw", "duplicate", "edit", "export", "fix", "give", "hide", "insert", "make",
+        "move", "mute", "put", "remove", "render", "replace", "retake", "rewrite", "set", "show",
+        "split", "swap", "trim", "unmute", "update", "use",
+    ];
+    if EDIT_START_VERBS.contains(&tokens[0].as_str()) {
         return false;
     }
 
-    const EXACT_OR_PHRASES: [&str; 25] = [
-        "status",
-        "progress",
-        "eta",
-        "update",
-        "you done",
-        "u done",
-        "are you done",
-        "r u done",
-        "done yet",
-        "finished",
-        "finished yet",
-        "almost done",
-        "still working",
-        "still going",
-        "still running",
-        "what are you doing",
-        "what r u doing",
-        "what's happening",
-        "whats happening",
-        "what scene",
-        "which scene",
-        "where are you",
-        "how far",
-        "how long",
-        "how's it going",
+    // Whole-phrase check-in templates (all tokens must match whole words).
+    const STATUS_PHRASES: &[&[&str]] = &[
+        &["are", "you", "done"],
+        &["are", "u", "done"],
+        &["r", "u", "done"],
+        &["r", "you", "done"],
+        &["are", "you", "finished"],
+        &["are", "you", "still", "working"],
+        &["are", "you", "almost", "done"],
+        &["is", "it", "done"],
+        &["is", "it", "finished"],
+        &["is", "it", "ready"],
+        &["you", "done", "yet"],
+        &["u", "done", "yet"],
+        &["done", "yet"],
+        &["finished", "yet"],
+        &["still", "working"],
+        &["still", "running"],
+        &["still", "going"],
+        &["almost", "done"],
+        &["what", "are", "you", "doing"],
+        &["what", "are", "u", "doing"],
+        &["what", "r", "u", "doing"],
+        &["what's", "happening"],
+        &["whats", "happening"],
+        &["what", "is", "happening"],
+        &["what", "scene", "are", "you", "on"],
+        &["which", "scene", "are", "you", "on"],
+        &["what", "scene", "now"],
+        &["which", "scene", "now"],
+        &["where", "are", "you", "at"],
+        &["where", "are", "you"],
+        &["how", "far", "along"],
+        &["how", "far", "are", "you"],
+        &["how's", "it", "going"],
+        &["hows", "it", "going"],
+        &["how", "is", "it", "going"],
+        &["what's", "the", "status"],
+        &["whats", "the", "status"],
+        &["what", "is", "the", "status"],
+        &["what's", "your", "status"],
+        &["whats", "your", "status"],
+        &["what", "is", "your", "status"],
+        &["what's", "the", "progress"],
+        &["what", "is", "the", "progress"],
+        &["what's", "your", "progress"],
+        &["what", "is", "your", "progress"],
+        &["what's", "the", "eta"],
+        &["whats", "the", "eta"],
+        &["what", "is", "the", "eta"],
+        &["any", "eta"],
+        &["any", "update"],
+        &["any", "updates"],
+        &["status", "update"],
     ];
 
-    EXACT_OR_PHRASES
+    STATUS_PHRASES
         .iter()
-        .any(|phrase| compact == *phrase || compact.contains(phrase))
+        .any(|phrase| contains_token_seq(&tokens, phrase))
 }
 
 fn format_elapsed(sec: f64) -> String {
@@ -215,12 +300,17 @@ impl HybridChatController {
     }
 
     /// Submit a chat message at any time (idle or mid-run).
+    /// Blank/whitespace-only inputs return [`MidRunAction::Ignored`].
     pub fn submit_mid_run_message(
         &mut self,
         text: &str,
         active_snapshot: &LiveRunSnapshot,
     ) -> MidRunAction {
         let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return MidRunAction::Ignored;
+        }
+
         if !active_snapshot.is_running {
             if classify_is_status_query(trimmed) {
                 return MidRunAction::InstantStatusReply(format_status_telemetry(active_snapshot));
@@ -312,13 +402,18 @@ impl HybridChatController {
     }
 
     /// Interrupt the active run and immediately steer with inline prompt text.
+    /// Returns `None` when `text` is blank/whitespace-only.
     pub fn steer_now_inline(
         &mut self,
         text: &str,
         active_run_id: Option<&str>,
         registry: Option<&RunRegistry>,
         landed_scenes: &[String],
-    ) -> SteerCommand {
+    ) -> Option<SteerCommand> {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
         let stopped_run_id = match (active_run_id, registry) {
             (Some(run_id), Some(reg)) if !run_id.trim().is_empty() => {
                 reg.stop(run_id);
@@ -327,14 +422,13 @@ impl HybridChatController {
             (Some(run_id), None) if !run_id.trim().is_empty() => Some(run_id.to_string()),
             _ => None,
         };
-        let trimmed = text.trim().to_string();
         let steering_prompt = build_steering_prompt(&trimmed, landed_scenes);
-        SteerCommand {
+        Some(SteerCommand {
             stopped_run_id,
             prompt_id: format!("steer_{}", Uuid::new_v4().simple()),
             prompt_text: trimmed,
             steering_prompt,
-        }
+        })
     }
 }
 
@@ -384,18 +478,75 @@ mod tests {
             "still working?",
             "how far along are you?",
             "done yet",
+            "update?",
+            "any update?",
+            "ETA?",
+            "what's the status?",
         ] {
             assert!(classify_is_status_query(q), "expected status query: {q}");
         }
 
+        // All 6 reproduced edit prompts from Review 1 + additional edit commands.
         for cmd in [
+            "Update Scene 1 title to dark blue",
+            "Use more detail in Scene 2",
+            "Give it a metallic finish",
+            "Retake the intro transition",
+            "Check metadata on clip 1",
+            "Set a finished cinematic look",
             "Add a cobalt status bar at the bottom of Scene 2",
             "Change the title color to emerald and speed up the transition",
             "Make Scene 1 shorter by 1.5 seconds",
             "Update the progress bar animation",
         ] {
-            assert!(!classify_is_status_query(cmd), "should NOT be status query: {cmd}");
+            assert!(
+                !classify_is_status_query(cmd),
+                "should NOT be status query: {cmd}"
+            );
         }
+    }
+
+    #[test]
+    fn review1_high1_edit_prompts_never_swallowed_and_blank_input_ignored() {
+        let idle = LiveRunSnapshot {
+            is_running: false,
+            ..active_snapshot()
+        };
+        let running = active_snapshot();
+
+        let prompts = [
+            "Update Scene 1 title to dark blue",
+            "Use more detail in Scene 2",
+            "Give it a metallic finish",
+            "Retake the intro transition",
+            "Check metadata on clip 1",
+            "Set a finished cinematic look",
+        ];
+
+        for prompt in prompts {
+            let mut ctrl_idle = HybridChatController::new();
+            assert_eq!(
+                ctrl_idle.submit_mid_run_message(prompt, &idle),
+                MidRunAction::DispatchImmediately(prompt.to_string()),
+                "idle prompt must dispatch immediately: {prompt}"
+            );
+
+            let mut ctrl_run = HybridChatController::new();
+            assert!(
+                matches!(
+                    ctrl_run.submit_mid_run_message(prompt, &running),
+                    MidRunAction::Queued { position: 1, .. }
+                ),
+                "running prompt must queue cleanly: {prompt}"
+            );
+        }
+
+        // Whitespace-only input must be ignored in both idle and running states.
+        let mut ctrl = HybridChatController::new();
+        assert_eq!(ctrl.submit_mid_run_message("   ", &idle), MidRunAction::Ignored);
+        assert_eq!(ctrl.submit_mid_run_message("\t\n ", &running), MidRunAction::Ignored);
+        assert!(ctrl.is_queue_empty());
+        assert!(ctrl.steer_now_inline("   ", Some("run-99"), None, &[]).is_none());
     }
 
     #[test]
@@ -403,7 +554,6 @@ mod tests {
         let mut ctrl = HybridChatController::new();
         let snap = active_snapshot();
 
-        // Status query replies instantly without queueing.
         match ctrl.submit_mid_run_message("you done?", &snap) {
             MidRunAction::InstantStatusReply(reply) => {
                 assert!(reply.contains("00:14"));
@@ -415,7 +565,6 @@ mod tests {
         }
         assert!(ctrl.is_queue_empty());
 
-        // Substantive prompts queue cleanly.
         let id1 = match ctrl.submit_mid_run_message("Make Scene 2 punchier", &snap) {
             MidRunAction::Queued { id, position } => {
                 assert_eq!(position, 1);
@@ -435,7 +584,6 @@ mod tests {
         assert!(ctrl.remove_queued(&id2).is_some());
         assert_eq!(ctrl.queue_len(), 1);
 
-        // Steer now stops active run and carries committed scene context.
         let registry = RunRegistry::new();
         let cmd = ctrl
             .steer_now(&id1, Some(&snap.run_id), Some(&registry), &snap.scenes_landed)

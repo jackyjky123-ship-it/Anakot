@@ -5,9 +5,10 @@
 //! SDF lines, circles, textured quads, a dynamic glyph-atlas texture, and a
 //! nested clip-rectangle stack.
 
-use crate::context::GpuContext;
+use crate::context::{GpuContext, OffscreenTarget};
 use crate::UI_SDF_WGSL;
 use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
 
 /// Logical-pixel rectangle used across `anakot-gpu` and `anakot-ui`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -535,7 +536,12 @@ impl UiBatchRenderer {
         });
     }
 
-    /// Push a glyph quad tinted by `color` (uses atlas alpha/red channel as coverage).
+    /// Push a glyph quad tinted by `color` sampling from the RGBA8 glyph atlas.
+    ///
+    /// Atlas pixel format contract: standard white+alpha coverage masks
+    /// (`[255, 255, 255, coverage]`, matching `cosmic-text` `SwashContent::Mask`).
+    /// The shader reads `sampled.a` as the anti-aliased glyph coverage. For full-color
+    /// emoji/bitmaps, use [`Self::push_textured_quad`].
     pub fn push_glyph(&mut self, rect: UiRect, uv_rect: [f32; 4], color: [f32; 4]) {
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
@@ -547,6 +553,106 @@ impl UiBatchRenderer {
             uv_rect,
             params: [KIND_TEXTURED_QUAD, 0.0, 0.0, 1.0],
         });
+    }
+
+    /// Zero-readback GPU helper to draw an external `wgpu::TextureView` (such as
+    /// a `StageCompositor` offscreen preview texture) into `rect` of `target_view`,
+    /// with optional rounded corners (`radius`) and tint.
+    ///
+    /// Uses dedicated per-call uniform/storage buffers so it is completely safe
+    /// to call inside the same `CommandEncoder` before or after [`Self::render`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_texture_view(
+        &self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        texture_view: &wgpu::TextureView,
+        rect: UiRect,
+        radius: f32,
+        tint: [f32; 4],
+    ) {
+        let device = ctx.device();
+        let globals = UiGlobalsGpu {
+            viewport_scale: self.viewport,
+        };
+        let prim = UiPrimitiveGpu {
+            rect: rect.to_array(),
+            clip_rect: self.current_clip(),
+            color: tint,
+            color2: [0.0; 4],
+            border_color: [0.0; 4],
+            radii: [radius.max(0.0); 4],
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            params: [KIND_TEXTURED_QUAD, 0.0, 0.0, 0.0],
+        };
+
+        let globals_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ui-blit-globals"),
+            contents: bytemuck::bytes_of(&globals),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let prim_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ui-blit-primitive"),
+            contents: bytemuck::bytes_of(&prim),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bg0 = Self::create_bind_group_0(device, &self.bind_group_0_layout, &globals_buf, &prim_buf);
+        let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui-blit-tex-bg"),
+            layout: &self.atlas_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.atlas_sampler),
+                },
+            ],
+        });
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ui-external-texture-blit-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bg0, &[]);
+        pass.set_bind_group(1, &bg1, &[]);
+        pass.draw(0..6, 0..1);
+    }
+
+    /// Convenience wrapper around [`Self::draw_texture_view`] for blitting a
+    /// [`StageCompositor`] [`OffscreenTarget`] directly onto a UI panel rect.
+    pub fn draw_offscreen_target(
+        &self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        offscreen: &OffscreenTarget,
+        rect: UiRect,
+        radius: f32,
+    ) {
+        self.draw_texture_view(
+            ctx,
+            encoder,
+            target_view,
+            &offscreen.view,
+            rect,
+            radius,
+            [1.0, 1.0, 1.0, 1.0],
+        );
     }
 
     /// Flush all queued primitives into `target_view`. Pass `clear_color = Some(...)`

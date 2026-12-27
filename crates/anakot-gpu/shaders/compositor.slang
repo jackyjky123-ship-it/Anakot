@@ -166,21 +166,25 @@ float4 fs_main(VsOut input) : SV_Target {
         }
     }
 
-    // Apply stage-level transition mask (wipe/fade).
-    float trans_kind = globals.transition.x;
-    float trans_p = clamp(globals.transition.y, 0.0, 1.0);
-    float trans_alpha = clamp(globals.transition.z, 0.0, 1.0);
-    float wipe = 1.0;
-    if (trans_kind > 1.5 && trans_kind < 2.5) {
-        wipe = 1.0 - smoothstep(trans_p - 0.02, trans_p + 0.02, input.stage_uv.x);
-    } else if (trans_kind > 2.5 && trans_kind < 3.5) {
-        wipe = smoothstep(1.0 - trans_p - 0.02, 1.0 - trans_p + 0.02, input.stage_uv.x);
-    } else if (trans_kind > 3.5 && trans_kind < 4.5) {
-        wipe = 1.0 - smoothstep(trans_p - 0.02, trans_p + 0.02, input.stage_uv.y);
-    } else if (trans_kind > 4.5 && trans_kind < 5.5) {
-        wipe = smoothstep(1.0 - trans_p - 0.02, 1.0 - trans_p + 0.02, input.stage_uv.y);
+    // Apply stage-level transition mask (wipe/fade) unless extra.w > 0.5 (stage backdrop).
+    float final_alpha;
+    if (layer.extra.w > 0.5) {
+        final_alpha = col.a * mask * layer.extra.x;
+    } else {
+        float trans_kind = globals.transition.x;
+        float trans_p = clamp(globals.transition.y, 0.0, 1.0);
+        float trans_alpha = clamp(globals.transition.z, 0.0, 1.0);
+        float wipe = 1.0;
+        if (trans_kind > 1.5 && trans_kind < 2.5) {
+            wipe = 1.0 - smoothstep(trans_p - 0.02, trans_p + 0.02, input.stage_uv.x);
+        } else if (trans_kind > 2.5 && trans_kind < 3.5) {
+            wipe = smoothstep(1.0 - trans_p - 0.02, 1.0 - trans_p + 0.02, input.stage_uv.x);
+        } else if (trans_kind > 3.5 && trans_kind < 4.5) {
+            wipe = 1.0 - smoothstep(trans_p - 0.02, trans_p + 0.02, input.stage_uv.y);
+        } else if (trans_kind > 4.5 && trans_kind < 5.5) {
+            wipe = smoothstep(1.0 - trans_p - 0.02, 1.0 - trans_p + 0.02, input.stage_uv.y);
+        }
+        final_alpha = col.a * mask * layer.extra.x * trans_alpha * wipe;
     }
-
-    float final_alpha = col.a * mask * layer.extra.x * trans_alpha * wipe;
     return float4(col.rgb, final_alpha);
 }

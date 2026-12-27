@@ -1,6 +1,6 @@
 //! Live project filesystem watcher with SHA-256 self-write suppression,
-//! delayed retry on transient partial JSON writes (3 retries × 40ms),
-//! and live [`SceneDiff`] reporting.
+//! content-hash-aware duplicate event deduplication, delayed retry on transient
+//! partial JSON writes (3 retries × 40ms), and accurate live [`SceneDiff`].
 
 use crate::diff::{diff_manifests, SceneDiff};
 use crate::workspace::{self, MOTION_DIR_NAME, PROJECT_FILE_NAME};
@@ -17,7 +17,7 @@ use thiserror::Error;
 
 /// How long a studio self-write hash stays suppressed.
 pub const DEFAULT_SUPPRESSION_TTL: Duration = Duration::from_secs(2);
-/// Duplicate OS events for the same path inside this window are coalesced.
+/// Duplicate OS events for the same `(path, content_hash)` inside this window are coalesced.
 pub const EVENT_DEBOUNCE_WINDOW: Duration = Duration::from_millis(80);
 /// Number of delayed retries when a non-atomic external JSON write is observed mid-flush.
 pub const PARTIAL_JSON_RETRIES: usize = 3;
@@ -171,10 +171,13 @@ where
     None
 }
 
+type DebounceMap = HashMap<PathBuf, (String, Instant)>;
+
 /// Running recursive filesystem watcher over a project root.
 pub struct ProjectWatcher {
     _watcher: RecommendedWatcher,
     suppression: Arc<SuppressionCache>,
+    last_manifest: Arc<Mutex<Option<ProjectManifest>>>,
     root: PathBuf,
 }
 
@@ -199,7 +202,8 @@ impl ProjectWatcher {
 
         let watch_root = root.clone();
         let watch_suppression = Arc::clone(&suppression);
-        let debounce: Arc<Mutex<HashMap<PathBuf, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
+        let watch_last_manifest = Arc::clone(&last_manifest);
+        let debounce: Arc<Mutex<DebounceMap>> = Arc::new(Mutex::new(HashMap::new()));
 
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
             let Ok(event) = result else {
@@ -210,26 +214,15 @@ impl ProjectWatcher {
             }
 
             for path in event.paths {
-                let Some(payload) =
-                    process_path(&watch_root, &watch_suppression, &last_manifest, &path)
-                else {
-                    continue;
-                };
-
-                let key = normalize_path(&path);
-                let now = Instant::now();
-                {
-                    let mut seen = lock(&debounce);
-                    seen.retain(|_, at| now.duration_since(*at) < Duration::from_secs(5));
-                    if let Some(last) = seen.get(&key) {
-                        if now.duration_since(*last) < EVENT_DEBOUNCE_WINDOW {
-                            continue;
-                        }
-                    }
-                    seen.insert(key, now);
+                if let Some(payload) = process_path(
+                    &watch_root,
+                    &watch_suppression,
+                    &watch_last_manifest,
+                    &debounce,
+                    &path,
+                ) {
+                    handler(payload);
                 }
-
-                handler(payload);
             }
         })?;
 
@@ -238,6 +231,7 @@ impl ProjectWatcher {
         Ok(Self {
             _watcher: watcher,
             suppression,
+            last_manifest,
             root,
         })
     }
@@ -255,6 +249,13 @@ impl ProjectWatcher {
         Ok((watcher, rx))
     }
 
+    /// Explicitly update the watcher's baseline manifest (e.g. immediately after
+    /// an in-app studio save) so subsequent external diffs reflect only external edits.
+    pub fn sync_baseline(&self, mut manifest: ProjectManifest) {
+        normalize_manifest(&mut manifest);
+        *lock(&self.last_manifest) = Some(manifest);
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -264,10 +265,27 @@ impl ProjectWatcher {
     }
 }
 
+/// Returns `true` when `(key, hash)` was already processed inside
+/// `EVENT_DEBOUNCE_WINDOW`. Distinct content hashes on the same path are NEVER
+/// dropped, so rapid consecutive scene commits always deliver every new state.
+fn is_duplicate_event(debounce: &Mutex<DebounceMap>, key: &Path, hash: &str) -> bool {
+    let now = Instant::now();
+    let mut seen = lock(debounce);
+    seen.retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(5));
+    if let Some((prev_hash, last_at)) = seen.get(key) {
+        if prev_hash == hash && now.duration_since(*last_at) < EVENT_DEBOUNCE_WINDOW {
+            return true;
+        }
+    }
+    seen.insert(key.to_path_buf(), (hash.to_string(), now));
+    false
+}
+
 fn process_path(
     root: &Path,
     suppression: &SuppressionCache,
     last_manifest: &Arc<Mutex<Option<ProjectManifest>>>,
+    debounce: &Mutex<DebounceMap>,
     path: &Path,
 ) -> Option<ProjectWatchEvent> {
     let normalized = normalize_path(path);
@@ -282,10 +300,21 @@ fn process_path(
             PARTIAL_JSON_RETRIES,
             PARTIAL_JSON_RETRY_DELAY,
         )?;
+        normalize_manifest(&mut manifest);
+        let hash = content_hash(&content);
+
+        // Even when suppressed as a studio self-write, advance `last_manifest`
+        // so the next external AI write computes an accurate delta against the
+        // studio's saved state rather than a stale baseline.
         if suppression.is_suppressed(&normalized, &content) {
+            *lock(last_manifest) = Some(manifest);
             return None;
         }
-        normalize_manifest(&mut manifest);
+
+        if is_duplicate_event(debounce, &normalized, &hash) {
+            return None;
+        }
+
         let diff = {
             let mut prev_guard = lock(last_manifest);
             let computed = prev_guard.as_ref().map(|prev| diff_manifests(prev, &manifest));
@@ -308,6 +337,10 @@ fn process_path(
         if suppression.is_suppressed(&normalized, &content) {
             return None;
         }
+        let hash = content_hash(&content);
+        if is_duplicate_event(debounce, &normalized, &hash) {
+            return None;
+        }
         return Some(ProjectWatchEvent::MotionSceneChanged {
             relative_path: to_slash(relative),
             scene,
@@ -318,6 +351,10 @@ fn process_path(
     if is_motion && is_motion_source(relative) {
         let content = std::fs::read_to_string(&normalized).ok()?;
         if suppression.is_suppressed(&normalized, &content) {
+            return None;
+        }
+        let hash = content_hash(&content);
+        if is_duplicate_event(debounce, &normalized, &hash) {
             return None;
         }
         let updated_at = std::fs::metadata(&normalized)
@@ -389,7 +426,6 @@ mod tests {
     fn partial_json_retry_recovers_after_transient_truncation() {
         let tmp = tempfile::tempdir().unwrap();
         let file_path = tmp.path().join("scene.motion.json");
-        // Write truncated JSON initially.
         std::fs::write(&file_path, "{ \"version\": \"1.0\", \"duration\":").unwrap();
 
         let writer_path = file_path.clone();
@@ -421,8 +457,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut manifest = workspace::create_project(tmp.path(), "Live AI").unwrap();
         let suppression = Arc::new(SuppressionCache::default());
-        let (_watcher, rx) = ProjectWatcher::start_channel(tmp.path(), Arc::clone(&suppression))
-            .unwrap();
+        let (_watcher, rx) =
+            ProjectWatcher::start_channel(tmp.path(), Arc::clone(&suppression)).unwrap();
 
         // Self-write is suppressed.
         let self_content = suppress_manifest(&suppression, &manifest).unwrap();
@@ -450,6 +486,136 @@ mod tests {
                 assert_eq!(d.added_clip_ids, vec!["scene-1"]);
                 assert_eq!(d.latest_scene_time, Some(0.0));
                 assert_eq!(d.latest_scene_label.as_deref(), Some("Scene 1 · Hook"));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn review1_high2_rapid_consecutive_commits_never_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = workspace::create_project(tmp.path(), "Rapid AI").unwrap();
+        manifest.clips.push(Clip::new(
+            "seed-1",
+            "track-v2",
+            TrackKind::Video,
+            "Seed 1",
+            0.0,
+            2.0,
+        ));
+        manifest.clips.push(Clip::new(
+            "seed-2",
+            "track-v2",
+            TrackKind::Video,
+            "Seed 2",
+            2.0,
+            2.0,
+        ));
+        workspace::save_project(&manifest).unwrap();
+
+        let (_watcher, rx) =
+            ProjectWatcher::start_channel(tmp.path(), Arc::new(SuppressionCache::default()))
+                .unwrap();
+
+        // Commit Scene 2 (3 clips total), wait 25ms (< 80ms debounce), commit Scene 3 (4 clips total).
+        manifest.clips.push(Clip::new(
+            "ai-scene-2",
+            "track-v2",
+            TrackKind::Video,
+            "AI Scene 2",
+            4.0,
+            3.0,
+        ));
+        workspace::save_project(&manifest).unwrap();
+
+        std::thread::sleep(Duration::from_millis(25));
+
+        manifest.clips.push(Clip::new(
+            "ai-scene-3",
+            "track-v2",
+            TrackKind::Video,
+            "AI Scene 3",
+            7.0,
+            3.0,
+        ));
+        workspace::save_project(&manifest).unwrap();
+
+        let mut received = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(ProjectWatchEvent::ProjectUpdated { manifest: m, diff }) => {
+                    let count = m.clips.len();
+                    received.push((count, diff));
+                    if count == 4 {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if received.last().is_some_and(|(c, _)| *c == 4) {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        let last = received.last().expect("expected at least one update");
+        assert_eq!(last.0, 4, "latest 4-clip manifest must never be dropped");
+        let last_diff = last.1.as_ref().expect("expected SceneDiff");
+        assert!(
+            last_diff.added_clip_ids.iter().any(|id| id == "ai-scene-3"),
+            "expected ai-scene-3 in SceneDiff, got {:?}",
+            last_diff.added_clip_ids
+        );
+    }
+
+    #[test]
+    fn review1_high2_suppressed_self_write_advances_baseline_for_subsequent_ai_diff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = workspace::create_project(tmp.path(), "Self Baseline").unwrap();
+        let suppression = Arc::new(SuppressionCache::default());
+        let (_watcher, rx) =
+            ProjectWatcher::start_channel(tmp.path(), Arc::clone(&suppression)).unwrap();
+
+        // Suppressed studio self-write adds "user-clip".
+        manifest.clips.push(Clip::new(
+            "user-clip",
+            "track-v1",
+            TrackKind::Video,
+            "User Edit",
+            0.0,
+            3.0,
+        ));
+        let self_content = suppress_manifest(&suppression, &manifest).unwrap();
+        workspace::write_project_file(tmp.path(), &self_content).unwrap();
+
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(350)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+
+        // External AI write adds "ai-scene-1".
+        manifest.clips.push(Clip::new(
+            "ai-scene-1",
+            "track-v2",
+            TrackKind::Video,
+            "AI Scene 1",
+            3.0,
+            4.0,
+        ));
+        workspace::save_project(&manifest).unwrap();
+
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            ProjectWatchEvent::ProjectUpdated { manifest: m, diff } => {
+                assert_eq!(m.clips.len(), 2);
+                let d = diff.expect("expected SceneDiff");
+                assert_eq!(
+                    d.added_clip_ids,
+                    vec!["ai-scene-1"],
+                    "self-written user-clip must not bleed into AI SceneDiff"
+                );
             }
             other => panic!("unexpected event: {other:?}"),
         }

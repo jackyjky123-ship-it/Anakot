@@ -31,10 +31,13 @@ pub struct StudioRenderer {
 impl StudioRenderer {
     pub fn new(ctx: &GpuContext, target_format: wgpu::TextureFormat) -> Self {
         let stage_target = ctx.create_offscreen_target(960, 540);
+        // StageCompositor ALWAYS renders into `stage_target` (Rgba8Unorm),
+        // even when the window swapchain `target_format` is Bgra8Unorm!
+        let compositor = StageCompositor::new(ctx, stage_target.format);
         Self {
             ui_base: UiBatchRenderer::new(ctx, target_format),
             ui_overlay: UiBatchRenderer::new(ctx, target_format),
-            compositor: StageCompositor::new(ctx, target_format),
+            compositor,
             waveform: WaveformRenderer::new(ctx, target_format),
             text: TextRenderer::new(),
             hits: HitMap::new(),
@@ -65,15 +68,64 @@ impl StudioRenderer {
             state.stage_aspect(),
         );
 
-        // Handle split-pane resize drags cleanly before panels render.
-        handle_splitters(state, &layout, input);
-
         self.ui_base
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.ui_overlay
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.waveform
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
+
+        // Modal & floating dropdown input interception (BEFORE underlying panels!).
+        let modal_open = state.show_export_modal || state.show_shortcuts_modal;
+
+        let mut masked_input = input.clone();
+        if modal_open {
+            masked_input.mouse_pressed = false;
+            masked_input.mouse_down = false;
+            masked_input.right_pressed = false;
+            masked_input.double_clicked = false;
+            masked_input.wheel_delta = [0.0, 0.0];
+            masked_input.keys_pressed.clear();
+        } else {
+            // Render & handle any open floating dropdown on `ui_overlay` BEFORE underlying
+            // panels so option selection & outside-click dismissal never click through.
+            let mut popover_consumed = false;
+            if let Some(insp_rect) = layout.inspector {
+                if ui_inspector::render_fps_dropdown_popover(
+                    state,
+                    insp_rect,
+                    &mut self.ui_overlay,
+                    &mut self.text,
+                    &mut self.hits,
+                    input,
+                ) {
+                    popover_consumed = true;
+                }
+            }
+            if !popover_consumed {
+                if let Some(ai_rect) = layout.ai_panel {
+                    if ui_chat::render_chat_dropdown_popovers(
+                        state,
+                        ai_rect,
+                        &mut self.ui_overlay,
+                        &mut self.text,
+                        &mut self.hits,
+                        input,
+                    ) {
+                        popover_consumed = true;
+                    }
+                }
+            }
+            if popover_consumed {
+                input.mouse_pressed = false;
+                input.mouse_down = false;
+            }
+        }
+
+        let panel_input: &mut InputState = if modal_open { &mut masked_input } else { input };
+
+        // Handle split-pane resize drags cleanly before panels render.
+        handle_splitters(state, &layout, panel_input);
 
         // 1. Top 40px minimal header
         ui_header::render_header(
@@ -82,7 +134,7 @@ impl StudioRenderer {
             &mut self.ui_base,
             &mut self.text,
             &mut self.hits,
-            input,
+            panel_input,
         );
 
         // 2. Left Contextual Inspector / Media Bin
@@ -91,10 +143,9 @@ impl StudioRenderer {
                 state,
                 insp_rect,
                 &mut self.ui_base,
-                &mut self.ui_overlay,
                 &mut self.text,
                 &mut self.hits,
-                input,
+                panel_input,
             );
         }
 
@@ -105,7 +156,7 @@ impl StudioRenderer {
             &mut self.ui_base,
             &mut self.text,
             &mut self.hits,
-            input,
+            panel_input,
         );
 
         // 4. Right Native AI Co-Editor Panel
@@ -114,10 +165,9 @@ impl StudioRenderer {
                 state,
                 ai_rect,
                 &mut self.ui_base,
-                &mut self.ui_overlay,
                 &mut self.text,
                 &mut self.hits,
-                input,
+                panel_input,
             );
         }
 
@@ -130,7 +180,7 @@ impl StudioRenderer {
             &mut self.waveform,
             &mut self.text,
             &mut self.hits,
-            input,
+            panel_input,
         );
 
         // 6. Stage text layers, safe-area guides, and Follow-AI floating toast on overlay
@@ -141,7 +191,7 @@ impl StudioRenderer {
             &mut self.text,
         );
 
-        // 7. Export / Keyboard Shortcuts modals (rendered on `ui_overlay`)
+        // 7. Export / Keyboard Shortcuts modals (rendered on `ui_overlay` with real `input`)
         if state.show_export_modal {
             render_export_modal(
                 state,
@@ -161,6 +211,14 @@ impl StudioRenderer {
                 input,
             );
         }
+
+        // Commit Inspector text fields cleanly when they lose focus (blur).
+        if let Some(prev) = state.prev_focused_field.clone() {
+            if input.focused_field.as_deref() != Some(prev.as_str()) {
+                ui_inspector::commit_blurred_inspector_field(state, &prev);
+            }
+        }
+        state.prev_focused_field = input.focused_field.clone();
 
         // Finalize any drag on mouse release
         if input.mouse_released {
@@ -341,6 +399,9 @@ fn finalize_drag(state: &mut EditorState) {
         ActiveDrag::MoveClips { initial_manifest, .. }
         | ActiveDrag::TrimClip { initial_manifest, .. }
         | ActiveDrag::TransitionHandle { initial_manifest, .. }
+        | ActiveDrag::InspectorOpacity { initial_manifest, .. }
+        | ActiveDrag::InspectorScale { initial_manifest, .. }
+        | ActiveDrag::InspectorVolume { initial_manifest, .. }
             if state.manifest != initial_manifest =>
         {
             let committed = state.manifest.clone();
@@ -364,6 +425,12 @@ fn render_export_modal(
     let mw = 400.0_f32.min(win.w - 40.0);
     let mh = 216.0;
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
+    hits.register("modal:export_backdrop", win, 55);
+    hits.register("modal:export_card", mr, 58);
+    if input.mouse_pressed && !mr.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+        state.show_export_modal = false;
+        return;
+    }
     overlay.push_shadow(mr, RADIUS_CARD, 18.0, theme::hex_alpha(0x000000, 0.7));
     overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
 
@@ -465,6 +532,12 @@ fn render_shortcuts_modal(
     let mw = 440.0_f32.min(win.w - 40.0);
     let mh = 336.0;
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
+    hits.register("modal:shortcuts_backdrop", win, 55);
+    hits.register("modal:shortcuts_card", mr, 58);
+    if input.mouse_pressed && !mr.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+        state.show_shortcuts_modal = false;
+        return;
+    }
     overlay.push_shadow(mr, RADIUS_CARD, 18.0, theme::hex_alpha(0x000000, 0.7));
     overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
 

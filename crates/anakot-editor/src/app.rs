@@ -7,10 +7,10 @@ use anakot_core::{CollisionMode, RationalTime, RippleTrimSide, TimelineTool};
 use anakot_gpu::{GpuContext, SurfaceState};
 use anakot_ui::{InputState, KeyAction, Modifiers};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -320,17 +320,43 @@ impl ApplicationHandler for AnakotApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(gpu) = &self.gpu {
-            if self.state.is_playing
-                || self.state.chat.is_working()
-                || !self.state.ai_pulse_clips.is_empty()
-                || self.state.toast.is_some()
-                || self.state.tts_loading
-                || self.state.export_loading
-            {
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && self.state.poll_background_events()
+        {
+            if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let animating = self.state.is_playing
+            || self.state.chat.is_working()
+            || !self.state.ai_pulse_clips.is_empty()
+            || self.state.toast.is_some()
+            || self.state.tts_loading
+            || self.state.export_loading
+            || self.state.active_drag.is_some();
+
+        if animating {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            if let Some(gpu) = &self.gpu {
+                gpu.window.request_redraw();
+            }
+        } else if self.state.has_background_watchers() {
+            // Wake every 80ms so external ProjectWatcher edits & provider probe results
+            // render immediately even when mouse/keyboard are stationary.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(80),
+            ));
+            if self.state.poll_background_events() {
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }

@@ -4,7 +4,7 @@
 //! - Clip selected: `Effect | Source | Text` (transform, opacity, intro/outro
 //!   transitions, source trim & volume, text/motion scene properties).
 
-use crate::state::{EditorState, InspectorClipTab, InspectorIdleTab};
+use crate::state::{ActiveDrag, EditorState, InspectorClipTab, InspectorIdleTab};
 use anakot_core::{
     set_intro_outro_transition, TextAlign as CoreTextAlign, TextStripData, TrackKind,
     TransitionKind, TransitionPlacement,
@@ -29,11 +29,148 @@ const TRANSITION_CYCLE: [TransitionKind; 6] = [
     TransitionKind::WipeLeft,
 ];
 
+/// Exact FPS dropdown trigger rect inside `insp_rect` when on idle Project tab.
+pub fn fps_dropdown_trigger_rect(rect: UiRect) -> UiRect {
+    let pad = 12.0;
+    let x = rect.x + pad;
+    let w = (rect.w - pad * 2.0).max(80.0);
+    let y = rect.y + 10.0 + 42.0 + 30.0 + 10.0;
+    let label_w = (w * 0.36).clamp(74.0, 108.0);
+    UiRect::new(x + label_w, y, (w - label_w).max(60.0), 30.0)
+}
+
+/// Render and handle the floating FPS dropdown popover on `overlay` BEFORE
+/// underlying panels process pointer input (preventing click-through onto
+/// Canvas Width/Height and dismissing cleanly on outside click).
+pub fn render_fps_dropdown_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_fps_dropdown
+        || state.primary_selected_clip().is_some()
+        || state.idle_tab != InspectorIdleTab::Project
+    {
+        state.show_fps_dropdown = false;
+        return false;
+    }
+
+    let fps_rect = fps_dropdown_trigger_rect(insp_rect);
+    let options = [24.0_f64, 30.0, 60.0];
+    let menu_h = options.len() as f32 * 28.0 + 8.0;
+    let menu_rect = UiRect::new(fps_rect.x, fps_rect.y + fps_rect.h + 4.0, fps_rect.w, menu_h);
+    overlay.push_shadow(menu_rect, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.55));
+    overlay.push_rounded_rect(menu_rect, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+
+    let mut consumed = false;
+    for (idx, &fps_val) in options.iter().enumerate() {
+        let opt_r = UiRect::new(
+            menu_rect.x + 4.0,
+            menu_rect.y + 4.0 + idx as f32 * 28.0,
+            menu_rect.w - 8.0,
+            26.0,
+        );
+        hits.register(format!("inspector:fps_opt:{idx}"), opt_r, 40);
+        let hov = opt_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        let is_cur = (state.manifest.fps - fps_val).abs() < 0.5;
+        if hov || is_cur {
+            overlay.push_rounded_rect(
+                opt_r,
+                if is_cur {
+                    theme::ACCENT_CRIMSON_SOFT
+                } else {
+                    BG_INPUT_HOVER
+                },
+                6.0,
+                [0.0; 4],
+                0.0,
+            );
+        }
+        text.draw_label(
+            overlay,
+            UiRect::new(opt_r.x + 10.0, opt_r.y, opt_r.w - 16.0, opt_r.h),
+            &format!("{} fps", fps_val as i32),
+            TextStyle::ui(12.0, if is_cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+        );
+        if hov && input.mouse_pressed {
+            let mut next = state.manifest.clone();
+            next.fps = fps_val;
+            state.commit_manifest(next);
+            state.show_fps_dropdown = false;
+            consumed = true;
+        }
+    }
+
+    if input.mouse_pressed && !consumed {
+        state.show_fps_dropdown = false;
+        consumed = true;
+    }
+
+    consumed
+}
+
+/// Commit valid edits when an Inspector text field loses focus (blur).
+pub fn commit_blurred_inspector_field(state: &mut EditorState, field_id: &str) {
+    match field_id {
+        "inspector:project_name" => {
+            let name = state.project_name_edit.text.trim().to_string();
+            if !name.is_empty() && name != state.manifest.name {
+                let mut next = state.manifest.clone();
+                next.name = name;
+                state.commit_manifest(next);
+            } else {
+                state.project_name_edit.set_text(&state.manifest.name);
+            }
+        }
+        "inspector:canvas_w" => {
+            if let Ok(val) = state.width_edit.text.trim().parse::<u32>() {
+                let clamped = val.clamp(320, 7680);
+                if clamped != state.manifest.width {
+                    let mut next = state.manifest.clone();
+                    next.width = clamped;
+                    state.commit_manifest(next);
+                }
+            } else {
+                state.width_edit.set_text(format!("{}", state.manifest.width));
+            }
+        }
+        "inspector:canvas_h" => {
+            if let Ok(val) = state.height_edit.text.trim().parse::<u32>() {
+                let clamped = val.clamp(240, 4320);
+                if clamped != state.manifest.height {
+                    let mut next = state.manifest.clone();
+                    next.height = clamped;
+                    state.commit_manifest(next);
+                }
+            } else {
+                state.height_edit.set_text(format!("{}", state.manifest.height));
+            }
+        }
+        "inspector:clip_name" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let name = state.clip_name_edit.text.trim().to_string();
+                if !name.is_empty() && name != clip.name {
+                    let mut next = state.manifest.clone();
+                    if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                        c.name = name;
+                    }
+                    state.commit_manifest(next);
+                } else {
+                    state.clip_name_edit.set_text(&clip.name);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn render_inspector(
     state: &mut EditorState,
     rect: UiRect,
     ui: &mut UiBatchRenderer,
-    overlay: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
@@ -85,7 +222,7 @@ pub fn render_inspector(
         ui.push_clip(UiRect::new(rect.x, y - 4.0, rect.w, (rect.y + rect.h - y + 4.0).max(1.0)));
         match state.idle_tab {
             InspectorIdleTab::Project => {
-                render_project_tab(state, inner_x, y, inner_w, ui, overlay, text, hits, input);
+                render_project_tab(state, inner_x, y, inner_w, ui, text, hits, input);
             }
             InspectorIdleTab::Info => {
                 render_info_tab(state, inner_x, y, inner_w, ui, text);
@@ -185,7 +322,6 @@ fn render_project_tab(
     mut y: f32,
     w: f32,
     ui: &mut UiBatchRenderer,
-    overlay: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
@@ -194,7 +330,7 @@ fn render_project_tab(
     let row_gap = 10.0;
 
     // Name row
-    let (_ch, sub) = draw_pill_input_row(
+    let name_res = draw_pill_input_row(
         ui,
         text,
         hits,
@@ -207,13 +343,10 @@ fn render_project_tab(
         state.time_sec,
         6,
     );
-    if sub {
-        let name = state.project_name_edit.text.trim().to_string();
-        if !name.is_empty() && name != state.manifest.name {
-            let mut next = state.manifest.clone();
-            next.name = name;
-            state.commit_manifest(next);
-        }
+    if name_res.cancelled {
+        state.project_name_edit.set_text(&state.manifest.name);
+    } else if name_res.submitted {
+        commit_blurred_inspector_field(state, "inspector:project_name");
     }
     y += row_h + row_gap;
 
@@ -258,45 +391,10 @@ fn render_project_tab(
     if fps_hov && input.mouse_pressed {
         state.show_fps_dropdown = !state.show_fps_dropdown;
     }
-
-    if state.show_fps_dropdown {
-        let options = [24.0_f64, 30.0, 60.0];
-        let menu_h = options.len() as f32 * 28.0 + 8.0;
-        let menu_rect = UiRect::new(fps_rect.x, fps_rect.y + fps_rect.h + 4.0, fps_rect.w, menu_h);
-        overlay.push_shadow(menu_rect, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.55));
-        overlay.push_rounded_rect(menu_rect, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
-        for (idx, &fps_val) in options.iter().enumerate() {
-            let opt_r = UiRect::new(menu_rect.x + 4.0, menu_rect.y + 4.0 + idx as f32 * 28.0, menu_rect.w - 8.0, 26.0);
-            hits.register(format!("inspector:fps_opt:{idx}"), opt_r, 40);
-            let hov = opt_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            let is_cur = (state.manifest.fps - fps_val).abs() < 0.5;
-            if hov || is_cur {
-                overlay.push_rounded_rect(
-                    opt_r,
-                    if is_cur { theme::ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
-                    6.0,
-                    [0.0; 4],
-                    0.0,
-                );
-            }
-            text.draw_label(
-                overlay,
-                UiRect::new(opt_r.x + 10.0, opt_r.y, opt_r.w - 16.0, opt_r.h),
-                &format!("{} fps", fps_val as i32),
-                TextStyle::ui(12.0, if is_cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
-            );
-            if hov && input.mouse_pressed {
-                let mut next = state.manifest.clone();
-                next.fps = fps_val;
-                state.commit_manifest(next);
-                state.show_fps_dropdown = false;
-            }
-        }
-    }
     y += row_h + row_gap;
 
     // Canvas Width row
-    let (_ch_w, sub_w) = draw_pill_input_row(
+    let w_res = draw_pill_input_row(
         ui,
         text,
         hits,
@@ -309,20 +407,15 @@ fn render_project_tab(
         state.time_sec,
         6,
     );
-    if sub_w {
-        if let Ok(val) = state.width_edit.text.trim().parse::<u32>() {
-            let clamped = val.clamp(320, 7680);
-            if clamped != state.manifest.width {
-                let mut next = state.manifest.clone();
-                next.width = clamped;
-                state.commit_manifest(next);
-            }
-        }
+    if w_res.cancelled {
+        state.width_edit.set_text(format!("{}", state.manifest.width));
+    } else if w_res.submitted {
+        commit_blurred_inspector_field(state, "inspector:canvas_w");
     }
     y += row_h + row_gap;
 
     // Canvas Height row
-    let (_ch_h, sub_h) = draw_pill_input_row(
+    let h_res = draw_pill_input_row(
         ui,
         text,
         hits,
@@ -335,15 +428,10 @@ fn render_project_tab(
         state.time_sec,
         6,
     );
-    if sub_h {
-        if let Ok(val) = state.height_edit.text.trim().parse::<u32>() {
-            let clamped = val.clamp(240, 4320);
-            if clamped != state.manifest.height {
-                let mut next = state.manifest.clone();
-                next.height = clamped;
-                state.commit_manifest(next);
-            }
-        }
+    if h_res.cancelled {
+        state.height_edit.set_text(format!("{}", state.manifest.height));
+    } else if h_res.submitted {
+        commit_blurred_inspector_field(state, "inspector:canvas_h");
     }
     y += row_h + 18.0;
 
@@ -462,7 +550,7 @@ fn render_media_bin_tab(
 ) {
     // Quick media file path import row
     let imp_w = (w - 64.0).max(60.0);
-    let (_ch, sub) = draw_text_input(
+    let imp_res = draw_text_input(
         ui,
         text,
         hits,
@@ -488,7 +576,7 @@ fn render_media_bin_tab(
         RADIUS_CONTROL,
         6,
     );
-    if sub || import_btn.clicked {
+    if imp_res.submitted || import_btn.clicked {
         let p = state.media_path_edit.text.clone();
         state.import_media_path(&p);
     }
@@ -625,7 +713,7 @@ fn render_clip_effect_tab(
         return;
     };
 
-    // Opacity slider
+    // Opacity slider (with smooth ActiveDrag capture)
     text.draw_label(
         ui,
         UiRect::new(x, y, w * 0.5, 20.0),
@@ -639,26 +727,38 @@ fn render_clip_effect_tab(
         TextStyle::mono(12.0, TEXT_PRIMARY).with_align(TextAlign::Right),
     );
     y += 22.0;
-    let (started, new_t) = draw_slider(
+    let op_rect = UiRect::new(x, y, w, 20.0);
+    let op_dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorOpacity { ref clip_id, .. }) if clip_id == &clip.id
+    );
+    let (op_started, op_t) = draw_slider(
         ui,
         hits,
         input,
         "inspector:opacity_slider",
-        UiRect::new(x, y, w, 20.0),
+        op_rect,
         clip.transform.opacity as f32,
-        false,
+        op_dragging,
         6,
     );
-    if started {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.transform.opacity = new_t as f64;
+    if op_started {
+        state.active_drag = Some(ActiveDrag::InspectorOpacity {
+            clip_id: clip.id.clone(),
+            initial_manifest: state.manifest.clone(),
+        });
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.transform.opacity = op_t as f64;
         }
-        state.commit_manifest(next);
+    } else if op_dragging && input.mouse_down {
+        let t = ((input.mouse_pos[0] - op_rect.x) / op_rect.w.max(1.0)).clamp(0.0, 1.0);
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.transform.opacity = t as f64;
+        }
     }
     y += 28.0;
 
-    // Scale slider (0.25x..2.0x)
+    // Scale slider (0.25x..2.0x, with smooth ActiveDrag capture)
     text.draw_label(
         ui,
         UiRect::new(x, y, w * 0.5, 20.0),
@@ -672,23 +772,35 @@ fn render_clip_effect_tab(
         TextStyle::mono(12.0, TEXT_PRIMARY).with_align(TextAlign::Right),
     );
     y += 22.0;
+    let sc_rect = UiRect::new(x, y, w, 20.0);
     let scale_norm = ((clip.transform.scale - 0.25) / 1.75).clamp(0.0, 1.0) as f32;
-    let (s_click, s_t) = draw_slider(
+    let sc_dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorScale { ref clip_id, .. }) if clip_id == &clip.id
+    );
+    let (s_started, s_t) = draw_slider(
         ui,
         hits,
         input,
         "inspector:scale_slider",
-        UiRect::new(x, y, w, 20.0),
+        sc_rect,
         scale_norm,
-        false,
+        sc_dragging,
         6,
     );
-    if s_click {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+    if s_started {
+        state.active_drag = Some(ActiveDrag::InspectorScale {
+            clip_id: clip.id.clone(),
+            initial_manifest: state.manifest.clone(),
+        });
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
             c.transform.scale = 0.25 + (s_t as f64) * 1.75;
         }
-        state.commit_manifest(next);
+    } else if sc_dragging && input.mouse_down {
+        let t = ((input.mouse_pos[0] - sc_rect.x) / sc_rect.w.max(1.0)).clamp(0.0, 1.0);
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.transform.scale = 0.25 + (t as f64) * 1.75;
+        }
     }
     y += 30.0;
 
@@ -813,7 +925,7 @@ fn render_clip_source_tab(
         return;
     };
 
-    let (_ch, sub) = draw_pill_input_row(
+    let name_res = draw_pill_input_row(
         ui,
         text,
         hits,
@@ -826,15 +938,10 @@ fn render_clip_source_tab(
         state.time_sec,
         6,
     );
-    if sub {
-        let name = state.clip_name_edit.text.trim().to_string();
-        if !name.is_empty() && name != clip.name {
-            let mut next = state.manifest.clone();
-            if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-                c.name = name;
-            }
-            state.commit_manifest(next);
-        }
+    if name_res.cancelled {
+        state.clip_name_edit.set_text(&clip.name);
+    } else if name_res.submitted {
+        commit_blurred_inspector_field(state, "inspector:clip_name");
     }
     y += 38.0;
 
@@ -870,22 +977,34 @@ fn render_clip_source_tab(
         TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
     );
     y += 20.0;
-    let (v_click, v_t) = draw_slider(
+    let vol_rect = UiRect::new(x, y, w, 20.0);
+    let vol_dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorVolume { ref clip_id, .. }) if clip_id == &clip.id
+    );
+    let (v_started, v_t) = draw_slider(
         ui,
         hits,
         input,
         "inspector:volume_slider",
-        UiRect::new(x, y, w, 20.0),
+        vol_rect,
         (clip.volume / 1.5).clamp(0.0, 1.0) as f32,
-        false,
+        vol_dragging,
         6,
     );
-    if v_click {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+    if v_started {
+        state.active_drag = Some(ActiveDrag::InspectorVolume {
+            clip_id: clip.id.clone(),
+            initial_manifest: state.manifest.clone(),
+        });
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
             c.volume = v_t as f64 * 1.5;
         }
-        state.commit_manifest(next);
+    } else if vol_dragging && input.mouse_down {
+        let t = ((input.mouse_pos[0] - vol_rect.x) / vol_rect.w.max(1.0)).clamp(0.0, 1.0);
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.volume = t as f64 * 1.5;
+        }
     }
     y += 28.0;
 
@@ -971,7 +1090,7 @@ fn render_clip_text_tab(
         TextStyle::ui(11.5, TEXT_SECONDARY),
     );
     y += 22.0;
-    let (_ch, sub) = draw_text_input(
+    let txt_res = draw_text_input(
         ui,
         text,
         hits,
@@ -998,7 +1117,7 @@ fn render_clip_text_tab(
         RADIUS_CONTROL,
         6,
     );
-    if sub || apply.clicked {
+    if txt_res.submitted || apply.clicked {
         let content = state.clip_text_edit.text.trim().to_string();
         let mut next = state.manifest.clone();
         if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {

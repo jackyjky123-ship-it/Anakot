@@ -29,8 +29,20 @@ struct CliArgs {
     demo_ai_streaming: bool,
 }
 
-fn parse_args() -> CliArgs {
-    let mut args = std::env::args().skip(1);
+/// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
+/// forwarded to [`anakot_tts::cli::run_from_args`]. Intercepted BEFORE `winit`
+/// or `wgpu` initialization so headless AI agents can invoke zero-leak TTS
+/// without `DISPLAY` or `WAYLAND_DISPLAY`.
+pub fn try_extract_tts_cli_args(raw_args: &[String]) -> Option<Vec<String>> {
+    let idx = raw_args.iter().position(|a| a == "--tts-cli")?;
+    let mut forwarded = Vec::with_capacity(raw_args.len().saturating_sub(1));
+    forwarded.extend_from_slice(&raw_args[..idx]);
+    forwarded.extend_from_slice(&raw_args[idx + 1..]);
+    Some(forwarded)
+}
+
+fn parse_args(raw_args: &[String]) -> CliArgs {
+    let mut args = raw_args.iter();
     let mut cli = CliArgs {
         project: None,
         snapshot: None,
@@ -70,7 +82,8 @@ fn parse_args() -> CliArgs {
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming]\n"
+                       anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming]\n\
+                       anakot --tts-cli [--status | --project-root <dir> --text <string> ...]\n"
                 );
                 std::process::exit(0);
             }
@@ -81,7 +94,15 @@ fn parse_args() -> CliArgs {
 }
 
 fn main() {
-    let cli = parse_args();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+
+    // [HIGH-1] Intercept `--tts-cli` BEFORE winit/wgpu initialization for headless AI runs.
+    if let Some(tts_args) = try_extract_tts_cli_args(&raw_args) {
+        let code = anakot_tts::cli::run_from_args(&tts_args);
+        std::process::exit(code);
+    }
+
+    let cli = parse_args(&raw_args);
     let is_snapshot = cli.snapshot.is_some();
 
     let mut state = match &cli.project {
@@ -221,5 +242,230 @@ mod tests {
         assert!(bytes.len() > 2000);
         // PNG magic header
         assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    }
+
+    #[test]
+    fn review2_critical1_bgra8_swapchain_with_rgba8_stage_target_renders_cleanly() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        // Simulate a real Vulkan/X11/macOS BGRA8 swapchain texture while StageCompositor
+        // renders into its Rgba8Unorm offscreen stage_target.
+        let bgra_tex = ctx.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("bgra8-swapchain-sim"),
+            size: wgpu::Extent3d {
+                width: 1280,
+                height: 720,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let bgra_view = bgra_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut renderer = StudioRenderer::new(&ctx, wgpu::TextureFormat::Bgra8Unorm);
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+
+        renderer.render_frame(&ctx, &bgra_view, &mut state, &mut input, 1280.0, 720.0, 1.0);
+        ctx.device().poll(wgpu::Maintain::Wait);
+    }
+
+    #[test]
+    fn review2_high1_tts_cli_flag_extracted_and_executes_headlessly() {
+        let raw = vec!["--tts-cli".to_string(), "--status".to_string()];
+        let extracted = try_extract_tts_cli_args(&raw).expect("expected --tts-cli match");
+        assert_eq!(extracted, vec!["--status".to_string()]);
+        let outcome = anakot_tts::cli::execute_from_args(&extracted);
+        assert_eq!(outcome.exit_code, 0);
+        assert!(outcome.output.contains("\"ok\":true"));
+
+        assert!(try_extract_tts_cli_args(&["--width".to_string(), "1280".to_string()]).is_none());
+    }
+
+    #[test]
+    fn review2_high3_modal_and_dropdown_intercept_clicks_without_clickthrough() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+
+        // Warm-up layout frame to get exact coordinates.
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+
+        // 1. Export modal intercepts click on top of play/pause button (underlying button must NOT toggle!).
+        state.show_export_modal = true;
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+        let mut click_behind = InputState::new();
+        click_behind.mouse_pos = [play_r.x + 8.0, play_r.y + 8.0];
+        click_behind.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_behind,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.is_playing, "modal backdrop click must not trigger transport play");
+        assert!(!state.show_export_modal, "clicking modal backdrop closes modal");
+
+        // 2. FPS dropdown click selects 60 fps WITHOUT focusing Canvas Width underneath.
+        state.show_fps_dropdown = true;
+        let insp_r = layout.inspector.unwrap();
+        let fps_btn = ui_inspector::fps_dropdown_trigger_rect(insp_r);
+        let mut click_60 = InputState::new();
+        // Option index 2 ("60 fps") is at menu_y + 4 + 2 * 28 + 10
+        click_60.mouse_pos = [fps_btn.x + 20.0, fps_btn.y + fps_btn.h + 4.0 + 4.0 + 56.0 + 10.0];
+        click_60.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_60,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!((state.manifest.fps - 60.0).abs() < 0.1);
+        assert!(!state.show_fps_dropdown);
+        assert!(
+            click_60.focused_field.is_none(),
+            "FPS dropdown option click must not click through to Canvas Width input"
+        );
+
+        // 3. Clicking outside an open dropdown dismisses it cleanly.
+        state.chat.show_provider_menu = true;
+        let mut outside = InputState::new();
+        outside.mouse_pos = [20.0, 20.0];
+        outside.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut outside,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.chat.show_provider_menu);
+    }
+
+    #[test]
+    fn review2_medium1_escape_cancels_header_rename_and_blur_commits_inspector() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let orig_name = state.manifest.name.clone();
+
+        // Escape while editing header title must cancel and restore original title.
+        state.editing_header_title = true;
+        state.header_title_edit.set_text("Temporary Typo");
+        let mut esc_input = InputState::new();
+        esc_input.focus("header:title_input");
+        esc_input.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut esc_input,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.editing_header_title);
+        assert_eq!(state.manifest.name, orig_name);
+
+        // Blurring Inspector Canvas Width commits the typed width cleanly.
+        state.width_edit.set_text("1280");
+        state.prev_focused_field = Some("inspector:canvas_w".to_string());
+        let mut blur_input = InputState::new();
+        blur_input.blur();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut blur_input,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert_eq!(state.manifest.width, 1280);
+    }
+
+    #[test]
+    fn review2_medium2_drag_blocks_cross_kind_corruption_and_preserves_multiclip_tracks() {
+        use anakot_core::TrackKind;
+        use anakot_gpu::UiRect;
+
+        let tracks = vec![
+            ("v2".to_string(), TrackKind::Video, UiRect::new(0.0, 0.0, 500.0, 42.0)),
+            ("v1".to_string(), TrackKind::Video, UiRect::new(0.0, 46.0, 500.0, 42.0)),
+            ("a1".to_string(), TrackKind::Audio, UiRect::new(0.0, 92.0, 500.0, 42.0)),
+        ];
+
+        // Single video clip dragged over another Video track succeeds.
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track(&tracks, 60.0, 1, TrackKind::Video).as_deref(),
+            Some("v1")
+        );
+        // Single video clip dragged over Audio track is blocked (returns None).
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track(&tracks, 110.0, 1, TrackKind::Video),
+            None
+        );
+        // Multi-clip group drag preserves each clip's source track (returns None).
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track(&tracks, 60.0, 2, TrackKind::Video),
+            None
+        );
+    }
+
+    #[test]
+    fn review2_medium3_real_project_media_bin_welcome_chips_selected_object_and_unique_tracks() {
+        use anakot_core::TrackKind;
+        use std::collections::HashSet;
+
+        let tmp = tempfile::tempdir().unwrap();
+        anakot_project::create_project(tmp.path(), "Real Clean Project").unwrap();
+        let mut state = EditorState::open_folder(tmp.path(), false).unwrap();
+
+        // Real empty project has ZERO hardcoded demo media bin items or demo scene chips!
+        assert!(state.media_bin.is_empty());
+        if let Some(chat::ChatEntry::Assistant { landed_scenes, .. }) = state.chat.messages.first()
+        {
+            assert!(landed_scenes.is_empty());
+        } else {
+            panic!("expected welcome assistant message");
+        }
+
+        // Globally unique track IDs even after removing a track and calling add_track.
+        state.manifest.tracks.retain(|t| t.id != "track-v1");
+        state.add_track(TrackKind::Video);
+        state.add_track(TrackKind::Video);
+        let ids: HashSet<&str> = state.manifest.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), state.manifest.tracks.len());
+
+        // SelectedObjectRef populated from selected clip IDs.
+        let demo = EditorState::new_demo(false);
+        let obj = chat::build_selected_object(&demo.manifest, &["clip-scene-1".to_string()])
+            .expect("expected SelectedObjectRef");
+        assert_eq!(obj.clip_id, "clip-scene-1");
+        assert_eq!(obj.track_name.as_deref(), Some("V2"));
+        assert_eq!(
+            obj.motion_module.as_deref(),
+            Some("motion/scene-1-hook.motion.json")
+        );
     }
 }

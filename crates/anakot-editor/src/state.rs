@@ -2,7 +2,7 @@
 //! manifest, undo/redo history, motion scenes, Follow-AI live preview sync,
 //! timeline interactions, inspector fields, and AI co-editor integration.
 
-use crate::chat::ChatUiState;
+use crate::chat::{ChatUiState, LandedSceneChip};
 use anakot_core::{
     box_select_clips, compute_snap, create_demo_project, delete_clips, duplicate_clips,
     move_clips, normalize_manifest, ripple_delete, ripple_trim_to_playhead,
@@ -18,7 +18,7 @@ use anakot_project::{
 };
 use anakot_tts::{tts_synthesize, TtsModelId, TtsSynthesizeRequest, TtsVoiceName};
 use anakot_ui::{LayoutConfig, TextEditState};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -58,6 +58,7 @@ pub enum ActiveDrag {
         anchor_mouse_x: f32,
         initial_manifest: ProjectManifest,
         clip_ids: Vec<String>,
+        dragged_clip_kind: TrackKind,
         initial_start_sec: f64,
     },
     TrimClip {
@@ -68,6 +69,18 @@ pub enum ActiveDrag {
     TransitionHandle {
         clip_id: String,
         placement: TransitionPlacement,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorOpacity {
+        clip_id: String,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorScale {
+        clip_id: String,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorVolume {
+        clip_id: String,
         initial_manifest: ProjectManifest,
     },
     MarqueeSelect {
@@ -144,6 +157,7 @@ pub struct EditorState {
     pub show_fps_dropdown: bool,
     pub show_shortcuts_modal: bool,
     pub show_export_modal: bool,
+    pub prev_focused_field: Option<String>,
     pub media_bin: Vec<MediaBinItem>,
     pub tts_loading: bool,
     pub tts_status: Option<String>,
@@ -185,29 +199,65 @@ impl EditorState {
         normalize_manifest(&mut manifest);
         let history = HistoryStack::new(manifest.clone());
 
-        let media_bin = vec![
-            MediaBinItem {
-                name: "Scene 1 · Studio Hook".into(),
-                kind: TrackKind::Video,
-                duration: 4.5,
-                path: None,
-                motion_scene: Some("motion/scene-1-hook.motion.json".into()),
-            },
-            MediaBinItem {
-                name: "Scene 2 · Feature Callout".into(),
-                kind: TrackKind::Video,
-                duration: 4.0,
-                path: None,
-                motion_scene: Some("motion/scene-2-lower-third.motion.json".into()),
-            },
-            MediaBinItem {
-                name: "Narration · Demo VO".into(),
-                kind: TrackKind::Audio,
-                duration: 7.8,
-                path: None,
-                motion_scene: None,
-            },
-        ];
+        // Populate Media Bin dynamically from the project's actual clips and motion scenes.
+        let mut media_bin = Vec::new();
+        let mut seen_motion = HashSet::new();
+        let mut seen_source = HashSet::new();
+        let mut welcome_scenes = Vec::new();
+
+        for clip in &manifest.clips {
+            if let Some(mpath) = clip.motion_path() {
+                if seen_motion.insert(mpath.to_string()) {
+                    media_bin.push(MediaBinItem {
+                        name: clip.name.clone(),
+                        kind: clip.kind,
+                        duration: clip.duration,
+                        path: None,
+                        motion_scene: Some(mpath.to_string()),
+                    });
+                }
+                if welcome_scenes.len() < 3 {
+                    welcome_scenes.push(LandedSceneChip {
+                        clip_id: clip.id.clone(),
+                        label: clip.name.clone(),
+                        time_sec: clip.timeline_start,
+                    });
+                }
+            } else if let Some(spath) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                if seen_source.insert(spath.to_string()) {
+                    media_bin.push(MediaBinItem {
+                        name: clip.name.clone(),
+                        kind: clip.kind,
+                        duration: clip.duration,
+                        path: Some(spath.to_string()),
+                        motion_scene: None,
+                    });
+                }
+            } else if project_root.is_none() && clip.kind == TrackKind::Audio {
+                media_bin.push(MediaBinItem {
+                    name: clip.name.clone(),
+                    kind: clip.kind,
+                    duration: clip.duration,
+                    path: None,
+                    motion_scene: None,
+                });
+            }
+        }
+        // Include any standalone motion/*.motion.json files not yet placed on the timeline.
+        for (rel_path, scene) in &motion_scenes {
+            if seen_motion.insert(rel_path.clone()) {
+                media_bin.push(MediaBinItem {
+                    name: scene
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| rel_path.clone()),
+                    kind: TrackKind::Video,
+                    duration: scene.duration.max(0.5),
+                    path: None,
+                    motion_scene: Some(rel_path.clone()),
+                });
+            }
+        }
 
         let header_title_edit = TextEditState::new(&manifest.name, false);
         let project_name_edit = TextEditState::new(&manifest.name, false);
@@ -261,6 +311,7 @@ impl EditorState {
             show_fps_dropdown: false,
             show_shortcuts_modal: false,
             show_export_modal: false,
+            prev_focused_field: None,
             media_bin,
             tts_loading: false,
             tts_status: None,
@@ -269,7 +320,7 @@ impl EditorState {
             export_status: None,
             export_rx: None,
             stereo_meter: [0.34, 0.29, 0.56, 0.51],
-            chat: ChatUiState::new(probe_providers),
+            chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
         }
     }
 
@@ -281,6 +332,79 @@ impl EditorState {
         self.watch_rx = Some(rx);
         self.project_root = Some(root.to_path_buf());
         Ok(())
+    }
+
+    /// Returns `true` when external filesystem watchers or background async jobs
+    /// require periodic idle polling in the `winit` event loop.
+    pub fn has_background_watchers(&self) -> bool {
+        self.watch_rx.is_some()
+            || self.chat.has_pending_provider_probe()
+            || self.tts_rx.is_some()
+            || self.export_rx.is_some()
+    }
+
+    /// Poll only non-blocking background channels (ProjectWatcher, provider probe,
+    /// agent events, TTS, export) without advancing playback clocks. Returns `true`
+    /// if any external state changed and a UI redraw is needed.
+    pub fn poll_background_events(&mut self) -> bool {
+        let mut dirty = false;
+
+        let mut watch_events = Vec::new();
+        if let Some(rx) = &self.watch_rx {
+            while let Ok(evt) = rx.try_recv() {
+                watch_events.push(evt);
+            }
+        }
+        for evt in watch_events {
+            self.apply_watch_event(evt);
+            dirty = true;
+        }
+
+        if self.chat.poll_events(
+            self.project_root.as_deref(),
+            &self.manifest,
+            self.playhead_sec,
+            &self.selected_clip_ids,
+        ) {
+            dirty = true;
+        }
+
+        if let Some(rx) = &self.tts_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.tts_loading = false;
+                self.tts_rx = None;
+                match result {
+                    Ok((rel_path, duration, peaks)) => {
+                        self.add_generated_tts_clip(rel_path, duration, peaks);
+                        self.tts_status = Some("Voiceover added to A1".to_string());
+                        self.show_toast("TTS Voiceover added to A1");
+                    }
+                    Err(err) => {
+                        self.tts_status = Some(format!("TTS error: {err}"));
+                    }
+                }
+                dirty = true;
+            }
+        }
+
+        if let Some(rx) = &self.export_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.export_loading = false;
+                self.export_rx = None;
+                match result {
+                    Ok(out_path) => {
+                        self.export_status = Some(format!("Exported → {out_path}"));
+                        self.show_toast(format!("Exported {out_path}"));
+                    }
+                    Err(err) => {
+                        self.export_status = Some(format!("Export failed: {err}"));
+                    }
+                }
+                dirty = true;
+            }
+        }
+
+        dirty
     }
 
     /// Total timeline duration used by transport scrubber and ruler.
@@ -523,63 +647,9 @@ impl EditorState {
             }
         }
 
-        // Poll ProjectWatcher channel.
-        let mut watch_events = Vec::new();
-        if let Some(rx) = &self.watch_rx {
-            while let Ok(evt) = rx.try_recv() {
-                watch_events.push(evt);
-            }
-        }
-        for evt in watch_events {
-            self.apply_watch_event(evt);
+        // Poll ProjectWatcher, AI stream, provider probe, TTS, and Export channels.
+        if self.poll_background_events() {
             animate = true;
-        }
-
-        // Poll AI Co-Editor stream & queued auto-dispatch.
-        if self.chat.poll_events(
-            self.project_root.as_deref(),
-            &self.manifest,
-            self.playhead_sec,
-            &self.selected_clip_ids,
-        ) {
-            animate = true;
-        }
-
-        // Poll background TTS synthesis job.
-        if let Some(rx) = &self.tts_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.tts_loading = false;
-                self.tts_rx = None;
-                match result {
-                    Ok((rel_path, duration, peaks)) => {
-                        self.add_generated_tts_clip(rel_path, duration, peaks);
-                        self.tts_status = Some("Voiceover added to A1".to_string());
-                        self.show_toast("TTS Voiceover added to A1");
-                    }
-                    Err(err) => {
-                        self.tts_status = Some(format!("TTS error: {err}"));
-                    }
-                }
-                animate = true;
-            }
-        }
-
-        // Poll background Export job.
-        if let Some(rx) = &self.export_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.export_loading = false;
-                self.export_rx = None;
-                match result {
-                    Ok(out_path) => {
-                        self.export_status = Some(format!("Exported → {out_path}"));
-                        self.show_toast(format!("Exported {out_path}"));
-                    }
-                    Err(err) => {
-                        self.export_status = Some(format!("Export failed: {err}"));
-                    }
-                }
-                animate = true;
-            }
         }
 
         // Update stereo dB meter from audio clips at playhead.
@@ -781,16 +851,26 @@ impl EditorState {
             TrackKind::Caption => "T",
             TrackKind::Comment => "C",
         };
-        let count = next.tracks.iter().filter(|t| t.kind == kind).count() + 1;
+        let existing_ids: HashSet<String> = next.tracks.iter().map(|t| t.id.clone()).collect();
+        let existing_names: HashSet<String> = next.tracks.iter().map(|t| t.name.clone()).collect();
+        let mut idx = next.tracks.iter().filter(|t| t.kind == kind).count() + 1;
+        let (track_id, track_name) = loop {
+            let cand_id = format!("track-{}-{idx}", prefix.to_ascii_lowercase());
+            let cand_name = format!("{prefix}{idx}");
+            if !existing_ids.contains(&cand_id) && !existing_names.contains(&cand_name) {
+                break (cand_id, cand_name);
+            }
+            idx += 1;
+        };
         let order = if kind == TrackKind::Audio {
             next.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1
         } else {
             next.tracks.iter().map(|t| t.order).min().unwrap_or(0) - 1
         };
         next.tracks.push(Track {
-            id: format!("track-{}-{count}", prefix.to_ascii_lowercase()),
+            id: track_id,
             kind,
-            name: format!("{prefix}{count}"),
+            name: track_name.clone(),
             muted: false,
             hidden: false,
             locked: false,
@@ -798,7 +878,7 @@ impl EditorState {
             channel: None,
         });
         self.commit_manifest(next);
-        self.show_toast(format!("Added track {prefix}{count}"));
+        self.show_toast(format!("Added track {track_name}"));
     }
 
     pub fn insert_media_bin_item(&mut self, item: &MediaBinItem) {

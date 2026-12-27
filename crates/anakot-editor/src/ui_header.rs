@@ -106,7 +106,7 @@ pub fn render_header(
         rect.h - 12.0,
     );
     if state.editing_header_title {
-        let (_changed, submitted) = draw_text_input(
+        let res = draw_text_input(
             ui,
             text,
             hits,
@@ -119,7 +119,11 @@ pub fn render_header(
             state.time_sec,
             12,
         );
-        if submitted || !input.is_focused("header:title_input") {
+        if res.cancelled {
+            // Escape cancels rename cleanly without mutating the project manifest.
+            state.header_title_edit.set_text(&state.manifest.name);
+            state.editing_header_title = false;
+        } else if res.submitted || !input.is_focused("header:title_input") {
             let trimmed = state.header_title_edit.text.trim().to_string();
             if !trimmed.is_empty() && trimmed != state.manifest.name {
                 let mut next = state.manifest.clone();

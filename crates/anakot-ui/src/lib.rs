@@ -9,7 +9,7 @@ pub mod theme;
 pub mod widgets;
 
 pub use icons::{draw_icon, Icon};
-pub use input::{InputState, KeyAction, Modifiers, TextEditState};
+pub use input::{InputState, KeyAction, Modifiers, TextEditResult, TextEditState};
 pub use layout::{compute_studio_layout, fit_aspect_rect, LayoutConfig, StudioLayout};
 pub use text::{TextAlign, TextRenderer, TextStyle};
 pub use widgets::{

@@ -7,8 +7,8 @@ use anakot_agents::{
     LiveRunSnapshot, MidRunAction, QueuedPrompt, RunRegistry, PROVIDER_ORDER,
 };
 use anakot_core::{
-    AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AiModelInfo, AiProviderId,
-    AiProviderInfo, ProjectManifest,
+    infer_strip_type, AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AiModelInfo,
+    AiProviderId, AiProviderInfo, ProjectManifest, SelectedObjectRef,
 };
 use anakot_ui::TextEditState;
 use chrono::{SecondsFormat, Utc};
@@ -140,9 +140,13 @@ impl Default for ChatUiState {
 }
 
 impl ChatUiState {
-    /// Construct chat state. Pass `probe_providers = true` for interactive launch
-    /// (runs CLI detection off the UI thread so startup stays instantaneous).
+    /// Construct chat state with empty welcome scene chips (used in tests).
     pub fn new(probe_providers: bool) -> Self {
+        Self::new_with_welcome(probe_providers, Vec::new())
+    }
+
+    /// Construct chat state populated with the loaded project's actual scene chips.
+    pub fn new_with_welcome(probe_providers: bool, welcome_scenes: Vec<LandedSceneChip>) -> Self {
         let default_providers: Vec<AiProviderInfo> = PROVIDER_ORDER
             .iter()
             .map(|&id| AiProviderInfo {
@@ -183,18 +187,7 @@ impl ChatUiState {
             text: "Ready to co-edit your timeline scene-by-scene. Ask me to build motion scenes, tweak transitions, or type \"status?\" anytime while I work.".to_string(),
             phase_summary: Some("Studio Ready".to_string()),
             edited_files: Vec::new(),
-            landed_scenes: vec![
-                LandedSceneChip {
-                    clip_id: "clip-scene-1".into(),
-                    label: "Scene 1 · Studio Hook".into(),
-                    time_sec: 0.0,
-                },
-                LandedSceneChip {
-                    clip_id: "clip-scene-2".into(),
-                    label: "Scene 2 · Feature Callout".into(),
-                    time_sec: 4.5,
-                },
-            ],
+            landed_scenes: welcome_scenes,
             error: None,
             timestamp: now_hms(),
         };
@@ -220,6 +213,10 @@ impl ChatUiState {
 
     pub fn is_working(&self) -> bool {
         self.active_run.is_some()
+    }
+
+    pub fn has_pending_provider_probe(&self) -> bool {
+        self.provider_probe_rx.is_some()
     }
 
     pub fn select_provider(&mut self, provider_id: AiProviderId) {
@@ -661,6 +658,8 @@ impl ChatUiState {
             .unwrap_or_else(|| manifest.root_dir.clone());
         let run_id = format!("run-{}", Uuid::new_v4().simple());
 
+        let selected_object = build_selected_object(manifest, selected_clip_ids);
+
         let request = AgentPromptRequest {
             run_id: Some(run_id.clone()),
             provider_id: self.selected_provider,
@@ -677,7 +676,7 @@ impl ChatUiState {
             model: self.selected_model_id(),
             pty_session_id: None,
             images: None,
-            selected_object: None,
+            selected_object,
         };
 
         let (tx, rx) = mpsc::channel();
@@ -771,6 +770,27 @@ impl ChatUiState {
         let _ = self.hybrid.submit_mid_run_message("Add Scene 3 crimson CTA card with 0.5s dissolve", &snap);
         self.composer.set_text("Make Scene 2 punchier...");
     }
+}
+
+pub fn build_selected_object(
+    manifest: &ProjectManifest,
+    selected_clip_ids: &[String],
+) -> Option<SelectedObjectRef> {
+    let primary_id = selected_clip_ids.first()?;
+    let clip = manifest.clips.iter().find(|c| &c.id == primary_id)?;
+    let track_name = manifest
+        .tracks
+        .iter()
+        .find(|t| t.id == clip.track_id)
+        .map(|t| t.name.clone());
+    Some(SelectedObjectRef {
+        clip_id: clip.id.clone(),
+        name: clip.name.clone(),
+        strip_type: infer_strip_type(clip),
+        track_id: clip.track_id.clone(),
+        track_name,
+        motion_module: clip.motion_path().map(str::to_string),
+    })
 }
 
 fn now_hms() -> String {

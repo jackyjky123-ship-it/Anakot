@@ -7,7 +7,9 @@
 //!   slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, fullscreen toggle `F`).
 
 use crate::state::{ActiveDrag, EditorState};
-use anakot_core::{evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign};
+use anakot_core::{
+    evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign, TransitionKind,
+};
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
     self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_CANVAS, BG_ELEVATED,
@@ -213,9 +215,12 @@ fn render_transport_bar(
     ui.push_rect(bar, BG_WINDOW);
     ui.push_line([bar.x, bar.y + 0.5], [bar.x + bar.w, bar.y + 0.5], 1.0, BORDER_SUBTLE);
 
-    let btn_s = 28.0;
+    let compact = bar.w < 420.0;
+    let btn_s = if compact { 24.0 } else { 28.0 };
+    let gap = if compact { 3.0 } else { 4.0 };
+    let pad_x = if compact { 8.0 } else { 14.0 };
     let by = bar.y + (bar.h - btn_s) * 0.5;
-    let mut lx = bar.x + 14.0;
+    let mut lx = bar.x + pad_x;
 
     // << Rewind
     if draw_icon_button(
@@ -233,7 +238,7 @@ fn render_transport_bar(
         let target = (state.playhead_sec - 1.0).max(0.0);
         state.user_scrub_to(target);
     }
-    lx += btn_s + 4.0;
+    lx += btn_s + gap;
 
     // Play / Pause
     if draw_icon_button(
@@ -254,7 +259,7 @@ fn render_transport_bar(
     {
         state.is_playing = !state.is_playing;
     }
-    lx += btn_s + 8.0;
+    lx += btn_s + 4.0 + gap;
 
     // >> FastForward
     if draw_icon_button(
@@ -272,10 +277,10 @@ fn render_transport_bar(
         let target = (state.playhead_sec + 1.0).min(state.total_duration_sec());
         state.user_scrub_to(target);
     }
-    lx += btn_s + 14.0;
+    lx += btn_s + if compact { 10.0 } else { 14.0 };
 
-    // Right side: Fullscreen button + Tabular timecode readout
-    let fs_r = UiRect::new(bar.x + bar.w - btn_s - 12.0, by, btn_s, btn_s);
+    // Right side: Fullscreen button + responsive tabular timecode readout
+    let fs_r = UiRect::new(bar.x + bar.w - btn_s - pad_x, by, btn_s, btn_s);
     if draw_icon_button(
         ui,
         hits,
@@ -295,42 +300,46 @@ fn render_transport_bar(
         state.layout_cfg.fullscreen_preview = !state.layout_cfg.fullscreen_preview;
     }
 
-    let tc_text = format!(
-        "{} / {}",
-        state.format_timecode(state.playhead_sec),
-        state.format_timecode(state.total_duration_sec())
-    );
-    let tc_w = 188.0_f32.min((bar.w * 0.34).max(110.0));
+    let tc_text = if compact {
+        state.format_timecode(state.playhead_sec)
+    } else {
+        format!(
+            "{} / {}",
+            state.format_timecode(state.playhead_sec),
+            state.format_timecode(state.total_duration_sec())
+        )
+    };
+    let tc_style = TextStyle::mono(if compact { 11.0 } else { 12.0 }, TEXT_PRIMARY)
+        .with_align(TextAlign::Right);
+    let (measured_tc_w, _) = text.measure_line(&tc_text, tc_style);
+    let tc_w = (measured_tc_w + 8.0).min((fs_r.x - lx - 12.0).max(60.0));
     let tc_r = UiRect::new(fs_r.x - tc_w - 8.0, bar.y, tc_w, bar.h);
-    text.draw_label(
-        ui,
-        tc_r,
-        &tc_text,
-        TextStyle::mono(12.0, TEXT_PRIMARY).with_align(TextAlign::Right),
-    );
+    text.draw_label(ui, tc_r, &tc_text, tc_style);
 
-    // Center crimson scrubber slider
-    let slider_w = (tc_r.x - lx - 14.0).max(40.0);
-    let slider_r = UiRect::new(lx, bar.y + (bar.h - 22.0) * 0.5, slider_w, 22.0);
-    let total = state.total_duration_sec().max(0.01);
-    let norm = (state.playhead_sec / total).clamp(0.0, 1.0) as f32;
-    let dragging = matches!(state.active_drag, Some(ActiveDrag::ScrubTransport));
-    let (started, ptr_t) = draw_slider(
-        ui,
-        hits,
-        input,
-        "transport:scrubber",
-        slider_r,
-        norm,
-        dragging,
-        8,
-    );
-    if started {
-        state.active_drag = Some(ActiveDrag::ScrubTransport);
-        state.user_scrub_to(ptr_t as f64 * total);
-    } else if dragging && input.mouse_down {
-        let t = ((input.mouse_pos[0] - slider_r.x) / slider_r.w.max(1.0)).clamp(0.0, 1.0);
-        state.user_scrub_to(t as f64 * total);
+    // Center crimson scrubber slider: strictly bounded between `lx` and `tc_r.x` with knob clearance
+    let slider_avail = tc_r.x - lx - 14.0;
+    if slider_avail >= 24.0 {
+        let slider_r = UiRect::new(lx, bar.y + (bar.h - 22.0) * 0.5, slider_avail, 22.0);
+        let total = state.total_duration_sec().max(0.01);
+        let norm = (state.playhead_sec / total).clamp(0.0, 1.0) as f32;
+        let dragging = matches!(state.active_drag, Some(ActiveDrag::ScrubTransport));
+        let (started, ptr_t) = draw_slider(
+            ui,
+            hits,
+            input,
+            "transport:scrubber",
+            slider_r,
+            norm,
+            dragging,
+            8,
+        );
+        if started {
+            state.active_drag = Some(ActiveDrag::ScrubTransport);
+            state.user_scrub_to(ptr_t as f64 * total);
+        } else if dragging && input.mouse_down {
+            let t = ((input.mouse_pos[0] - slider_r.x) / slider_r.w.max(1.0)).clamp(0.0, 1.0);
+            state.user_scrub_to(t as f64 * total);
+        }
     }
 }
 
@@ -344,10 +353,34 @@ pub fn render_preview_stage_overlay(
 ) {
     overlay.push_clip(stage);
 
-    if let Some((clip, scene, local_t, _trans)) = state.active_stage_scene() {
+    if let Some((clip, scene, local_t, trans)) = state.active_stage_scene() {
         let frame = evaluate_scene(scene, local_t);
         let sx = stage.w / frame.width.max(1) as f32;
         let sy = stage.h / frame.height.max(1) as f32;
+
+        // Match StageCompositor transition opacity & slide offset for crisp text layers.
+        let (trans_alpha, trans_dx, trans_dy) = match trans {
+            None => (1.0_f32, 0.0_f32, 0.0_f32),
+            Some(tr) => {
+                let p = tr.progress.clamp(0.0, 1.0);
+                let inv = 1.0 - p;
+                match tr.kind {
+                    TransitionKind::None => (1.0, 0.0, 0.0),
+                    TransitionKind::Fade
+                    | TransitionKind::Dissolve
+                    | TransitionKind::ZoomIn
+                    | TransitionKind::ZoomOut => (p, 0.0, 0.0),
+                    TransitionKind::SlideLeft => (p.sqrt(), inv * stage.w, 0.0),
+                    TransitionKind::SlideRight => (p.sqrt(), -inv * stage.w, 0.0),
+                    TransitionKind::SlideUp => (p.sqrt(), 0.0, inv * stage.h),
+                    TransitionKind::SlideDown => (p.sqrt(), 0.0, -inv * stage.h),
+                    TransitionKind::WipeLeft
+                    | TransitionKind::WipeRight
+                    | TransitionKind::WipeUp
+                    | TransitionKind::WipeDown => (p.sqrt(), 0.0, 0.0),
+                }
+            }
+        };
 
         for prim in &frame.primitives {
             if let EvaluatedPrimitiveKind::Text {
@@ -359,14 +392,17 @@ pub fn render_preview_stage_overlay(
                 line_height,
             } = &prim.kind
             {
-                let rx = stage.x + prim.bounds[0] * sx;
-                let ry = stage.y + prim.bounds[1] * sy;
+                let rx = stage.x + prim.bounds[0] * sx + trans_dx;
+                let ry = stage.y + prim.bounds[1] * sy + trans_dy;
                 let rw = (prim.bounds[2] * sx).max(20.0);
                 let rh = (prim.bounds[3] * sy).max(16.0);
                 let scaled_fs = (*font_size * sy * prim.scale[1]).clamp(8.0, 120.0);
                 let scaled_lh = (scaled_fs * *line_height).max(scaled_fs + 2.0);
                 let mut col = *color;
-                col[3] *= prim.opacity * (clip.transform.opacity as f32);
+                col[3] *= prim.opacity * (clip.transform.opacity as f32) * trans_alpha;
+                if col[3] <= 0.01 {
+                    continue;
+                }
                 let ui_align = match align {
                     CoreTextAlign::Left => TextAlign::Left,
                     CoreTextAlign::Center => TextAlign::Center,

@@ -614,16 +614,21 @@ fn render_tracks_and_clips(
 
         ui.push_rounded_rect(clip_r, fill, RADIUS_CLIP, border, border_w);
 
-        // GPU Audio Waveform inside audio clips
+        // GPU Audio Waveform inside audio clips (strictly below the 16px title strip!)
         if clip.kind == TrackKind::Audio {
+            let title_strip_h = 16.0_f32.min(clip_r.h * 0.45);
+            ui.push_rounded_rect_radii(
+                UiRect::new(clip_r.x + 1.0, clip_r.y + 1.0, (clip_r.w - 2.0).max(2.0), title_strip_h),
+                theme::hex_alpha(0x113d2a, 0.88),
+                [RADIUS_CLIP - 1.0, RADIUS_CLIP - 1.0, 0.0, 0.0],
+                [0.0; 4],
+                0.0,
+            );
             if let Some(peaks) = &clip.waveform_peaks {
                 if !peaks.is_empty() {
-                    let wf_r = UiRect::new(
-                        clip_r.x + 2.0,
-                        clip_r.y + 12.0,
-                        (clip_r.w - 4.0).max(2.0),
-                        (clip_r.h - 14.0).max(6.0),
-                    );
+                    let wf_y = clip_r.y + title_strip_h + 1.5;
+                    let wf_h = (clip_r.y + clip_r.h - wf_y - 2.0).max(6.0);
+                    let wf_r = UiRect::new(clip_r.x + 2.0, wf_y, (clip_r.w - 4.0).max(2.0), wf_h);
                     wf.push_waveform(&WaveformDraw {
                         rect: wf_r,
                         clip_rect: Some(tracks_rect.intersect(clip_r)),
@@ -635,10 +640,13 @@ fn render_tracks_and_clips(
             }
         }
 
-        // Clip title label (clipped neatly inside clip rect)
+        // Clip title label (clipped neatly inside clip rect, guaranteed clear of waveforms)
         if clip_r.w >= 34.0 {
-            let lbl_r = UiRect::new(clip_r.x + 8.0, clip_r.y + 2.0, clip_r.w - 16.0, 16.0);
-            text.draw_label(ui, lbl_r, &clip.name, TextStyle::ui_bold(11.0, TEXT_PRIMARY));
+            let lbl_r = UiRect::new(clip_r.x + 8.0, clip_r.y + 1.0, clip_r.w - 16.0, 15.0)
+                .intersect(tracks_rect);
+            if lbl_r.w > 4.0 && lbl_r.h > 4.0 {
+                text.draw_label(ui, lbl_r, &clip.name, TextStyle::ui_bold(10.5, TEXT_PRIMARY));
+            }
         }
 
         // Corner diagonal Intro / Outro transition ramps & draggable handles
@@ -748,6 +756,7 @@ fn render_tracks_and_clips(
                         anchor_mouse_x: mx,
                         initial_manifest: state.manifest.clone(),
                         clip_ids: state.selected_clip_ids.clone(),
+                        dragged_clip_kind: clip.kind,
                         initial_start_sec: clip.timeline_start,
                     });
                 }
@@ -798,17 +807,19 @@ fn render_tracks_and_clips(
                     anchor_mouse_x,
                     initial_manifest,
                     clip_ids,
+                    dragged_clip_kind,
                     initial_start_sec,
-                    ..
                 } => {
                     let raw_delta = (input.mouse_pos[0] - anchor_mouse_x) as f64 / pps;
                     let snapped_start =
                         state.snap_time((initial_start_sec + raw_delta).max(0.0), &clip_ids);
                     let delta = snapped_start - initial_start_sec;
-                    let target_track = track_rects
-                        .iter()
-                        .find(|(_, _, r)| input.mouse_pos[1] >= r.y && input.mouse_pos[1] <= r.y + r.h)
-                        .map(|(id, _, _)| id.clone());
+                    let target_track = resolve_drag_target_track(
+                        &track_rects,
+                        input.mouse_pos[1],
+                        clip_ids.len(),
+                        dragged_clip_kind,
+                    );
                     state.preview_move_clips(
                         &initial_manifest,
                         &clip_ids,
@@ -967,6 +978,24 @@ fn render_stereo_meter(
             TextStyle::mono(8.5, TEXT_MUTED).with_align(TextAlign::Left),
         );
     }
+}
+
+/// Resolve the compatible target track during a clip drag:
+/// - Multi-clip selection (`selected_count > 1`) preserves each clip's original track (`None`).
+/// - Single-clip drag only allows switching to tracks with matching [`TrackKind`].
+pub fn resolve_drag_target_track(
+    track_rects: &[(String, TrackKind, UiRect)],
+    mouse_y: f32,
+    selected_count: usize,
+    dragged_kind: TrackKind,
+) -> Option<String> {
+    if selected_count > 1 {
+        return None;
+    }
+    track_rects
+        .iter()
+        .find(|(_, kind, r)| *kind == dragged_kind && mouse_y >= r.y && mouse_y <= r.y + r.h)
+        .map(|(id, _, _)| id.clone())
 }
 
 fn choose_ruler_step(pps: f64) -> f64 {

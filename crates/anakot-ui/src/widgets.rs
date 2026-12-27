@@ -2,7 +2,7 @@
 //! primitives for Anakot Studio.
 
 use crate::icons::{draw_icon, Icon};
-use crate::input::{InputState, TextEditState};
+use crate::input::{InputState, TextEditResult, TextEditState};
 use crate::text::{TextAlign, TextRenderer, TextStyle};
 use crate::theme::{
     self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_ACTIVE_CONTROL,
@@ -337,8 +337,7 @@ pub fn draw_segmented_tabs(
 }
 
 /// Draw a clean horizontal inspector pill input field (`Label` on left, rounded `#25252f`
-/// pill field on right) with focus outline, caret, and live editing.
-/// Returns `(changed, submitted)`.
+/// pill field on right) with focus outline, cursor-positioned caret, and live editing.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_pill_input_row(
     ui: &mut UiBatchRenderer,
@@ -352,7 +351,7 @@ pub fn draw_pill_input_row(
     align_right: bool,
     time_sec: f32,
     z_order: i32,
-) -> (bool, bool) {
+) -> TextEditResult {
     let label_w = (row_rect.w * 0.36).clamp(74.0, 108.0);
     let label_rect = UiRect::new(row_rect.x, row_rect.y, label_w - 6.0, row_rect.h);
     text.draw_label(ui, label_rect, label, TextStyle::ui(12.0, TEXT_SECONDARY));
@@ -378,7 +377,7 @@ pub fn draw_pill_input_row(
     )
 }
 
-/// Draw a single-line rounded text input box with caret & selection highlight.
+/// Draw a single-line rounded text input box with cursor-positioned caret & selection highlight.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_input(
     ui: &mut UiBatchRenderer,
@@ -392,7 +391,7 @@ pub fn draw_text_input(
     align_right: bool,
     time_sec: f32,
     z_order: i32,
-) -> (bool, bool) {
+) -> TextEditResult {
     hits.register(id, rect, z_order);
     let hovered = rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if hovered && input.mouse_pressed {
@@ -402,10 +401,10 @@ pub fn draw_text_input(
     }
 
     let focused = input.is_focused(id);
-    let (changed, submitted) = if focused {
+    let result = if focused {
         field.handle_keys(input)
     } else {
-        (false, false)
+        TextEditResult::default()
     };
 
     let fill = if focused || hovered {
@@ -422,27 +421,62 @@ pub fn draw_text_input(
     } else {
         TextAlign::Left
     };
-    if field.text.is_empty() && !placeholder.is_empty() {
-        text.draw_label(ui, inner, placeholder, TextStyle::ui(12.5, TEXT_MUTED).with_align(align));
-    } else {
-        let style = TextStyle::ui(12.5, TEXT_PRIMARY).with_align(align);
-        let drawn_w = text.draw_label(ui, inner, &field.text, style);
-        if focused && ((time_sec * 2.0) as i32 % 2 == 0) {
-            let caret_x = if align_right {
-                (inner.x + inner.w - 1.0).min(rect.x + rect.w - 8.0)
+    let style = TextStyle::ui(12.5, TEXT_PRIMARY).with_align(align);
+
+    // Highlight text selection if active while focused.
+    if focused {
+        if let Some((lo, hi)) = field.selection_range() {
+            let (total_w, _) = text.measure_line(&field.text, style);
+            let base_x = if align_right {
+                (inner.x + inner.w - total_w).max(inner.x)
             } else {
-                (inner.x + drawn_w + 1.5).min(rect.x + rect.w - 8.0)
+                inner.x
             };
-            ui.push_line(
-                [caret_x, rect.y + 6.0],
-                [caret_x, rect.y + rect.h - 6.0],
-                1.5,
-                ACCENT_CRIMSON_BRIGHT,
-            );
+            let (lo_w, _) = text.measure_line(&field.text[..lo], style);
+            let (hi_w, _) = text.measure_line(&field.text[..hi], style);
+            let sel_x0 = (base_x + lo_w).clamp(inner.x, inner.x + inner.w);
+            let sel_x1 = (base_x + hi_w).clamp(inner.x, inner.x + inner.w);
+            if sel_x1 > sel_x0 + 0.5 {
+                ui.push_rounded_rect(
+                    UiRect::new(sel_x0, rect.y + 5.0, sel_x1 - sel_x0, (rect.h - 10.0).max(4.0)),
+                    ACCENT_CRIMSON_SOFT,
+                    3.0,
+                    [0.0; 4],
+                    0.0,
+                );
+            }
         }
     }
 
-    (changed, submitted)
+    if field.text.is_empty() && !placeholder.is_empty() {
+        text.draw_label(ui, inner, placeholder, TextStyle::ui(12.5, TEXT_MUTED).with_align(align));
+    } else {
+        text.draw_label(ui, inner, &field.text, style);
+    }
+
+    // Draw caret at the actual `field.cursor` offset when focused.
+    if focused && ((time_sec * 2.0) as i32 % 2 == 0) {
+        let mut cur = field.cursor.min(field.text.len());
+        while cur > 0 && !field.text.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let (total_w, _) = text.measure_line(&field.text, style);
+        let (prefix_w, _) = text.measure_line(&field.text[..cur], style);
+        let base_x = if align_right {
+            (inner.x + inner.w - total_w).max(inner.x)
+        } else {
+            inner.x
+        };
+        let caret_x = (base_x + prefix_w + 0.5).clamp(inner.x, rect.x + rect.w - 8.0);
+        ui.push_line(
+            [caret_x, rect.y + 6.0],
+            [caret_x, rect.y + rect.h - 6.0],
+            1.5,
+            ACCENT_CRIMSON_BRIGHT,
+        );
+    }
+
+    result
 }
 
 /// Draw a sleek crimson-filled horizontal scrubber / slider bar.

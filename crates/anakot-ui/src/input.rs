@@ -134,6 +134,14 @@ pub struct TextEditState {
     pub multiline: bool,
 }
 
+/// Outcome of processing keyboard input in [`TextEditState::handle_keys`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextEditResult {
+    pub changed: bool,
+    pub submitted: bool,
+    pub cancelled: bool,
+}
+
 impl TextEditState {
     pub fn new(initial: impl Into<String>, multiline: bool) -> Self {
         let text = initial.into();
@@ -205,11 +213,12 @@ impl TextEditState {
     }
 
     /// Process all keyboard events from `input` while this field has focus.
-    /// Returns `(changed, submitted)` where `submitted` is true on Enter
-    /// (or Ctrl/Shift-free Enter in multiline composer).
-    pub fn handle_keys(&mut self, input: &mut InputState) -> (bool, bool) {
+    /// Returns [`TextEditResult`] indicating whether text changed, Enter
+    /// submitted, or Escape cancelled.
+    pub fn handle_keys(&mut self, input: &mut InputState) -> TextEditResult {
         let mut changed = false;
         let mut submitted = false;
+        let mut cancelled = false;
         let mods = input.modifiers;
         let keys = std::mem::take(&mut input.keys_pressed);
 
@@ -330,13 +339,18 @@ impl TextEditState {
                     }
                 }
                 KeyAction::Escape => {
+                    cancelled = true;
                     input.blur();
                 }
                 _ => {}
             }
         }
 
-        (changed, submitted)
+        TextEditResult {
+            changed,
+            submitted,
+            cancelled,
+        }
     }
 }
 
@@ -395,17 +409,27 @@ mod tests {
             KeyAction::Character("i".into()),
             KeyAction::Enter,
         ];
-        let (changed, submitted) = edit.handle_keys(&mut input);
-        assert!(changed);
-        assert!(submitted);
+        let res = edit.handle_keys(&mut input);
+        assert!(res.changed);
+        assert!(res.submitted);
+        assert!(!res.cancelled);
         assert_eq!(edit.text, "Hi");
 
         // Shift+Enter inserts newline in multiline mode
         input.modifiers.shift = true;
         input.keys_pressed = vec![KeyAction::Enter, KeyAction::Character("!".into())];
-        let (changed2, submitted2) = edit.handle_keys(&mut input);
-        assert!(changed2);
-        assert!(!submitted2);
+        let res2 = edit.handle_keys(&mut input);
+        assert!(res2.changed);
+        assert!(!res2.submitted);
+        assert!(!res2.cancelled);
         assert_eq!(edit.text, "Hi\n!");
+
+        // Escape cancels and blurs
+        input.modifiers.shift = false;
+        input.focus("f");
+        input.keys_pressed = vec![KeyAction::Escape];
+        let res3 = edit.handle_keys(&mut input);
+        assert!(res3.cancelled);
+        assert!(input.focused_field.is_none());
     }
 }

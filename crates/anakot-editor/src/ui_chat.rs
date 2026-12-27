@@ -23,12 +23,153 @@ use anakot_ui::{
     InputState, TextRenderer, TextStyle,
 };
 
+/// Compute the exact Provider and Model selector button rects from the AI panel rect.
+pub fn dropdown_trigger_rects(rect: UiRect) -> (UiRect, UiRect, f32) {
+    let pad = 10.0;
+    let ix = rect.x + pad;
+    let iw = (rect.w - pad * 2.0).max(120.0);
+    let sel_y = rect.y + 8.0 + 28.0;
+    let prov_w = (iw * 0.44).clamp(90.0, 145.0);
+    let prov_r = UiRect::new(ix, sel_y, prov_w, 26.0);
+    let model_r = UiRect::new(ix + prov_w + 6.0, sel_y, (iw - prov_w - 6.0).max(80.0), 26.0);
+    (prov_r, model_r, iw)
+}
+
+/// Render and handle floating Provider / Model dropdown popovers on `overlay`
+/// BEFORE underlying studio panels handle pointer input (preventing click-through
+/// and dismissing cleanly on outside clicks). Returns `true` if a pointer press was consumed.
+pub fn render_chat_dropdown_popovers(
+    state: &mut EditorState,
+    rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.chat.show_provider_menu && !state.chat.show_model_menu {
+        return false;
+    }
+    let (prov_r, model_r, iw) = dropdown_trigger_rects(rect);
+    let mut consumed = false;
+
+    if state.chat.show_provider_menu {
+        let menu_h = PROVIDER_ORDER.len() as f32 * 28.0 + 8.0;
+        let menu_r = UiRect::new(
+            prov_r.x,
+            prov_r.y + prov_r.h + 4.0,
+            (prov_r.w + 32.0).min(iw),
+            menu_h,
+        );
+        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+
+        for (idx, &pid) in PROVIDER_ORDER.iter().enumerate() {
+            let opt = UiRect::new(
+                menu_r.x + 4.0,
+                menu_r.y + 4.0 + idx as f32 * 28.0,
+                menu_r.w - 8.0,
+                26.0,
+            );
+            hits.register(format!("chat:prov_opt:{idx}"), opt, 50);
+            let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            let cur = state.chat.selected_provider == pid;
+            if hov || cur {
+                overlay.push_rounded_rect(
+                    opt,
+                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
+                    6.0,
+                    [0.0; 4],
+                    0.0,
+                );
+            }
+            let avail = state
+                .chat
+                .providers
+                .iter()
+                .find(|p| p.id == pid)
+                .is_some_and(|p| p.available);
+            overlay.push_circle(
+                opt.x + 10.0,
+                opt.y + opt.h * 0.5,
+                3.0,
+                if avail { STATUS_OK } else { TEXT_MUTED },
+                [0.0; 4],
+                0.0,
+            );
+            text.draw_label(
+                overlay,
+                UiRect::new(opt.x + 18.0, opt.y, opt.w - 22.0, opt.h),
+                display_name(pid),
+                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+            );
+            if hov && input.mouse_pressed {
+                state.chat.select_provider(pid);
+                consumed = true;
+            }
+        }
+
+        if input.mouse_pressed && !consumed {
+            // Clicking outside (or re-clicking the provider toggle) dismisses the dropdown.
+            state.chat.show_provider_menu = false;
+            if !model_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+                consumed = true;
+            }
+        }
+    } else if state.chat.show_model_menu && !state.chat.models.is_empty() {
+        let count = state.chat.models.len().min(6);
+        let menu_h = count as f32 * 28.0 + 8.0;
+        let menu_r = UiRect::new(model_r.x, model_r.y + model_r.h + 4.0, model_r.w, menu_h);
+        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+        let models_clone = state.chat.models.clone();
+        for (idx, m) in models_clone.iter().take(count).enumerate() {
+            let opt = UiRect::new(
+                menu_r.x + 4.0,
+                menu_r.y + 4.0 + idx as f32 * 28.0,
+                menu_r.w - 8.0,
+                26.0,
+            );
+            hits.register(format!("chat:model_opt:{idx}"), opt, 50);
+            let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            let cur = state.chat.selected_model_idx == idx;
+            if hov || cur {
+                overlay.push_rounded_rect(
+                    opt,
+                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
+                    6.0,
+                    [0.0; 4],
+                    0.0,
+                );
+            }
+            text.draw_label(
+                overlay,
+                UiRect::new(opt.x + 8.0, opt.y, opt.w - 14.0, opt.h),
+                &m.label,
+                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+            );
+            if hov && input.mouse_pressed {
+                state.chat.selected_model_idx = idx;
+                state.chat.show_model_menu = false;
+                consumed = true;
+            }
+        }
+
+        if input.mouse_pressed && !consumed {
+            state.chat.show_model_menu = false;
+            if !prov_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+                consumed = true;
+            }
+        }
+    }
+
+    consumed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_ai_panel(
     state: &mut EditorState,
     rect: UiRect,
     ui: &mut UiBatchRenderer,
-    overlay: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
@@ -378,12 +519,25 @@ pub fn render_ai_panel(
         let elapsed = run.formatted_elapsed();
         let thinking_count = run.thinking_notes.len().min(2);
         let tools_count = run.tool_steps.len().min(3);
-        let code_lines_h = if let Some(ref code) = run.live_code_preview {
+        let code_box_h = if let Some(ref code) = run.live_code_preview {
             if run.code_preview_expanded {
                 let preview_slice: String = code.lines().take(4).collect::<Vec<_>>().join("\n");
-                text.measure_wrapped_height(&preview_slice, iw - 32.0, TextStyle::mono(10.5, TEXT_PRIMARY))
-                    .clamp(30.0, 74.0)
-                    + 26.0
+                let text_h = text.measure_wrapped_height(
+                    &preview_slice,
+                    iw - 36.0,
+                    TextStyle::mono(10.5, TEXT_PRIMARY),
+                );
+                // Add +14px vertical padding so the last line is never clipped.
+                (text_h + 14.0).clamp(42.0, 108.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let code_lines_h = if run.live_code_preview.is_some() {
+            if run.code_preview_expanded {
+                code_box_h + 28.0
             } else {
                 24.0
             }
@@ -498,15 +652,15 @@ pub fn render_ai_panel(
 
                 if run.code_preview_expanded {
                     let preview_slice: String = code.lines().take(4).collect::<Vec<_>>().join("\n");
-                    let box_h = (code_lines_h - 26.0).max(26.0);
+                    let box_h = code_box_h.max(38.0);
                     let code_box = UiRect::new(card.x + 10.0, cy, card.w - 20.0, box_h);
                     if visible_in_transcript(code_box) {
                         ui.push_rounded_rect(code_box, BG_CANVAS, 6.0, BORDER_SUBTLE, 1.0);
                         let inner_code = UiRect::new(
                             code_box.x + 8.0,
-                            code_box.y + 4.0,
+                            code_box.y + 6.0,
                             code_box.w - 16.0,
-                            code_box.h - 8.0,
+                            (code_box.h - 10.0).max(8.0),
                         )
                         .intersect(transcript_rect);
                         if inner_code.w > 4.0 && inner_code.h > 4.0 {
@@ -652,11 +806,12 @@ pub fn render_ai_panel(
         input.focus("chat:composer");
     }
     let comp_focused = input.is_focused("chat:composer");
-    let (_changed, submitted) = if comp_focused {
+    let comp_res = if comp_focused {
         state.chat.composer.handle_keys(input)
     } else {
-        (false, false)
+        anakot_ui::TextEditResult::default()
     };
+    let submitted = comp_res.submitted;
 
     ui.push_rounded_rect(
         comp_r,
@@ -668,6 +823,7 @@ pub fn render_ai_panel(
 
     let send_r = UiRect::new(comp_r.x + comp_r.w - 38.0, comp_r.y + comp_r.h - 36.0, 30.0, 28.0);
     let text_area = UiRect::new(comp_r.x + 10.0, comp_r.y + 8.0, (comp_r.w - 54.0).max(40.0), comp_r.h - 16.0);
+    let comp_style = TextStyle::ui(12.0, TEXT_PRIMARY);
     if state.chat.composer.text.is_empty() {
         let placeholder = if state.chat.is_working() {
             "Type \"status?\" or queue next edit…"
@@ -676,11 +832,27 @@ pub fn render_ai_panel(
         };
         text.draw_wrapped(ui, text_area, placeholder, TextStyle::ui(12.0, TEXT_MUTED));
     } else {
-        text.draw_wrapped(
-            ui,
-            text_area,
-            &state.chat.composer.text,
-            TextStyle::ui(12.0, TEXT_PRIMARY),
+        text.draw_wrapped(ui, text_area, &state.chat.composer.text, comp_style);
+    }
+
+    // Draw visible cursor-positioned caret inside multiline composer when focused.
+    if comp_focused && ((state.time_sec * 2.0) as i32 % 2 == 0) {
+        let mut cur = state.chat.composer.cursor.min(state.chat.composer.text.len());
+        while cur > 0 && !state.chat.composer.text.is_char_boundary(cur) {
+            cur -= 1;
+        }
+        let before = &state.chat.composer.text[..cur];
+        let line_idx = before.matches('\n').count();
+        let current_line = before.rsplit('\n').next().unwrap_or("");
+        let (line_w, _) = text.measure_line(current_line, comp_style);
+        let caret_x = (text_area.x + line_w + 0.5).clamp(text_area.x, text_area.x + text_area.w - 2.0);
+        let caret_y = (text_area.y + line_idx as f32 * comp_style.line_height)
+            .min(text_area.y + text_area.h - comp_style.line_height);
+        ui.push_line(
+            [caret_x, caret_y + 1.0],
+            [caret_x, caret_y + comp_style.line_height - 2.0],
+            1.5,
+            ACCENT_CRIMSON_BRIGHT,
         );
     }
 
@@ -704,88 +876,6 @@ pub fn render_ai_panel(
         let _ = state
             .chat
             .submit_composer(root.as_deref(), &manifest, playhead, &sel);
-    }
-
-    // -----------------------------------------------------------------------
-    // 6. Floating Provider / Model Dropdown Popovers on `overlay`
-    // -----------------------------------------------------------------------
-    if state.chat.show_provider_menu {
-        let menu_h = PROVIDER_ORDER.len() as f32 * 28.0 + 8.0;
-        let menu_r = UiRect::new(prov_r.x, prov_r.y + prov_r.h + 4.0, (prov_r.w + 32.0).min(iw), menu_h);
-        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
-        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
-        for (idx, &pid) in PROVIDER_ORDER.iter().enumerate() {
-            let opt = UiRect::new(menu_r.x + 4.0, menu_r.y + 4.0 + idx as f32 * 28.0, menu_r.w - 8.0, 26.0);
-            hits.register(format!("chat:prov_opt:{idx}"), opt, 50);
-            let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            let cur = state.chat.selected_provider == pid;
-            if hov || cur {
-                overlay.push_rounded_rect(
-                    opt,
-                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
-                    6.0,
-                    [0.0; 4],
-                    0.0,
-                );
-            }
-            let avail = state
-                .chat
-                .providers
-                .iter()
-                .find(|p| p.id == pid)
-                .is_some_and(|p| p.available);
-            overlay.push_circle(
-                opt.x + 10.0,
-                opt.y + opt.h * 0.5,
-                3.0,
-                if avail { STATUS_OK } else { TEXT_MUTED },
-                [0.0; 4],
-                0.0,
-            );
-            text.draw_label(
-                overlay,
-                UiRect::new(opt.x + 18.0, opt.y, opt.w - 22.0, opt.h),
-                display_name(pid),
-                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
-            );
-            if hov && input.mouse_pressed {
-                state.chat.select_provider(pid);
-            }
-        }
-    }
-
-    if state.chat.show_model_menu && !state.chat.models.is_empty() {
-        let count = state.chat.models.len().min(6);
-        let menu_h = count as f32 * 28.0 + 8.0;
-        let menu_r = UiRect::new(model_r.x, model_r.y + model_r.h + 4.0, model_r.w, menu_h);
-        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
-        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
-        let models_clone = state.chat.models.clone();
-        for (idx, m) in models_clone.iter().take(count).enumerate() {
-            let opt = UiRect::new(menu_r.x + 4.0, menu_r.y + 4.0 + idx as f32 * 28.0, menu_r.w - 8.0, 26.0);
-            hits.register(format!("chat:model_opt:{idx}"), opt, 50);
-            let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            let cur = state.chat.selected_model_idx == idx;
-            if hov || cur {
-                overlay.push_rounded_rect(
-                    opt,
-                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
-                    6.0,
-                    [0.0; 4],
-                    0.0,
-                );
-            }
-            text.draw_label(
-                overlay,
-                UiRect::new(opt.x + 8.0, opt.y, opt.w - 14.0, opt.h),
-                &m.label,
-                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
-            );
-            if hov && input.mouse_pressed {
-                state.chat.selected_model_idx = idx;
-                state.chat.show_model_menu = false;
-            }
-        }
     }
 }
 

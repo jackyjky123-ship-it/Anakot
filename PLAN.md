@@ -110,3 +110,79 @@ Deliver a **one-file Linux download** for testers and a **safe, zero-reinstall i
 2. Near reviews Misa's branch (including live Vulkan window + local mock HTTP update server end-to-end self-update test + visual snapshot check) → L merges into `native-rust`.
 3. Near runs Final Gate on `native-rust`.
 4. L builds the Linux release artifacts via `scripts/package-linux.sh` (`dist/anakot-v0.1.0-linux-x86_64.tar.gz`, `dist/anakot-linux-x86_64`, `dist/SHA256SUMS.txt`, `dist/latest.json`) and—with your approval—pushes `native-rust` → `anakot/main` + tags `v0.1.0` so GitHub Actions publishes the downloadable release immediately!
+
+---
+
+## 6. Phase 6 Extension (Approved): Razor-Sharp HiDPI Font/UI Fix + Full Shrimply Properties & GPU Modifier Ecosystem
+
+> Merged into the same release milestone before shipping Linux `v0.1.0` so testers receive a razor-sharp, glitch-free, Shrimply-ecosystem NLE with in-app self-updates on Day 1.
+
+### 6.1 Root Causes Eliminated (Zero Blur, Zero Font Glitches)
+1. **GPU Shader & Sampler (`crates/anakot-gpu` — Light):**
+   - `ui_batch.rs`: separate dedicated **`FilterMode::Nearest` glyph sampler** (zero bilinear smear on 1:1 physical glyph texels) while keeping `FilterMode::Linear` for scaled external stage/image textures.
+   - `ui_sdf.slang`: bypass rounded-box SDF edge fading (`outer_a`) completely for glyph quads (`kind == 3 && flags > 0.5`), returning crisp `float4(prim.color.rgb, prim.color.a * sampled.a)` directly; tighten border/rect `aa` from `max(0.75 / scale, 0.5)` to `0.5 / scale` so every 1px border & hairline is razor sharp.
+2. **HiDPI Text Rasterizer & Zero-Glitch Atlas (`crates/anakot-ui/src/text.rs` — Misa):**
+   - Add `TextRenderer::set_scale_factor(scale_factor: f32)` and rasterize `cosmic-text` glyphs at **real physical `scale_factor`** (`glyph.physical((0.0, 0.0), scale)`), snapping glyph quads to exact physical pixel boundaries (`(pos * scale).round() / scale`), and mapping exact `[ax..ax+gw]` UVs with zero extra `±1px` blur padding.
+   - Pre-allocate `2048×2048` RGBA8 glyph atlas up front and **NEVER call `grow_atlas()` or `reset_atlas()` mid-frame** (if nearing full, flag `needs_reset_next_frame` and reset cleanly ONLY inside `begin_frame()` before any glyphs are queued—completely eliminating mid-frame UV corruption / font glitches!).
+   - Wire `text.set_scale_factor(scale_factor)` and `text.begin_frame()` in `StudioRenderer::render_frame`.
+
+### 6.2 Task 1B — Light (Core & GPU Slang Modifier Ecosystem)
+**Branch / worktree:** `feat/shrimply-modifiers-gpu` (`../AiVideoEditor-light-modifiers`, branched from `native-rust` after Light's Phase 5 updater merges)
+
+**Owned files (ONLY Light edits these):**
+- `crates/anakot-core/**`
+- `crates/anakot-gpu/**`
+- `crates/anakot-export/**` (wire `StageCompositor` modifier evaluation through pipe export)
+
+**Concrete Deliverables:**
+1. **`anakot-core` Shrimply-Parity Property & Modifier Ecosystem (`modifiers.rs` + `project.rs`):**
+   - **`VisualModifier`** (`id`, `enabled`, `effect: VisualModifierEffect`, `keyframes`):
+     - **Color & Tone:** `ColorCorrection` (exposure, brightness, contrast, saturation, temperature, tint, hue), `ColorGrading` (lift, gamma, gain), `Vignette` (intensity, softness, roundness), `Invert` (amount), `Duotone` (shadow_color, highlight_color, mix), `Posterize` (levels), `Threshold` (cutoff).
+     - **Blur & Focus:** `GaussianBlur` (radius), `DirectionalBlur` (radius, angle_deg), `RadialBlur` (strength, center_x, center_y), `Sharpen` (amount).
+     - **Transform & Geometry:** `Crop` (top, bottom, left, right, feather), `CameraShake` (amplitude, frequency, rotation_deg), `Mirror` (horizontal, vertical), `Fisheye` (strength), `WaveRipple` (amplitude, frequency, speed).
+     - **Stylize & Effects:** `GlowBloom` (threshold, intensity, radius), `DropShadow` (offset_x, offset_y, blur, color), `AlphaOutline` (width, color), `ChromaticAberration` (offset_px, angle_deg), `Glitch` (intensity, block_size, rgb_split), `FilmGrain` (intensity, size), `Pixelate` (block_size), `Halftone` (dot_size, contrast), `ScanlinesCrt` (density, opacity, curvature).
+     - **Keying & Masking:** `ChromaKey` (key_color, similarity, smoothness, spill_suppression), `LumaKey` (min_luma, max_luma, feather), `ShapeMask` (shape: Rect/Ellipse, x, y, w, h, feather, invert).
+   - **`AudioModifier`** (`id`, `enabled`, `effect: AudioModifierEffect`):
+     - `Gain` (db), `Pan` (-1..1), `ParametricEq` (low_db, mid_db, high_db, mid_freq_hz), `Compressor` (threshold_db, ratio, attack_ms, release_ms), `Limiter` (ceiling_db), `NoiseGate` (threshold_db, range_db), `Filter` (kind: LowPass/HighPass/BandPass, cutoff_hz, resonance), `Reverb` (room_size, damping, mix), `Echo` (delay_ms, feedback, mix), `PitchShift` (semitones), `StereoWidth` (width), `Denoise` (strength), `LoudnessNormalize` (target_lufs).
+   - **`BlendMode`** on clips (`Normal`, `Multiply`, `Screen`, `Overlay`, `Add`, `SoftLight`, `Difference`).
+   - **Expanded `TransitionKind` (20+ Shrimply-parity presets):** `None`, `Fade`, `Dissolve`, `SlideLeft`, `SlideRight`, `SlideUp`, `SlideDown`, `WhipPan`, `CrashZoom`, `Spin`, `BouncePush`, `Pop`, `Drop`, `Rise`, `Flip`, `Glitch`, `WipeLeft`, `WipeRight`, `Iris`, `ClockWipe`, `ZoomIn`, `ZoomBlur`, `TvOnOff`, `Blur`, `Pixelate`, `Grid`, plus `linked: bool` and `easing: EasingKind`.
+   - **Property & Modifier Stack Operations (`timeline_edit.rs` / `modifiers.rs`):**
+     - `add_visual_modifier`, `remove_visual_modifier`, `toggle_visual_modifier`, `move_visual_modifier(clip_id, mod_id, delta: i32)`, `update_visual_modifier`, `reset_visual_modifier`
+     - `add_audio_modifier`, `remove_audio_modifier`, `toggle_audio_modifier`, `move_audio_modifier`, `update_audio_modifier`
+     - `copy_modifiers`, `paste_modifiers`, `replace_clip_properties` (`Ctrl+Shift+V`)
+     - `toggle_property_keyframe(clip_id, property_path, time_sec, value, easing)` + `evaluate_clip_property_at(clip, property_path, time_sec)`
+   - **Modifier Catalog Metadata (`modifier_catalog()`):** categorized list (`Color & Tone`, `Blur & Focus`, `Transform & Geometry`, `Stylize & Effects`, `Keying & Masking`, `Audio Effects`) with display names, descriptions, and default configs so Misa's `+ Add Modifier` searchable menu is data-driven!
+2. **`anakot-gpu` Slang Crisp Fix + Live GPU Modifier Shader (`shaders/modifiers.slang`):**
+   - Fix `ui_sdf.slang` + `ui_batch.rs` (`FilterMode::Nearest` glyph sampler, bypass SDF box fade on glyphs, `aa = 0.5 / scale`).
+   - New **`shaders/modifiers.slang`** compiled via `anakot-slang-build` into WGSL, driving a real **ping-pong `ModifierPipeline`** inside `StageCompositor` that executes enabled `VisualModifier` cards live on the GPU at 60fps (Color Correction, Grading, Vignette, Invert, Duotone, Posterize, Threshold, Blur, Directional/Radial Blur, Sharpen, Crop, Camera Shake, Mirror, Fisheye, WaveRipple, GlowBloom, Chromatic Aberration, Glitch, Film Grain, Pixelate, Halftone, ScanlinesCrt, ChromaKey, LumaKey, ShapeMask)!
+   - Unit + headless Vulkan tests verifying visually distinct pixel changes for ColorCorrection, Invert, Pixelate, Vignette, Crop, ChromaKey, and crisp glyph rendering!
+
+### 6.3 Task 2B — Misa (HiDPI Zero-Glitch Text + Full Scrollable Shrimply Properties Inspector + Phase 5 Self-Updater UI)
+**Branch / worktree:** `feat/shrimply-ui-and-updater` (`../AiVideoEditor-misa-phase6`, branched from `native-rust` after Light's Task 1B merges)
+
+**Owned files (ONLY Misa edits these):**
+- `crates/anakot-ui/**`
+- `crates/anakot-editor/**`
+
+**Concrete Deliverables:**
+1. **Razor-Sharp HiDPI Text & Zero-Glitch Atlas (`crates/anakot-ui/src/text.rs` + `renderer.rs`):**
+   - Physical-pixel `scale_factor` rasterization, physical pixel snapping, `2048×2048` pre-allocated atlas with deferred next-frame reset (zero mid-frame UV corruption), crisp glyph quads with zero double-padding.
+2. **Full Scrollable Shrimply-Style Contextual Properties Inspector (`ui_inspector.rs`):**
+   - Smooth mouse-wheel vertical scrolling (`inspector_scroll_y`) with scrollbar indicator and clean clip rects so unlimited stacked modifiers never overflow or clip!
+   - **Idle Tabs:** `Project | Info | Performance | Media Bin` (live frame-time ms / FPS / draw calls / clip count readout in `Performance` tab!).
+   - **Video / Motion / Image Clip Tabs (`Effect | Source | Info`):**
+     - **Transform & Compositing Card:** Position X/Y, Scale X/Y, Rotation, Opacity, Blend Mode picker, each with a clickable **Keyframe diamond (`◆`)** (lights up crimson when keyframed at playhead!) + Reset button.
+     - **Transitions Card:** Intro & Outro transition pickers (all 20+ presets), duration sliders, Easing curve selector, Linked toggle.
+     - **Stackable Visual Modifier Stack:**
+       - Header with **`+ Add Modifier`** button (opens categorized searchable floating popover: Color & Tone, Blur & Focus, Transform & Geometry, Stylize & Effects, Keying & Masking), **`Copy`**, and **`Paste`** buttons (`Ctrl+Shift+V` Replace Properties).
+       - Each Modifier Card has: Enable checkbox/switch, Collapse chevron, Title, Move Up (`↑`), Move Down (`↓`), Reset, Delete (`×`), and live draggable sliders / color swatches / toggles for all its parameters—updating the live `wgpu` Preview at 60fps in real time!
+   - **Audio Clip Tabs (`Effect | Source | Info`):**
+     - Volume (dB), Pan, Fade In/Out, Speed/Pitch + **Stackable Audio Modifier Stack** (`+ Add Audio Effect` with all 13 audio modifiers!).
+   - **Text / Caption Clip Tabs (`Text | Effect | Source`):**
+     - Multiline Text box, Font Family/Weight, Size, Color swatches, Outline/Stroke, Shadow, Background Box, Alignment, Letter Spacing, Line Height + full Visual Modifier Stack!
+   - **Track Selection View:** Visibility, Mute, Solo, Lock, Volume/Pan, Add Track.
+3. **Phase 5 In-App Self-Updater UI (`ui_updater.rs` + `ui_header.rs` + `app.rs`):**
+   - Non-blocking background startup check (silent when offline) + Header Menu → **Check for Updates**.
+   - Subtle Header Badge (`Update vX.Y.Z`) when dismissed via **Later / Cancel**.
+   - Topmost click-through-protected **Update Modal**: `Update Now`, `Later`, `Skip Version`, live progress bar + mid-download `Cancel`, `Restart Now` / `Restart Later`, plus `--demo-update-modal` CLI flag for visual snapshot QA!
+   - All existing Review 2 fixes preserved (`Bgra8Unorm`/`Rgba8Unorm`, `--tts-cli`, idle watcher wakeup, modal/dropdown click-through guards, zero overlap at 960×600).

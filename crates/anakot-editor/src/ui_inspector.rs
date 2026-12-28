@@ -219,6 +219,11 @@ fn render_add_modifier_popover(
     overlay.push_shadow(pop_r, RADIUS_CONTROL, 16.0, theme::hex_alpha(0x000000, 0.72));
     overlay.push_rounded_rect(pop_r, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
 
+    let mut consumed = false;
+    // Consume wheel events whenever the pointer hovers over the Add Modifier popover so
+    // underlying Inspector / Timeline panels never scroll.
+    let pointer_in_pop = pop_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
     let ix = pop_r.x + 12.0;
     let iw = pop_r.w - 24.0;
     let mut y = pop_r.y + 10.0;
@@ -251,8 +256,8 @@ fn render_add_modifier_popover(
     }
     y += 28.0;
 
-    // Search box
-    let _ = draw_text_input(
+    // Search box (resets list scroll when query changes)
+    let search_res = draw_text_input(
         overlay,
         text,
         hits,
@@ -265,6 +270,9 @@ fn render_add_modifier_popover(
         state.time_sec,
         48,
     );
+    if search_res.changed {
+        state.add_modifier_scroll_y = 0.0;
+    }
     y += 34.0;
 
     // Category filter pills (only for visual modifiers)
@@ -306,13 +314,15 @@ fn render_add_modifier_popover(
             .clicked
             {
                 state.modifier_category_filter = cat_opt;
+                state.add_modifier_scroll_y = 0.0;
+                consumed = true;
             }
             cx += bw + 4.0;
         }
         y += row_h + 8.0;
     }
 
-    // Filtered catalog list
+    // Filtered scrollable catalog list
     let list_r = UiRect::new(ix, y, iw, (pop_r.y + pop_r.h - y - 10.0).max(60.0));
     let query = state.modifier_search_edit.text.trim().to_ascii_lowercase();
     let entries: Vec<_> = if state.add_modifier_is_audio {
@@ -338,19 +348,39 @@ fn render_add_modifier_popover(
             .collect()
     };
 
+    let row_stride = 40.0_f32;
+    let total_list_h = entries.len() as f32 * row_stride;
+    let max_scroll = (total_list_h - list_r.h + 4.0).max(0.0);
+    if pointer_in_pop && input.wheel_delta[1].abs() > 0.01 {
+        state.add_modifier_scroll_y =
+            (state.add_modifier_scroll_y - input.wheel_delta[1] * 36.0).clamp(0.0, max_scroll);
+        input.wheel_delta = [0.0, 0.0];
+        consumed = true;
+    } else {
+        state.add_modifier_scroll_y = state.add_modifier_scroll_y.clamp(0.0, max_scroll);
+    }
+
+    let has_scrollbar = max_scroll > 1.0;
+    let row_w = if has_scrollbar {
+        (list_r.w - 7.0).max(60.0)
+    } else {
+        list_r.w
+    };
+
     overlay.push_clip(list_r);
-    let mut ly = list_r.y;
+    let mut ly = list_r.y - state.add_modifier_scroll_y;
     let mut picked_key: Option<&'static str> = None;
-    for (idx, entry) in entries.iter().enumerate() {
-        let row_r = UiRect::new(list_r.x, ly, list_r.w, 38.0);
-        if row_r.y + row_r.h >= list_r.y && row_r.y <= list_r.y + list_r.h {
-            hits.register(format!("popover:add_mod_item:{}", entry.key), row_r, 48);
-            let hov = row_r.contains(input.mouse_pos[0], input.mouse_pos[1])
-                && list_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let pointer_in_list = list_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    for entry in &entries {
+        let row_r = UiRect::new(list_r.x, ly, row_w, 38.0);
+        if row_r.y + row_r.h > list_r.y && row_r.y < list_r.y + list_r.h {
+            let visible_hit = row_r.intersect(list_r);
+            hits.register(format!("popover:add_mod_item:{}", entry.key), visible_hit, 48);
+            let hov = pointer_in_list && visible_hit.contains(input.mouse_pos[0], input.mouse_pos[1]);
             ui_fill_popover_row(overlay, row_r, hov);
             text.draw_label(
                 overlay,
-                UiRect::new(row_r.x + 8.0, row_r.y + 3.0, row_r.w - 78.0, 17.0),
+                UiRect::new(row_r.x + 8.0, row_r.y + 3.0, (row_r.w - 78.0).max(40.0), 17.0),
                 entry.label,
                 TextStyle::ui_bold(11.5, TEXT_PRIMARY),
             );
@@ -362,7 +392,7 @@ fn render_add_modifier_popover(
             );
             text.draw_label(
                 overlay,
-                UiRect::new(row_r.x + 8.0, row_r.y + 19.0, row_r.w - 16.0, 15.0),
+                UiRect::new(row_r.x + 8.0, row_r.y + 19.0, (row_r.w - 16.0).max(40.0), 15.0),
                 entry.description,
                 TextStyle::ui(10.0, TEXT_SECONDARY),
             );
@@ -370,10 +400,7 @@ fn render_add_modifier_popover(
                 picked_key = Some(entry.key);
             }
         }
-        ly += 40.0;
-        if idx > 50 {
-            break;
-        }
+        ly += row_stride;
     }
     if entries.is_empty() {
         text.draw_label(
@@ -384,6 +411,23 @@ fn render_add_modifier_popover(
         );
     }
     overlay.pop_clip();
+
+    // Draw crisp scrollbar thumb inside popover when list exceeds visible height
+    if has_scrollbar && list_r.h > 24.0 {
+        let track_r = UiRect::new(list_r.x + list_r.w - 4.0, list_r.y + 2.0, 4.0, list_r.h - 4.0);
+        overlay.push_rounded_rect(track_r, theme::hex_alpha(0x2d2d3a, 0.55), 2.0, [0.0; 4], 0.0);
+        let frac_vis = (list_r.h / total_list_h.max(1.0)).clamp(0.12, 1.0);
+        let thumb_h = (track_r.h * frac_vis).clamp(20.0, track_r.h);
+        let scroll_frac = (state.add_modifier_scroll_y / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = track_r.y + (track_r.h - thumb_h) * scroll_frac;
+        overlay.push_rounded_rect(
+            UiRect::new(track_r.x, thumb_y, track_r.w, thumb_h),
+            theme::hex_alpha(0x8888a4, 0.78),
+            2.0,
+            [0.0; 4],
+            0.0,
+        );
+    }
 
     if let Some(key) = picked_key {
         if let Some(cid) = state.selected_clip_ids.first().cloned() {
@@ -404,15 +448,16 @@ fn render_add_modifier_popover(
         }
         state.show_add_modifier_menu = false;
         state.modifier_search_edit.clear();
+        state.add_modifier_scroll_y = 0.0;
         return true;
     }
 
-    if input.mouse_pressed && !pop_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+    if input.mouse_pressed && !pointer_in_pop {
         state.show_add_modifier_menu = false;
         return true;
     }
-    // Consume clicks inside the popover so nothing behind it triggers.
-    input.mouse_pressed && pop_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+    // Consume clicks or wheel events inside the popover so nothing behind it triggers.
+    consumed || (input.mouse_pressed && pointer_in_pop)
 }
 
 fn render_blend_mode_popover(
@@ -1035,6 +1080,24 @@ pub fn render_inspector(
     };
     let start_y = top_y - state.inspector_scroll_y;
 
+    // Mask pointer clicks when the cursor is outside `scroll_view` (e.g., over the Timeline
+    // below `insp_rect` or over pinned Inspector tabs above `scroll_view`) so scrolled-off /
+    // visually clipped controls can never steal clicks, while keeping `mouse_down` & `mouse_pos`
+    // intact for smooth off-pane slider drags.
+    let pointer_in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let mut masked_scroll_input = input.clone();
+    if !pointer_in_scroll {
+        masked_scroll_input.mouse_pressed = false;
+        masked_scroll_input.right_pressed = false;
+        masked_scroll_input.double_clicked = false;
+        masked_scroll_input.wheel_delta = [0.0, 0.0];
+    }
+    let body_input: &mut InputState = if pointer_in_scroll {
+        input
+    } else {
+        &mut masked_scroll_input
+    };
+
     ui.push_clip(scroll_view);
     let end_y = if let Some(clip) = selected_clip {
         match state.clip_tab {
@@ -1050,7 +1113,7 @@ pub fn render_inspector(
                         ui,
                         text,
                         hits,
-                        input,
+                        body_input,
                     )
                 } else {
                     render_video_clip_effect_tab(
@@ -1063,12 +1126,12 @@ pub fn render_inspector(
                         ui,
                         text,
                         hits,
-                        input,
+                        body_input,
                     )
                 }
             }
             InspectorClipTab::Source => {
-                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, ui, text, hits, input)
+                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, ui, text, hits, body_input)
             }
             InspectorClipTab::Info => {
                 render_clip_info_tab(state, &clip, inner_x, start_y, content_w, ui, text)
@@ -1083,26 +1146,31 @@ pub fn render_inspector(
                 ui,
                 text,
                 hits,
-                input,
+                body_input,
             ),
         }
     } else if let Some(track) = selected_track {
-        render_track_inspector(state, &track, inner_x, start_y, content_w, ui, text, hits, input)
+        render_track_inspector(state, &track, inner_x, start_y, content_w, ui, text, hits, body_input)
     } else {
         match state.idle_tab {
             InspectorIdleTab::Project => {
-                render_project_tab(state, inner_x, start_y, content_w, ui, text, hits, input)
+                render_project_tab(state, inner_x, start_y, content_w, ui, text, hits, body_input)
             }
             InspectorIdleTab::Info => render_info_tab(state, inner_x, start_y, content_w, ui, text),
             InspectorIdleTab::Performance => {
                 render_performance_tab(state, inner_x, start_y, content_w, ui, text)
             }
             InspectorIdleTab::MediaBin => {
-                render_media_bin_tab(state, inner_x, start_y, content_w, ui, text, hits, input)
+                render_media_bin_tab(state, inner_x, start_y, content_w, ui, text, hits, body_input)
             }
         }
     };
     ui.pop_clip();
+
+    if !pointer_in_scroll {
+        input.focused_field = masked_scroll_input.focused_field;
+        input.keys_pressed = masked_scroll_input.keys_pressed;
+    }
 
     state.inspector_content_h = (end_y - start_y).max(0.0);
 
@@ -2341,6 +2409,7 @@ fn render_visual_modifier_stack(
     {
         state.add_modifier_is_audio = false;
         state.show_add_modifier_menu = true;
+        state.add_modifier_scroll_y = 0.0;
         state.modifier_search_edit.clear();
         state.modifier_category_filter = None;
     }
@@ -2359,6 +2428,7 @@ fn render_visual_modifier_stack(
     }
 
     let total_mods = clip.visual_modifiers.len();
+    let mut pending_action: Option<DeferredModAction> = None;
     for (idx, vmod) in clip.visual_modifiers.iter().enumerate() {
         let collapsed = state.collapsed_modifiers.contains(&vmod.id);
         let specs = vmod.effect.param_specs();
@@ -2408,10 +2478,7 @@ fn render_visual_modifier_stack(
             );
         }
         if en_hov && input.mouse_pressed {
-            let mut next = state.manifest.clone();
-            let _ = toggle_visual_modifier(&mut next, &clip.id, &vmod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Toggle(vmod.id.clone()));
         }
 
         let chev_r = UiRect::new(x + 28.0, hy + 2.0, 18.0, 18.0);
@@ -2460,10 +2527,7 @@ fn render_visual_modifier_stack(
         )
         .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = remove_visual_modifier(&mut next, &clip.id, &vmod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Remove(vmod.id.clone()));
         }
         ax -= 21.0;
         if draw_icon_button(
@@ -2478,10 +2542,7 @@ fn render_visual_modifier_stack(
         )
         .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = reset_visual_modifier(&mut next, &clip.id, &vmod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Reset(vmod.id.clone()));
         }
         ax -= 21.0;
         if idx + 1 < total_mods
@@ -2497,10 +2558,7 @@ fn render_visual_modifier_stack(
             )
             .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = move_visual_modifier(&mut next, &clip.id, &vmod.id, 1);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Move(vmod.id.clone(), 1));
         }
         ax -= 21.0;
         if idx > 0
@@ -2516,10 +2574,7 @@ fn render_visual_modifier_stack(
             )
             .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = move_visual_modifier(&mut next, &clip.id, &vmod.id, -1);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Move(vmod.id.clone(), -1));
         }
 
         if !collapsed {
@@ -2553,6 +2608,25 @@ fn render_visual_modifier_stack(
         }
 
         y += card_h + 8.0;
+    }
+
+    if let Some(action) = pending_action {
+        let mut next = state.manifest.clone();
+        match action {
+            DeferredModAction::Toggle(id) => {
+                let _ = toggle_visual_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Remove(id) => {
+                let _ = remove_visual_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Reset(id) => {
+                let _ = reset_visual_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Move(id, delta) => {
+                let _ = move_visual_modifier(&mut next, &clip.id, &id, delta);
+            }
+        }
+        state.commit_manifest(next);
     }
 
     y
@@ -2781,6 +2855,7 @@ fn render_audio_clip_effect_tab(
     {
         state.add_modifier_is_audio = true;
         state.show_add_modifier_menu = true;
+        state.add_modifier_scroll_y = 0.0;
         state.modifier_search_edit.clear();
         state.modifier_category_filter = None;
     }
@@ -2799,6 +2874,7 @@ fn render_audio_clip_effect_tab(
     }
 
     let total_mods = clip.audio_modifiers.len();
+    let mut pending_action: Option<DeferredModAction> = None;
     for (idx, amod) in clip.audio_modifiers.iter().enumerate() {
         let collapsed = state.collapsed_modifiers.contains(&amod.id);
         let specs = amod.effect.param_specs();
@@ -2841,10 +2917,7 @@ fn render_audio_clip_effect_tab(
             );
         }
         if en_hov && input.mouse_pressed {
-            let mut next = state.manifest.clone();
-            let _ = toggle_audio_modifier(&mut next, &clip.id, &amod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Toggle(amod.id.clone()));
         }
 
         let chev_r = UiRect::new(x + 28.0, hy + 2.0, 18.0, 18.0);
@@ -2889,10 +2962,7 @@ fn render_audio_clip_effect_tab(
         )
         .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = remove_audio_modifier(&mut next, &clip.id, &amod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Remove(amod.id.clone()));
         }
         ax -= 21.0;
         if draw_icon_button(
@@ -2907,10 +2977,7 @@ fn render_audio_clip_effect_tab(
         )
         .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = reset_audio_modifier(&mut next, &clip.id, &amod.id);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Reset(amod.id.clone()));
         }
         ax -= 21.0;
         if idx + 1 < total_mods
@@ -2926,10 +2993,7 @@ fn render_audio_clip_effect_tab(
             )
             .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = move_audio_modifier(&mut next, &clip.id, &amod.id, 1);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Move(amod.id.clone(), 1));
         }
         ax -= 21.0;
         if idx > 0
@@ -2945,10 +3009,7 @@ fn render_audio_clip_effect_tab(
             )
             .clicked
         {
-            let mut next = state.manifest.clone();
-            let _ = move_audio_modifier(&mut next, &clip.id, &amod.id, -1);
-            state.commit_manifest(next);
-            return y + card_h + 8.0;
+            pending_action = Some(DeferredModAction::Move(amod.id.clone(), -1));
         }
 
         if !collapsed {
@@ -2981,6 +3042,25 @@ fn render_audio_clip_effect_tab(
             }
         }
         y += card_h + 8.0;
+    }
+
+    if let Some(action) = pending_action {
+        let mut next = state.manifest.clone();
+        match action {
+            DeferredModAction::Toggle(id) => {
+                let _ = toggle_audio_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Remove(id) => {
+                let _ = remove_audio_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Reset(id) => {
+                let _ = reset_audio_modifier(&mut next, &clip.id, &id);
+            }
+            DeferredModAction::Move(id, delta) => {
+                let _ = move_audio_modifier(&mut next, &clip.id, &id, delta);
+            }
+        }
+        state.commit_manifest(next);
     }
 
     y + 8.0
@@ -3735,17 +3815,62 @@ fn draw_keyframeable_clip_slider(
             initial_manifest: state.manifest.clone(),
         });
         let next_v = min + ptr_t * (max - min);
-        apply_clip_float_prop(state, &clip.id, prop, next_v);
+        apply_clip_float_prop(state, &clip.id, prop, kf_path, local_t, next_v);
     } else if dragging && input.mouse_down {
         let t = ((input.mouse_pos[0] - sl_rect.x) / sl_rect.w.max(1.0)).clamp(0.0, 1.0);
         let next_v = min + t * (max - min);
-        apply_clip_float_prop(state, &clip.id, prop, next_v);
+        apply_clip_float_prop(state, &clip.id, prop, kf_path, local_t, next_v);
     }
 
     y + 38.0
 }
 
-fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: InspectorFloatProp, val: f32) {
+enum DeferredModAction {
+    Toggle(String),
+    Remove(String),
+    Reset(String),
+    Move(String, i32),
+}
+
+fn upsert_keyframe_in_vec(
+    list: &mut Vec<anakot_core::Keyframe>,
+    key_prefix: &str,
+    time_sec: f64,
+    value: f64,
+    easing: EasingType,
+) {
+    const EPS_TIME: f64 = 0.005;
+    if let Some(existing) = list.iter_mut().find(|k| (k.time - time_sec).abs() <= EPS_TIME) {
+        existing.value = value;
+        return;
+    }
+    let existing_ids: std::collections::HashSet<&str> =
+        list.iter().map(|k| k.id.as_str()).collect();
+    let mut n = list.len() + 1;
+    let id = loop {
+        let cand = format!("kf-{key_prefix}-{n}");
+        if !existing_ids.contains(cand.as_str()) {
+            break cand;
+        }
+        n += 1;
+    };
+    list.push(anakot_core::Keyframe {
+        id,
+        time: time_sec,
+        value,
+        easing,
+    });
+    list.sort_by(|a, b| a.time.total_cmp(&b.time));
+}
+
+fn apply_clip_float_prop(
+    state: &mut EditorState,
+    clip_id: &str,
+    prop: InspectorFloatProp,
+    kf_path: Option<&str>,
+    local_t: f64,
+    val: f32,
+) {
     match prop {
         InspectorFloatProp::LetterSpacing => {
             state.text_letter_spacing = val;
@@ -3759,23 +3884,33 @@ fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: Inspector
     }
 
     if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+        let mut effective_val = val as f64;
         match prop {
-            InspectorFloatProp::PosX => c.transform.x = val as f64,
-            InspectorFloatProp::PosY => c.transform.y = val as f64,
+            InspectorFloatProp::PosX => c.transform.x = effective_val,
+            InspectorFloatProp::PosY => c.transform.y = effective_val,
             InspectorFloatProp::ScaleX => {
-                c.transform.scale_x = Some(val as f64);
-                c.transform.scale = val as f64;
+                c.transform.scale_x = Some(effective_val);
+                c.transform.scale = effective_val;
             }
-            InspectorFloatProp::ScaleY => c.transform.scale_y = Some(val as f64),
-            InspectorFloatProp::Rotation => c.transform.rotation = val as f64,
-            InspectorFloatProp::Opacity => c.transform.opacity = (val as f64).clamp(0.0, 1.0),
-            InspectorFloatProp::Volume => c.volume = (val as f64).clamp(0.0, 2.0),
-            InspectorFloatProp::Pan => c.pan = Some((val as f64).clamp(-1.0, 1.0)),
-            InspectorFloatProp::FadeIn => c.fade_in = Some((val as f64).max(0.0)),
-            InspectorFloatProp::FadeOut => c.fade_out = Some((val as f64).max(0.0)),
+            InspectorFloatProp::ScaleY => c.transform.scale_y = Some(effective_val),
+            InspectorFloatProp::Rotation => c.transform.rotation = effective_val,
+            InspectorFloatProp::Opacity => {
+                effective_val = effective_val.clamp(0.0, 1.0);
+                c.transform.opacity = effective_val;
+            }
+            InspectorFloatProp::Volume => {
+                effective_val = effective_val.clamp(0.0, 2.0);
+                c.volume = effective_val;
+            }
+            InspectorFloatProp::Pan => {
+                effective_val = effective_val.clamp(-1.0, 1.0);
+                c.pan = Some(effective_val);
+            }
+            InspectorFloatProp::FadeIn => c.fade_in = Some(effective_val.max(0.0)),
+            InspectorFloatProp::FadeOut => c.fade_out = Some(effective_val.max(0.0)),
             InspectorFloatProp::Speed => {
                 if let Some(eff) = c.effect.as_mut() {
-                    eff.speed = Some(val as f64);
+                    eff.speed = Some(effective_val);
                 } else {
                     c.effect = Some(anakot_core::StripEffect {
                         effect_type: anakot_core::EffectStripType::Speed,
@@ -3783,7 +3918,7 @@ fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: Inspector
                         angle: None,
                         transition: None,
                         blur: None,
-                        speed: Some(val as f64),
+                        speed: Some(effective_val),
                         input1: None,
                         input2: None,
                     });
@@ -3791,23 +3926,25 @@ fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: Inspector
             }
             InspectorFloatProp::IntroDuration => {
                 let mut tr = ClipTransitions::from_clip(c);
-                tr.intro_duration = val as f64;
+                tr.intro_duration = effective_val;
                 let mut tmp = state.manifest.clone();
                 let _ = set_clip_transitions(&mut tmp, clip_id, tr);
                 state.manifest = tmp;
+                return;
             }
             InspectorFloatProp::OutroDuration => {
                 let mut tr = ClipTransitions::from_clip(c);
-                tr.outro_duration = val as f64;
+                tr.outro_duration = effective_val;
                 if tr.linked {
-                    tr.intro_duration = val as f64;
+                    tr.intro_duration = effective_val;
                 }
                 let mut tmp = state.manifest.clone();
                 let _ = set_clip_transitions(&mut tmp, clip_id, tr);
                 state.manifest = tmp;
+                return;
             }
             InspectorFloatProp::TextSize => {
-                ensure_text_data(c).size = val as f64;
+                ensure_text_data(c).size = effective_val;
             }
             InspectorFloatProp::OutlineWidth => {
                 let t = ensure_text_data(c);
@@ -3817,7 +3954,7 @@ fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: Inspector
                     .map(|o| o.color.clone())
                     .unwrap_or_else(|| "#0f0f12".to_string());
                 t.outline = Some(TextOutline {
-                    width: val as f64,
+                    width: effective_val,
                     color: col,
                 });
             }
@@ -3829,10 +3966,27 @@ fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: Inspector
                     blur: 6.0,
                     color: "#000000".to_string(),
                 });
-                sh.blur = val as f64;
+                sh.blur = effective_val;
                 t.shadow = Some(sh);
             }
             InspectorFloatProp::LetterSpacing | InspectorFloatProp::LineHeight => {}
+        }
+
+        // If this property already has a keyframe track, upsert the keyframe at `local_t`
+        // so dragging updates or auto-keys animation smoothly instead of snapping back!
+        if let Some(path) = kf_path {
+            let clamped_t = local_t.clamp(0.0, c.duration.max(0.0));
+            if let Some(list) = c.keyframes.as_mut().and_then(|map| map.get_mut(path)) {
+                if !list.is_empty() {
+                    upsert_keyframe_in_vec(
+                        list,
+                        path,
+                        clamped_t,
+                        effective_val,
+                        EasingType::EaseInOut,
+                    );
+                }
+            }
         }
     }
 }
@@ -3997,43 +4151,27 @@ fn render_modifier_param_control(
                         initial_manifest: state.manifest.clone(),
                     }
                 });
-                if is_audio {
-                    let _ = update_audio_modifier_param(
-                        &mut state.manifest,
-                        &clip.id,
-                        mod_id,
-                        spec.key,
-                        ModifierParamValue::Float(next_v),
-                    );
-                } else {
-                    let _ = update_visual_modifier_param(
-                        &mut state.manifest,
-                        &clip.id,
-                        mod_id,
-                        spec.key,
-                        ModifierParamValue::Float(next_v),
-                    );
-                }
+                apply_modifier_float_param(
+                    &mut state.manifest,
+                    &clip.id,
+                    mod_id,
+                    is_audio,
+                    spec.key,
+                    local_t,
+                    next_v,
+                );
             } else if dragging && input.mouse_down {
                 let t = ((input.mouse_pos[0] - sl_rect.x) / sl_rect.w.max(1.0)).clamp(0.0, 1.0);
                 let next_v = min + t * (max - min);
-                if is_audio {
-                    let _ = update_audio_modifier_param(
-                        &mut state.manifest,
-                        &clip.id,
-                        mod_id,
-                        spec.key,
-                        ModifierParamValue::Float(next_v),
-                    );
-                } else {
-                    let _ = update_visual_modifier_param(
-                        &mut state.manifest,
-                        &clip.id,
-                        mod_id,
-                        spec.key,
-                        ModifierParamValue::Float(next_v),
-                    );
-                }
+                apply_modifier_float_param(
+                    &mut state.manifest,
+                    &clip.id,
+                    mod_id,
+                    is_audio,
+                    spec.key,
+                    local_t,
+                    next_v,
+                );
             }
             y + 36.0
         }
@@ -4224,6 +4362,67 @@ fn default_text_strip_data() -> TextStripData {
         box_enabled: Some(false),
         box_color: None,
         box_margin: None,
+    }
+}
+
+fn apply_modifier_float_param(
+    manifest: &mut anakot_core::ProjectManifest,
+    clip_id: &str,
+    mod_id: &str,
+    is_audio: bool,
+    param_key: &str,
+    local_t: f64,
+    next_v: f32,
+) {
+    if is_audio {
+        let _ = update_audio_modifier_param(
+            manifest,
+            clip_id,
+            mod_id,
+            param_key,
+            ModifierParamValue::Float(next_v),
+        );
+    } else {
+        let _ = update_visual_modifier_param(
+            manifest,
+            clip_id,
+            mod_id,
+            param_key,
+            ModifierParamValue::Float(next_v),
+        );
+    }
+
+    // If this modifier parameter already has a keyframe track, upsert the keyframe at
+    // `local_t` so dragging updates or auto-keys animation smoothly instead of snapping back!
+    if let Some(c) = manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+        let clamped_t = local_t.clamp(0.0, c.duration.max(0.0));
+        if is_audio {
+            if let Some(am) = c.audio_modifiers.iter_mut().find(|m| m.id == mod_id) {
+                if let Some(list) = am.keyframes.get_mut(param_key) {
+                    if !list.is_empty() {
+                        upsert_keyframe_in_vec(
+                            list,
+                            param_key,
+                            clamped_t,
+                            next_v as f64,
+                            EasingType::EaseInOut,
+                        );
+                    }
+                }
+            }
+        } else if let Some(vm) = c.visual_modifiers.iter_mut().find(|m| m.id == mod_id) {
+            if let Some(list) = vm.keyframes.get_mut(param_key) {
+                if !list.is_empty() {
+                    upsert_keyframe_in_vec(
+                        list,
+                        param_key,
+                        clamped_t,
+                        next_v as f64,
+                        EasingType::EaseInOut,
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -133,6 +133,7 @@ impl StudioRenderer {
             if popover_consumed {
                 input.mouse_pressed = false;
                 input.mouse_down = false;
+                input.wheel_delta = [0.0, 0.0];
             }
         }
 

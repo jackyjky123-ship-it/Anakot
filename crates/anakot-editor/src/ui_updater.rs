@@ -50,6 +50,10 @@ pub struct UpdaterUiState {
     pub notes_scroll_y: f32,
     pub startup_args: Vec<String>,
     pub current_version: String,
+    /// True from startup check launch until `UpdateEvent::CheckFinished` is drained,
+    /// ensuring fast local/network startup checks cannot be stranded in the mpsc channel
+    /// if the worker thread exits before `about_to_wait` inspects `handle.is_busy()`.
+    pub startup_check_pending: bool,
 }
 
 impl UpdaterUiState {
@@ -77,12 +81,15 @@ impl UpdaterUiState {
             notes_scroll_y: 0.0,
             startup_args,
             current_version,
+            startup_check_pending: enable_startup_check,
         }
     }
 
-    /// True while a check or download/verify/install job is running in the background.
+    /// True while a check or download/verify/install job is running in the background
+    /// or a startup check result has not yet been drained from the channel.
     pub fn is_busy(&self) -> bool {
-        self.handle.is_busy()
+        self.startup_check_pending
+            || self.handle.is_busy()
             || matches!(
                 self.phase,
                 UpdaterUiPhase::Checking
@@ -230,7 +237,9 @@ impl UpdaterUiState {
     /// Apply a single [`UpdateEvent`] (directly callable from unit tests).
     pub fn apply_event(&mut self, event: UpdateEvent) {
         match event {
-            UpdateEvent::CheckFinished { manual, result } => match result {
+            UpdateEvent::CheckFinished { manual, result } => {
+                self.startup_check_pending = false;
+                match result {
                 Ok(UpdateCheckResult::UpdateAvailable(release)) => {
                     self.available_badge = Some(release.clone());
                     self.phase = UpdaterUiPhase::Available { release };
@@ -262,7 +271,8 @@ impl UpdaterUiState {
                         self.phase = UpdaterUiPhase::Idle;
                     }
                 }
-            },
+            }
+            }
             UpdateEvent::Progress(progress) => match progress {
                 UpdateProgress::Downloading {
                     downloaded_bytes,
@@ -403,17 +413,22 @@ pub fn render_update_modal(
         TextStyle::ui_bold(14.0, TEXT_PRIMARY),
     );
 
-    if draw_icon_button(
-        overlay,
-        hits,
-        input,
-        "modal:update_close",
-        UiRect::new(mr.x + mr.w - 36.0, mr.y + 10.0, 24.0, 24.0),
-        Icon::Close,
-        ButtonTone::Subtle,
-        70,
-    )
-    .clicked
+    let can_close = !matches!(
+        updater.phase,
+        UpdaterUiPhase::Verifying { .. } | UpdaterUiPhase::Installing { .. }
+    );
+    if can_close
+        && draw_icon_button(
+            overlay,
+            hits,
+            input,
+            "modal:update_close",
+            UiRect::new(mr.x + mr.w - 36.0, mr.y + 10.0, 24.0, 24.0),
+            Icon::Close,
+            ButtonTone::Subtle,
+            70,
+        )
+        .clicked
     {
         if matches!(updater.phase, UpdaterUiPhase::Downloading { .. }) {
             updater.cancel_download();

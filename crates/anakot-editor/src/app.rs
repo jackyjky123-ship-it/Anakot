@@ -384,6 +384,13 @@ impl ApplicationHandler for AnakotApp {
                 }
             }
         } else {
+            // Drain any fast background event (such as a startup update check finishing
+            // right before going idle) so it can never be stranded in an mpsc channel.
+            if self.state.poll_background_events() {
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
+            }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }

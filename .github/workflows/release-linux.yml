@@ -21,7 +21,8 @@ env:
 jobs:
   release-linux:
     name: Build, Test & Package Linux x86_64
-    runs-on: ubuntu-latest
+    # Pin to Ubuntu 22.04 (glibc 2.35) so release binaries run on older Linux distros.
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout repository

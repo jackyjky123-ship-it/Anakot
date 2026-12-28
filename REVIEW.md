@@ -662,3 +662,74 @@
 ## Verdict
 
 **PASS** — `feat/phase7-ux-overhaul` (`dc7183b`) is ready for L to merge into `native-rust` once Light's Wave A branch is reviewed!
+
+
+---
+
+# Phase 7A Review 2 — Light (`feat/phase7-raytrace-and-core` @ `8bcf9ef`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-modifiers` (`feat/phase7-raytrace-and-core` @ `8bcf9ef`, base `native-rust` @ `75b8aee`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 7.1 Task 7A-1)
+- **Verdict:** **FAIL** (1 HIGH, 2 MEDIUM, 1 LOW — all empirically reproduced via adversarial harness; MediaFolders, smooth `CollisionMode::Block`, 13-effect 48 kHz DSP + FFmpeg export, Slang raytracer/denoiser physics, and `Bgra8Unorm`/`Rgba8Unorm` rendering are otherwise very solid)
+
+## Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly Light's crates (`anakot-{core,gpu,export,project}`) + 2 approved 1-line `StripType::Scene3D` exhaustive match arms in `anakot-agents/src/{context_builder,skill}.rs`; zero edits to `anakot-ui`, `anakot-editor`, `PLAN.md`, or `REVIEW.md`; clean working tree; zero secrets |
+| `cargo test --workspace` | **PASS** | **157 / 157 passed** across all 11 crates (`anakot-core`: 52 [+27], `anakot-export`: 11 [+6], `anakot-gpu`: 11 [+4], etc.), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| MediaFolder/MediaAsset CRUD & smooth `CollisionMode::Block` | **PASS** | Create/rename/delete/move, parent promotion on delete, legacy JSON defaults, orphan/cycle/NaN sanitization, flush single- and multi-clip smooth clamping verified |
+| Adversarial edge-case harness (BVH, Audio DSP, Expressions) | **FAIL** | Reproduced 1 HIGH (cyclic/OOB `ObjBvh` GPU hang/OOB read) + 2 MEDIUM (low `sample_rate` biquad panic + `z1` rail-lock; unary `+` depth-limit bypass) |
+
+---
+
+## Findings (Ranked by Severity)
+
+### [HIGH-1] Malformed / cyclic / out-of-bounds `ObjBvh` survives `Scene3DData::sanitize()` and can hang the GPU or read out of bounds in `raytracer.slang`
+- **Files:**
+  - `crates/anakot-core/src/scene3d.rs:489-504` (`Object3DKind::sanitize`)
+  - `crates/anakot-gpu/shaders/raytracer.slang:304-354` (`hit_local_obj`)
+- **Steps to repeat:**
+  1. Deserialize a `Scene3DData` JSON containing an `obj_mesh` with 1 triangle and a crafted `bvh`:
+     - Case A (cycle): `nodes: [{ boundsMin: [-10,-10,-10], boundsMax: [10,10,10], left: 0, right: 0, start: 0, count: 0 }]`, `triangleOrder: [0]`.
+     - Case B (out-of-bounds leaf): `nodes: [{ ..., left: 0, right: 0, start: 99999, count: 50000 }]`, `triangleOrder: [999]`.
+  2. Call `scene.sanitize()` and inspect `bvh`.
+- **Expected result:** `Object3DKind::sanitize` validates full BVH structural invariants (acyclic strictly-descending child indices `left < nodes.len()`, `right < nodes.len()`, `left > idx`, `right > idx` for internal nodes; `start + count <= triangle_order.len()` for leaf nodes; all `triangle_order[i] < triangles.len()`; finite bounds with `min <= max`), rebuilding via `ObjBvh::build` if any check fails. Additionally, `raytracer.slang` bounds the BVH `while` loop iteration count and checks `order_idx < tri_count` before indexing `geom[order_offset + order_idx]`.
+- **Actual result (empirically reproduced):**
+  - `PROBE1_CYCLIC_BVH: survived_sanitize=true left=0 right=0 count=0`
+  - `PROBE1_OOB_BVH: survived_sanitize=true start=99999 count=50000 order0=999`
+  Because `raytracer.slang:304` runs an unbounded `while (sp > 0u)` where popping node `0` pushes `0, 0` back onto `stack[64]` (`sp` oscillates `63 <-> 64` forever), submitting the sanitized cyclic BVH hangs the Vulkan compute queue (GPU TDR). In Case B, `geom[order_offset + order_idx]` reads out of bounds and loops 50,000 times per ray.
+- **Required fix:** Add `ObjBvh::is_valid(tri_count: usize) -> bool` checking acyclic tree structure, leaf ranges, and `triangle_order` bounds in `scene3d.rs` (triggering rebuild in `sanitize()` when invalid), and add a defensive iteration cap (e.g. `max_steps = 512u`) plus `order_idx < tri_count` guard in `raytracer.slang::hit_local_obj`. Add a regression test verifying cyclic & OOB BVHs are rebuilt cleanly by `Scene3DData::sanitize()`.
+
+### [MEDIUM-1] Audio DSP biquads panic on low `sample_rate` and leave `BiquadState::z1` unsanitized on overflow
+- **File:** `crates/anakot-core/src/audio_dsp.rs:82-92, 102-177, 580-590` (`BiquadState::process`, `biquad_*`, `apply_audio_modifier_effect`)
+- **Steps to repeat:**
+  1. Call `process_effect_stereo(&AudioModifierEffect::ParametricEq { low_db: 3.0, mid_db: 0.0, high_db: 0.0, mid_freq_hz: 1000.0 }, &mut buf, 24)`.
+  2. Call `process_effect_stereo(&AudioModifierEffect::Filter { kind: AudioFilterKind::LowPass, cutoff_hz: 500.0, resonance: 1.0 }, &mut buf, 16)`.
+  3. Feed `buf[0] = [f32::MAX, f32::MAX]` followed by `[0.5, 0.5]` into `Filter::LowPass` at 48 kHz and inspect `buf[64]`.
+- **Expected result:** `apply_audio_modifier_effect` clamps `sample_rate` to a safe audio range (e.g. `8_000.0..=384_000.0`, matching `apply_reverb`/`apply_pitch_shift` and also preventing OOM in `apply_echo` on huge bogus rates) so `biquad_*` can never panic with `min > max`. `BiquadState::process` sanitizes both `z1` and `z2` so an overflow spike cannot permanently latch filter state.
+- **Actual result (empirically reproduced):**
+  - `ParametricEq` at `sr = 24` panicked: `min > max, or either was NaN. min = 20.0, max = 10.799999`.
+  - `Filter` at `sr = 16` panicked: `min > max, or either was NaN. min = 10.0, max = 7.2`.
+  - After a single `f32::MAX` input sample, `BiquadState::z1` became non-finite/huge and left `buf[64]` permanently rail-locked at `[1.0, 1.0]` instead of recovering.
+- **Required fix:** Clamp `sr` in `apply_audio_modifier_effect` to `8_000.0..=384_000.0`, clamp `self.z1[ch]` / `self.z2[ch]` via `sanitize_sample` (and finite bound) in `BiquadState::process`, and add regression tests for low/huge `sample_rate` and `f32::MAX` recovery.
+
+### [MEDIUM-2] `expressions.rs` unary `+` bypasses `MAX_EXPRESSION_DEPTH`
+- **File:** `crates/anakot-core/src/expressions.rs:413-427` (`Parser::parse_unary`)
+- **Steps to repeat:** Call `CompiledExpression::compile(&format!("{}1", "+".repeat(200)))` vs `CompiledExpression::compile(&format!("{}1", "-".repeat(70)))`.
+- **Expected result:** Both exceed `MAX_EXPRESSION_DEPTH (64)` and return `Err(ExpressionError::DepthExceeded)` (or unary `+` does not recurse unboundedly).
+- **Actual result (empirically reproduced):** `PROBE3_UNARY_DEPTH: minus70_err=true plus200_ok=true` — `Token::Plus` calls `self.parse_unary()` recursively without `self.enter()?` / `self.leave()`, allowing up to `MAX_EXPRESSION_TOKENS` (1024) recursive stack frames.
+- **Required fix:** Guard `Token::Plus` with `self.enter()?` / `self.leave()` (consistent with `Token::Minus`) and add a regression test for repeated unary `+`.
+
+### [LOW-1] Glass (`transmission > 0`) `Object3DKind::Box` skips back/exit face intersection (non-blocking)
+- **File:** `crates/anakot-gpu/shaders/raytracer.slang:181-183` (`hit_local_box`)
+- Unlike `hit_local_sphere` (which uses `t0 > 1.0e-4 ? t0 : t1` so rays traveling inside a glass sphere hit the exit face), `hit_local_box` returns `false` whenever `t_enter < 1.0e-4`, so rays refracting inside a transmissive box skip the exit face.
+
+---
+
+## Verdict
+
+**FAIL** — Please fix **HIGH-1**, **MEDIUM-1**, and **MEDIUM-2** (and optionally LOW-1) on `feat/phase7-raytrace-and-core` with targeted regression tests and request Phase 7A Review 2 Round 2.

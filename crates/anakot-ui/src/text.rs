@@ -14,6 +14,21 @@ const ATLAS_SIZE: u32 = 2048;
 const GLYPH_PAD: u32 = 1;
 const MAX_LAYOUT_CACHE_ENTRIES: usize = 2000;
 
+/// Preferred Apple & clean sans-serif UI font family chain.
+pub const UI_FONT_FALLBACK_CHAIN: &[&str] = &[
+    "SF Pro Display",
+    "SF Pro Text",
+    "SF Pro",
+    "Helvetica",
+];
+
+/// Preferred crisp tabular monospace font family chain.
+pub const MONO_FONT_FALLBACK_CHAIN: &[&str] = &[
+    "JetBrainsMono Nerd Font",
+    "JetBrainsMono Nerd Font Mono",
+    "JetBrains Mono",
+];
+
 /// Horizontal text alignment inside a target rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextAlign {
@@ -132,6 +147,8 @@ struct CachedLayout {
 pub struct TextRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    ui_family_name: Option<String>,
+    mono_family_name: Option<String>,
     scale_factor: f32,
     atlas_width: u32,
     atlas_height: u32,
@@ -158,9 +175,20 @@ impl TextRenderer {
         let mut atlas_rgba = vec![0u8; (atlas_width * atlas_height * 4) as usize];
         // Reserve texel (0, 0) as solid white opaque for safety.
         atlas_rgba[0..4].copy_from_slice(&[255, 255, 255, 255]);
+        let font_system = FontSystem::new();
+        let available: Vec<String> = font_system
+            .db()
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+            .collect();
+        let avail_refs: Vec<&str> = available.iter().map(String::as_str).collect();
+        let ui_family_name = Self::select_preferred_family(&avail_refs, UI_FONT_FALLBACK_CHAIN);
+        let mono_family_name = Self::select_preferred_family(&avail_refs, MONO_FONT_FALLBACK_CHAIN);
         Self {
-            font_system: FontSystem::new(),
+            font_system,
             swash_cache: SwashCache::new(),
+            ui_family_name,
+            mono_family_name,
             scale_factor: 1.0,
             atlas_width,
             atlas_height,
@@ -173,6 +201,32 @@ impl TextRenderer {
             layout_cache: HashMap::with_capacity(512),
             atlas_version: 1,
         }
+    }
+
+    /// Resolve the highest-priority font family present in `available` using
+    /// case-insensitive matching against `candidates`.
+    pub fn select_preferred_family(available: &[&str], candidates: &[&str]) -> Option<String> {
+        for &cand in candidates {
+            if let Some(&matched) = available
+                .iter()
+                .find(|&&fam| fam.eq_ignore_ascii_case(cand))
+            {
+                return Some(matched.to_string());
+            }
+        }
+        None
+    }
+
+    /// Active preferred UI font family (e.g. `Some("SF Pro Display")`), or `None`
+    /// when falling back to generic `Family::SansSerif`.
+    pub fn resolved_ui_family(&self) -> Option<&str> {
+        self.ui_family_name.as_deref()
+    }
+
+    /// Active preferred monospace font family (e.g. `Some("JetBrainsMono Nerd Font")`),
+    /// or `None` when falling back to generic `Family::Monospace`.
+    pub fn resolved_mono_family(&self) -> Option<&str> {
+        self.mono_family_name.as_deref()
     }
 
     /// Update the active HiDPI scale factor (`1.0..=4.0`). When scale changes,
@@ -404,12 +458,19 @@ impl TextRenderer {
         );
         buffer.set_size(&mut self.font_system, max_width, None);
 
+        let family = if style.monospace {
+            self.mono_family_name
+                .as_deref()
+                .map(Family::Name)
+                .unwrap_or(Family::Monospace)
+        } else {
+            self.ui_family_name
+                .as_deref()
+                .map(Family::Name)
+                .unwrap_or(Family::SansSerif)
+        };
         let attrs = Attrs::new()
-            .family(if style.monospace {
-                Family::Monospace
-            } else {
-                Family::SansSerif
-            })
+            .family(family)
             .weight(if style.bold {
                 Weight::SEMIBOLD
             } else {
@@ -615,5 +676,54 @@ mod tests {
         tr.begin_frame();
         assert!(!tr.needs_reset_next_frame());
         assert_eq!(tr.atlas_version(), v_before_overflow + 1);
+    }
+
+    #[test]
+    fn sf_pro_display_font_resolution_and_fallback_chain() {
+        // Exact priority ordering: SF Pro Display > SF Pro Text > SF Pro > Helvetica > None
+        assert_eq!(
+            TextRenderer::select_preferred_family(
+                &["Helvetica", "SF Pro Text", "SF Pro Display"],
+                UI_FONT_FALLBACK_CHAIN,
+            )
+            .as_deref(),
+            Some("SF Pro Display")
+        );
+        assert_eq!(
+            TextRenderer::select_preferred_family(
+                &["Helvetica", "SF Pro Text"],
+                UI_FONT_FALLBACK_CHAIN,
+            )
+            .as_deref(),
+            Some("SF Pro Text")
+        );
+        assert_eq!(
+            TextRenderer::select_preferred_family(&["Helvetica"], UI_FONT_FALLBACK_CHAIN)
+                .as_deref(),
+            Some("Helvetica")
+        );
+        assert_eq!(
+            TextRenderer::select_preferred_family(&["DejaVu Sans"], UI_FONT_FALLBACK_CHAIN),
+            None
+        );
+
+        // Monospace priority ordering: JetBrainsMono Nerd Font > JetBrains Mono > None
+        assert_eq!(
+            TextRenderer::select_preferred_family(
+                &["JetBrains Mono", "JetBrainsMono Nerd Font"],
+                MONO_FONT_FALLBACK_CHAIN,
+            )
+            .as_deref(),
+            Some("JetBrainsMono Nerd Font")
+        );
+
+        // Live FontSystem check: shaping both normal & bold UI text and mono timecodes works cleanly.
+        let mut tr = TextRenderer::new();
+        let (uw, uh) = tr.measure_line("Anakot Studio SF Pro", TextStyle::ui(13.0, [1.0; 4]));
+        let (bw, _) = tr.measure_line("Anakot Studio Bold", TextStyle::ui_bold(13.0, [1.0; 4]));
+        let (mw, _) = tr.measure_line("00:01:12.24", TextStyle::mono(12.0, [1.0; 4]));
+        assert!(uw > 40.0 && uh >= 13.0);
+        assert!(bw > 40.0);
+        assert!(mw > 30.0);
     }
 }

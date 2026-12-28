@@ -36,6 +36,7 @@ pub enum Icon {
     Stop,
     Check,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     Guides,
     FollowAi,
@@ -57,6 +58,10 @@ pub enum Icon {
     Download,
     Activity,
     Lock,
+    Unlock,
+    Stopwatch,
+    FolderPlus,
+    Minus,
 }
 
 /// Draw `icon` centered inside `rect` using `color`.
@@ -326,6 +331,10 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
             ui.push_line([cx - r * 0.6, cy - r * 0.25], [cx, cy + r * 0.38], stroke, color);
             ui.push_line([cx, cy + r * 0.38], [cx + r * 0.6, cy - r * 0.25], stroke, color);
         }
+        Icon::ChevronLeft => {
+            ui.push_line([cx + r * 0.25, cy - r * 0.6], [cx - r * 0.38, cy], stroke, color);
+            ui.push_line([cx - r * 0.38, cy], [cx + r * 0.25, cy + r * 0.6], stroke, color);
+        }
         Icon::ChevronRight => {
             ui.push_line([cx - r * 0.25, cy - r * 0.6], [cx + r * 0.38, cy], stroke, color);
             ui.push_line([cx + r * 0.38, cy], [cx - r * 0.25, cy + r * 0.6], stroke, color);
@@ -454,6 +463,64 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
             ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
             let shackle = UiRect::new(cx - r * 0.38, cy - r * 0.78, r * 0.76, r * 0.75);
             ui.push_rounded_rect(shackle, [0.0; 4], r * 0.36, color, stroke);
+        }
+        Icon::Unlock => {
+            let body = UiRect::new(cx - r * 0.62, cy - r * 0.12, r * 1.24, r * 0.95);
+            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
+            // Open shackle on left side
+            ui.push_line([cx - r * 0.36, cy - r * 0.12], [cx - r * 0.36, cy - r * 0.68], stroke, color);
+            ui.push_line([cx - r * 0.36, cy - r * 0.68], [cx + r * 0.28, cy - r * 0.68], stroke, color);
+            ui.push_line([cx + r * 0.28, cy - r * 0.68], [cx + r * 0.28, cy - r * 0.45], stroke, color);
+        }
+        Icon::Stopwatch => {
+            // Crisp After Effects / Shrimply stopwatch: crown + top stem + side pusher + dial + hands
+            let dial_cy = cy + r * 0.14;
+            let dial_r = r * 0.68;
+            // Top crown cap & stem
+            ui.push_line(
+                [cx - r * 0.28, cy - r * 0.88],
+                [cx + r * 0.28, cy - r * 0.88],
+                stroke * 1.1,
+                color,
+            );
+            ui.push_line(
+                [cx, cy - r * 0.88],
+                [cx, dial_cy - dial_r],
+                stroke,
+                color,
+            );
+            // Diagonal side pusher button at upper-right
+            ui.push_line(
+                [cx + dial_r * 0.65, dial_cy - dial_r * 0.65],
+                [cx + dial_r * 0.92, dial_cy - dial_r * 0.92],
+                stroke,
+                color,
+            );
+            // Circular clock bezel
+            ui.push_circle(cx, dial_cy, dial_r, [0.0; 4], color, stroke);
+            // Clock hands + center pivot
+            ui.push_circle(cx, dial_cy, (stroke * 0.65).max(1.0), color, [0.0; 4], 0.0);
+            ui.push_line([cx, dial_cy], [cx, dial_cy - dial_r * 0.56], stroke, color);
+            ui.push_line(
+                [cx, dial_cy],
+                [cx + dial_r * 0.42, dial_cy + dial_r * 0.14],
+                stroke * 0.9,
+                color,
+            );
+        }
+        Icon::FolderPlus => {
+            let body = UiRect::new(cx - r * 0.85, cy - r * 0.42, r * 1.7, r * 1.15);
+            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
+            ui.push_line([cx - r * 0.85, cy - r * 0.42], [cx - r * 0.65, cy - r * 0.72], stroke, color);
+            ui.push_line([cx - r * 0.65, cy - r * 0.72], [cx - r * 0.1, cy - r * 0.72], stroke, color);
+            ui.push_line([cx - r * 0.1, cy - r * 0.72], [cx + r * 0.12, cy - r * 0.42], stroke, color);
+            // Small plus inside folder
+            let pcy = cy + r * 0.16;
+            ui.push_line([cx - r * 0.34, pcy], [cx + r * 0.34, pcy], stroke * 0.95, color);
+            ui.push_line([cx, pcy - r * 0.34], [cx, pcy + r * 0.34], stroke * 0.95, color);
+        }
+        Icon::Minus => {
+            ui.push_line([cx - r * 0.68, cy], [cx + r * 0.68, cy], stroke, color);
         }
     }
 }

@@ -30,6 +30,7 @@ struct CliArgs {
     demo_ai_streaming: bool,
     demo_update_modal: bool,
     demo_modifiers: bool,
+    demo_media_folders: bool,
 }
 
 /// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
@@ -54,6 +55,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_ai_streaming: false,
         demo_update_modal: false,
         demo_modifiers: false,
+        demo_media_folders: false,
     };
 
     while let Some(arg) = args.next() {
@@ -86,6 +88,9 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             }
             "--demo-modifiers" => {
                 cli.demo_modifiers = true;
+            }
+            "--demo-media-folders" => {
+                cli.demo_media_folders = true;
             }
             "--help" | "-h" => {
                 println!(
@@ -134,6 +139,19 @@ fn main() {
 
     if cli.demo_modifiers {
         state.seed_demo_modifiers();
+    }
+
+    if cli.demo_media_folders {
+        state.select_single_clip(None);
+        state.idle_tab = state::InspectorIdleTab::MediaBin;
+        if let Some(f1) = state.create_media_bin_folder("Motion Scenes") {
+            state.move_media_bin_item_to_folder(0, Some(f1));
+        }
+        if let Some(f2) = state.create_media_bin_folder("Voiceovers & SFX") {
+            if state.media_bin.len() > 2 {
+                state.move_media_bin_item_to_folder(2, Some(f2));
+            }
+        }
     }
 
     if cli.demo_update_modal {
@@ -599,7 +617,7 @@ mod tests {
             "stacked modifiers should exceed viewport to exercise smooth scrolling"
         );
         for key in [
-            "inspector:kf:transform.opacity",
+            "inspector:stopwatch:transform.opacity",
             "inspector:blend_mode_btn",
             "inspector:intro_preset",
             "inspector:trans_linked",
@@ -610,8 +628,11 @@ mod tests {
             );
         }
 
-        // Toggle keyframe diamond on transform.opacity -> adds keyframe at playhead!
-        let kf_r = renderer.hits.rect_of("inspector:kf:transform.opacity").unwrap();
+        // Toggle Stopwatch on transform.opacity -> adds keyframe at playhead!
+        let kf_r = renderer
+            .hits
+            .rect_of("inspector:stopwatch:transform.opacity")
+            .unwrap();
         let local_t = (state.playhead_sec - state.primary_selected_clip().unwrap().timeline_start)
             .clamp(0.0, state.primary_selected_clip().unwrap().duration);
         assert!(!anakot_core::has_keyframe_at(
@@ -774,18 +795,22 @@ mod tests {
 
         // 2. Scroll Inspector down so Reset Transform scrolls behind pinned clip tabs; clicking Source tab
         // must switch tabs cleanly without firing the scrolled-up Reset Transform button!
-        state.manifest.clips[0].transform.opacity = 0.42;
+        let mut state2 = EditorState::new_demo(false);
+        state2.seed_demo_modifiers();
+        state2.manifest.clips[0].transform.opacity = 0.42;
+        let mut warm2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state2, &mut warm2, 1440.0, 900.0, 1.0);
         let reset_r0 = renderer.hits.rect_of("inspector:reset_transform").unwrap();
         let tab_r = renderer.hits.rect_of("inspector:clip_tab:1").unwrap();
-        state.inspector_scroll_y = (reset_r0.y - tab_r.y).max(0.0);
+        state2.inspector_scroll_y = (reset_r0.y - tab_r.y).max(0.0);
 
         let mut click_tab = InputState::new();
         click_tab.mouse_pos = [tab_r.x + tab_r.w * 0.5, tab_r.y + tab_r.h * 0.5];
         click_tab.on_left_press();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_tab, 1440.0, 900.0, 1.0);
-        assert_eq!(state.clip_tab, state::InspectorClipTab::Source);
+        renderer.render_frame(&ctx, &target.view, &mut state2, &mut click_tab, 1440.0, 900.0, 1.0);
+        assert_eq!(state2.clip_tab, state::InspectorClipTab::Source);
         assert!(
-            (state.manifest.clips[0].transform.opacity - 0.42).abs() < 1e-4,
+            (state2.manifest.clips[0].transform.opacity - 0.42).abs() < 1e-4,
             "clicking pinned Inspector tab must not trigger scrolled-up Reset Transform button"
         );
     }
@@ -897,10 +922,13 @@ mod tests {
         state.seed_demo_modifiers();
         state.playhead_sec = 1.0;
 
-        // Warm-up to get Opacity keyframe diamond & slider rects.
+        // Warm-up to get Opacity stopwatch & slider rects.
         let mut inp = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
-        let kf_op = renderer.hits.rect_of("inspector:kf:transform.opacity").unwrap();
+        let kf_op = renderer
+            .hits
+            .rect_of("inspector:stopwatch:transform.opacity")
+            .unwrap();
         let sl_op = renderer.hits.rect_of("inspector:slider:Opacity").unwrap();
 
         // 1. Enable keyframe on transform.opacity at t1 = 1.0s.
@@ -963,8 +991,8 @@ mod tests {
         renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_m, 1440.0, 900.0, 1.0);
         let kf_exp = renderer
             .hits
-            .rect_of(&format!("inspector:kf:{mod_path}"))
-            .expect("expected modifier exposure keyframe diamond");
+            .rect_of(&format!("inspector:stopwatch:{mod_path}"))
+            .expect("expected modifier exposure stopwatch button");
         let sl_exp = renderer
             .hits
             .rect_of(&format!("inspector:mod_sl:{vmod_id}:exposure"))
@@ -1109,5 +1137,290 @@ mod tests {
         state.playhead_sec = 1.0;
         let mut txt_in = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut txt_in, 1440.0, 900.0, 1.0);
+    }
+
+    #[test]
+    fn phase7a_stopwatch_on_autokey_off_and_prev_next_navigation() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.select_single_clip(Some("clip-scene-1".into()));
+        state.playhead_sec = 1.0;
+
+        // 1. Initially Stopwatch is OFF: `< ◆ >` nav controls are hidden.
+        let mut warm = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let sw_r = renderer
+            .hits
+            .rect_of("inspector:stopwatch:transform.opacity")
+            .expect("expected stopwatch button");
+        assert!(renderer.hits.rect_of("inspector:kf_prev:transform.opacity").is_none());
+        let sl_r = renderer.hits.rect_of("inspector:slider:Opacity").unwrap();
+
+        // 2. Click Stopwatch OFF -> ON: inserts initial keyframe at t=1.0 and shows `< ◆ >`.
+        let mut click_on = InputState::new();
+        click_on.mouse_pos = [sw_r.x + 8.0, sw_r.y + 8.0];
+        click_on.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_on, 1440.0, 900.0, 1.0);
+        assert!(anakot_core::has_keyframe_at(
+            state.primary_selected_clip().unwrap(),
+            "transform.opacity",
+            1.0
+        ));
+
+        // Drag slider to 0.20 at t=1.0, then scrub to t=2.5 and drag to 0.80 (auto-key!).
+        let mut d1 = InputState::new();
+        d1.mouse_pos = [sl_r.x + sl_r.w * 0.20, sl_r.y + sl_r.h * 0.5];
+        d1.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut d1, 1440.0, 900.0, 1.0);
+        let mut r1 = InputState::new();
+        r1.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut r1, 1440.0, 900.0, 1.0);
+
+        state.playhead_sec = 2.5;
+        let mut d2 = InputState::new();
+        d2.mouse_pos = [sl_r.x + sl_r.w * 0.80, sl_r.y + sl_r.h * 0.5];
+        d2.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut d2, 1440.0, 900.0, 1.0);
+        let mut r2 = InputState::new();
+        r2.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut r2, 1440.0, 900.0, 1.0);
+
+        // 3. Click `<` (`kf_prev`) at t=2.5 -> jumps playhead to t=1.0!
+        let prev_r = renderer
+            .hits
+            .rect_of("inspector:kf_prev:transform.opacity")
+            .expect("expected < prev keyframe button");
+        let mut click_prev = InputState::new();
+        click_prev.mouse_pos = [prev_r.x + 6.0, prev_r.y + 7.0];
+        click_prev.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_prev, 1440.0, 900.0, 1.0);
+        assert!(
+            (state.playhead_sec - 1.0).abs() < 0.02,
+            "expected `<` to jump to t=1.0, got {}",
+            state.playhead_sec
+        );
+
+        // 4. Click `>` (`kf_next`) at t=1.0 -> jumps playhead to t=2.5!
+        let next_r = renderer
+            .hits
+            .rect_of("inspector:kf_next:transform.opacity")
+            .expect("expected > next keyframe button");
+        let mut click_next = InputState::new();
+        click_next.mouse_pos = [next_r.x + 6.0, next_r.y + 7.0];
+        click_next.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_next, 1440.0, 900.0, 1.0);
+        assert!(
+            (state.playhead_sec - 2.5).abs() < 0.02,
+            "expected `>` to jump to t=2.5, got {}",
+            state.playhead_sec
+        );
+
+        // 5. Scrub to midpoint 1.75s (~0.50 opacity), click Stopwatch ON -> OFF:
+        // removes all keyframes while preserving the evaluated ~0.50 value as static opacity!
+        state.playhead_sec = 1.75;
+        let mut click_off = InputState::new();
+        click_off.mouse_pos = [sw_r.x + 8.0, sw_r.y + 8.0];
+        click_off.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_off, 1440.0, 900.0, 1.0);
+        let clip = state.primary_selected_clip().unwrap();
+        assert!(
+            clip.keyframes
+                .as_ref()
+                .and_then(|m| m.get("transform.opacity"))
+                .is_none(),
+            "turning Stopwatch OFF must clear keyframes"
+        );
+        assert!(
+            (clip.transform.opacity - 0.50).abs() < 0.08,
+            "turning Stopwatch OFF must preserve evaluated value as static base, got {}",
+            clip.transform.opacity
+        );
+    }
+
+    #[test]
+    fn phase7a_media_bin_folder_crud_navigation_and_move() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.idle_tab = state::InspectorIdleTab::MediaBin;
+
+        // 1. Create folder via `+ Folder` button & inline confirm.
+        let mut inp = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+        let add_f = renderer
+            .hits
+            .rect_of("inspector:media_add_folder")
+            .expect("expected + Folder button");
+        let mut click_add = InputState::new();
+        click_add.mouse_pos = [add_f.x + 12.0, add_f.y + 12.0];
+        click_add.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_add, 1440.0, 900.0, 1.0);
+        assert!(state.creating_media_folder);
+
+        state.new_folder_name_edit.set_text("B-Roll");
+        let confirm_r = renderer
+            .hits
+            .rect_of("inspector:new_folder_confirm")
+            .expect("expected new folder Add button");
+        let mut click_ok = InputState::new();
+        click_ok.mouse_pos = [confirm_r.x + 12.0, confirm_r.y + 12.0];
+        click_ok.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_ok, 1440.0, 900.0, 1.0);
+        assert_eq!(state.media_folders.len(), 1);
+        let fid = state.media_folders[0].id.clone();
+        assert_eq!(state.media_folders[0].name, "B-Roll");
+
+        // 2. Move item 0 into "B-Roll" via state & navigate into folder via click.
+        assert!(state.move_media_bin_item_to_folder(0, Some(fid.clone())));
+        assert_eq!(state.media_bin[0].folder_id.as_deref(), Some(fid.as_str()));
+        let mut frame_f = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut frame_f, 1440.0, 900.0, 1.0);
+        let open_r = renderer
+            .hits
+            .rect_of(&format!("inspector:folder_open:{fid}"))
+            .expect("expected folder open row");
+        let mut click_open = InputState::new();
+        click_open.mouse_pos = [open_r.x + 16.0, open_r.y + 12.0];
+        click_open.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_open, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_media_folder_id.as_deref(), Some(fid.as_str()));
+
+        // 3. Breadcrumb back to root, rename folder, then delete folder (item preserved at root).
+        let mut frame_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut frame_in, 1440.0, 900.0, 1.0);
+        let back_r = renderer
+            .hits
+            .rect_of("inspector:media_breadcrumb_root")
+            .expect("expected All Media breadcrumb");
+        let mut click_back = InputState::new();
+        click_back.mouse_pos = [back_r.x + 10.0, back_r.y + 10.0];
+        click_back.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_back, 1440.0, 900.0, 1.0);
+        assert!(state.active_media_folder_id.is_none());
+
+        assert!(state.rename_media_bin_folder(&fid, "Motion Assets"));
+        assert_eq!(state.media_folders[0].name, "Motion Assets");
+
+        assert!(state.delete_media_bin_folder(&fid));
+        assert!(state.media_folders.is_empty());
+        assert!(
+            state.media_bin[0].folder_id.is_none(),
+            "deleting folder must preserve media items at root"
+        );
+    }
+
+    #[test]
+    fn phase7a_timeline_smooth_block_drag_trim_cut_lock_toolrail_and_scrollbar() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        // 1. Default collision mode is Block + smooth edge-clamping prevents overlap without freezing.
+        let mut state = EditorState::new_demo(false);
+        assert_eq!(state.collision_mode, anakot_core::CollisionMode::Block);
+        let initial = state.manifest.clone();
+        let c1_init = initial.clips.iter().find(|c| c.id == "clip-scene-1").unwrap();
+        let c2_init = initial.clips.iter().find(|c| c.id == "clip-scene-2").unwrap();
+        // Drag clip-scene-1 past clip-scene-2: must slide flush against c2.timeline_start (not freeze!).
+        state.preview_move_clips(&initial, &["clip-scene-1".into()], 2.0, None);
+        let c1_moved = state.manifest.clips.iter().find(|c| c.id == "clip-scene-1").unwrap();
+        assert!(
+            (c1_moved.timeline_end() - c2_init.timeline_start).abs() < 1e-4,
+            "expected smooth flush clamp at {}, got end {}",
+            c2_init.timeline_start,
+            c1_moved.timeline_end()
+        );
+        assert!(c1_moved.timeline_start >= c1_init.timeline_start);
+
+        // Trim clip-scene-1 end past clip-scene-2: must clamp flush at c2.timeline_start.
+        state.preview_trim_clip(&initial, "clip-scene-1", anakot_core::TrimEdge::End, 6.0);
+        let c1_trimmed = state.manifest.clips.iter().find(|c| c.id == "clip-scene-1").unwrap();
+        assert!((c1_trimmed.timeline_end() - c2_init.timeline_start).abs() < 1e-4);
+
+        // 2. At compact 960x600: ALL 7 tool rail buttons fit inside tool_rail with zero clipping,
+        // and Track Header elements (`select`, `vis`, `lock`, `add`) have ZERO horizontal overlap!
+        let compact = ctx.create_offscreen_target(960, 600);
+        let mut renderer = StudioRenderer::new(&ctx, compact.format);
+        let mut st_c = EditorState::new_demo(false);
+        let mut inp_c = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut inp_c, 960.0, 600.0, 1.0);
+        let rail = layout.timeline_tool_rail.unwrap();
+        for key in [
+            "timeline:tool_magnet",
+            "timeline:tool_keyframes",
+            "timeline:tool_pointer",
+            "timeline:tool_cut",
+            "timeline:mode_overwrite",
+            "timeline:mode_block",
+            "timeline:mode_new_track",
+        ] {
+            let r = renderer
+                .hits
+                .rect_of(key)
+                .unwrap_or_else(|| panic!("missing tool rail button `{key}` at 960x600"));
+            assert!(
+                r.y >= rail.y && r.y + r.h <= rail.y + rail.h + 0.5,
+                "tool `{key}` ({r:?}) clipped outside tool rail ({rail:?}) at 960x600"
+            );
+        }
+
+        let name_r = renderer.hits.rect_of("track:select:track-v2").unwrap();
+        let vis_r = renderer.hits.rect_of("track:vis:track-v2").unwrap();
+        let lock_r = renderer.hits.rect_of("track:lock:track-v2").unwrap();
+        let add_r = renderer.hits.rect_of("track:add:track-v2").unwrap();
+        assert!(name_r.x + name_r.w <= vis_r.x + 0.5);
+        assert!(vis_r.x + vis_r.w <= lock_r.x + 0.5);
+        assert!(lock_r.x + lock_r.w <= add_r.x + 0.5);
+
+        // 3. Track Lock blocks Cut tool edits, unlocking allows Cut split cleanly.
+        let mut click_lock = InputState::new();
+        click_lock.mouse_pos = [lock_r.x + 10.0, lock_r.y + 10.0];
+        click_lock.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut click_lock, 960.0, 600.0, 1.0);
+        assert!(st_c.manifest.tracks.iter().find(|t| t.id == "track-v2").unwrap().locked);
+
+        let clips_before = st_c.manifest.clips.len();
+        st_c.active_tool = anakot_core::TimelineTool::Cut;
+        let clip_r = renderer.hits.rect_of("clip:clip-scene-1").unwrap();
+        let mut try_cut = InputState::new();
+        try_cut.mouse_pos = [clip_r.x + clip_r.w * 0.5, clip_r.y + clip_r.h * 0.5];
+        try_cut.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut try_cut, 960.0, 600.0, 1.0);
+        assert_eq!(st_c.manifest.clips.len(), clips_before, "locked track must block Cut tool");
+
+        // Unlock & Cut succeeds!
+        let mut unlock_click = InputState::new();
+        unlock_click.mouse_pos = [lock_r.x + 10.0, lock_r.y + 10.0];
+        unlock_click.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut unlock_click, 960.0, 600.0, 1.0);
+        let mut cut_now = InputState::new();
+        cut_now.mouse_pos = [clip_r.x + clip_r.w * 0.5, clip_r.y + clip_r.h * 0.5];
+        cut_now.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut cut_now, 960.0, 600.0, 1.0);
+        assert_eq!(st_c.manifest.clips.len(), clips_before + 1, "unlocked Cut tool must split clip");
+
+        // 4. Zoom action bar & draggable Horizontal Scrollbar work cleanly.
+        let zoom_in = renderer.hits.rect_of("timeline:zoom_in").unwrap();
+        let pps0 = st_c.pixels_per_sec;
+        let mut click_zi = InputState::new();
+        click_zi.mouse_pos = [zoom_in.x + 8.0, zoom_in.y + 8.0];
+        click_zi.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut click_zi, 960.0, 600.0, 1.0);
+        assert!(st_c.pixels_per_sec > pps0);
+
+        let htrack = renderer.hits.rect_of("timeline:hscroll_track").unwrap();
+        let mut click_hs = InputState::new();
+        click_hs.mouse_pos = [htrack.x + htrack.w * 0.85, htrack.y + htrack.h * 0.5];
+        click_hs.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut click_hs, 960.0, 600.0, 1.0);
+        assert!(st_c.scroll_x_sec > 0.1, "horizontal scrollbar click/drag must scroll timeline");
     }
 }

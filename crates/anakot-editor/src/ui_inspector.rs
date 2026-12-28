@@ -1551,7 +1551,139 @@ fn render_media_bin_tab(
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> f32 {
+    // 1. Folder Breadcrumb + `+ Folder` button row
+    let add_folder_w = 78.0;
+    let active_folder = state
+        .active_media_folder_id
+        .as_deref()
+        .and_then(|fid| state.media_folders.iter().find(|f| f.id == fid))
+        .cloned();
+
+    let crumb_w = (w - add_folder_w - 6.0).max(60.0);
+    if let Some(folder) = &active_folder {
+        // Clickable "All Media" back link + "/ <Folder>"
+        let back_r = UiRect::new(x, y, 64.0_f32.min(crumb_w * 0.55), 24.0);
+        hits.register("inspector:media_breadcrumb_root", back_r, 6);
+        let bhov = back_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        if bhov {
+            ui.push_rounded_rect(back_r, BG_INPUT_HOVER, 5.0, [0.0; 4], 0.0);
+        }
+        text.draw_label(
+            ui,
+            UiRect::new(back_r.x + 2.0, back_r.y, back_r.w - 4.0, back_r.h),
+            "All Media",
+            TextStyle::ui(11.0, if bhov { ACCENT_CRIMSON_BRIGHT } else { TEXT_SECONDARY }),
+        );
+        if bhov && input.mouse_pressed {
+            state.active_media_folder_id = None;
+            state.moving_media_item_idx = None;
+        }
+        text.draw_label(
+            ui,
+            UiRect::new(
+                back_r.x + back_r.w,
+                y,
+                (crumb_w - back_r.w).max(20.0),
+                24.0,
+            ),
+            &format!("/ {}", folder.name),
+            TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        );
+    } else {
+        text.draw_label(
+            ui,
+            UiRect::new(x, y, crumb_w, 24.0),
+            "All Media",
+            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+        );
+    }
+
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:media_add_folder",
+        UiRect::new(x + w - add_folder_w, y, add_folder_w, 24.0),
+        "Folder",
+        Some(Icon::FolderPlus),
+        if state.creating_media_folder {
+            ButtonTone::Crimson
+        } else {
+            ButtonTone::CrimsonOutline
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.creating_media_folder = !state.creating_media_folder;
+        if state.creating_media_folder {
+            state.new_folder_name_edit.clear();
+            input.focus("inspector:new_folder_input");
+        }
+    }
+    y += 30.0;
+
+    // 2. Inline new-folder creation row
+    if state.creating_media_folder {
+        let inp_w = (w - 76.0).max(60.0);
+        let res = draw_text_input(
+            ui,
+            text,
+            hits,
+            input,
+            "inspector:new_folder_input",
+            UiRect::new(x, y, inp_w, 26.0),
+            &mut state.new_folder_name_edit,
+            "New folder name…",
+            false,
+            state.time_sec,
+            6,
+        );
+        let confirm = draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "inspector:new_folder_confirm",
+            UiRect::new(x + inp_w + 4.0, y, 46.0, 26.0),
+            "Add",
+            None,
+            ButtonTone::Crimson,
+            6.0,
+            6,
+        );
+        let cancel = draw_icon_button(
+            ui,
+            hits,
+            input,
+            "inspector:new_folder_cancel",
+            UiRect::new(x + inp_w + 54.0, y, 22.0, 26.0),
+            Icon::Close,
+            ButtonTone::Subtle,
+            6,
+        );
+        if res.cancelled || cancel.clicked {
+            state.creating_media_folder = false;
+            state.new_folder_name_edit.clear();
+        } else if res.submitted || confirm.clicked {
+            let name = state.new_folder_name_edit.text.clone();
+            if state.create_media_bin_folder(&name).is_some() {
+                state.creating_media_folder = false;
+                state.new_folder_name_edit.clear();
+            }
+        }
+        y += 32.0;
+    }
+
+    // 3. Quick file import row (imports directly into active folder if one is open!)
     let imp_w = (w - 64.0).max(60.0);
+    let import_placeholder = if let Some(f) = &active_folder {
+        format!("Import into {}…", f.name)
+    } else {
+        "Path to video/audio…".to_string()
+    };
     let imp_res = draw_text_input(
         ui,
         text,
@@ -1560,7 +1692,7 @@ fn render_media_bin_tab(
         "inspector:media_import_input",
         UiRect::new(x, y, imp_w, 28.0),
         &mut state.media_path_edit,
-        "Path to video/audio…",
+        &import_placeholder,
         false,
         state.time_sec,
         6,
@@ -1584,59 +1716,231 @@ fn render_media_bin_tab(
     }
     y += 36.0;
 
-    let items = state.media_bin.clone();
-    for (idx, item) in items.iter().enumerate() {
-        let card = UiRect::new(x, y, w, 34.0);
-        hits.register(format!("inspector:bin:{idx}"), card, 6);
-        let hov = card.contains(input.mouse_pos[0], input.mouse_pos[1]);
-        ui.push_rounded_rect(
-            card,
-            if hov { BG_INPUT_HOVER } else { BG_CARD },
-            RADIUS_CLIP,
-            if hov { BORDER } else { BORDER_SUBTLE },
-            1.0,
-        );
-        let accent = if item.kind == TrackKind::Audio {
-            TRACK_AUDIO
-        } else {
-            TRACK_VIDEO
-        };
-        ui.push_rounded_rect(
-            UiRect::new(card.x + 6.0, card.y + 8.0, 4.0, 18.0),
-            accent,
-            2.0,
-            [0.0; 4],
-            0.0,
-        );
-        text.draw_label(
-            ui,
-            UiRect::new(card.x + 16.0, card.y + 2.0, card.w - 48.0, 18.0),
-            &item.name,
-            TextStyle::ui(11.5, TEXT_PRIMARY),
-        );
-        text.draw_label(
-            ui,
-            UiRect::new(card.x + 16.0, card.y + 18.0, card.w - 48.0, 14.0),
-            &format!("{:.1}s · click to insert", item.duration),
-            TextStyle::ui(10.0, TEXT_MUTED),
-        );
-        draw_icon(
-            ui,
-            Icon::Plus,
-            UiRect::new(card.x + card.w - 24.0, card.y + 10.0, 14.0, 14.0),
-            if hov {
-                ACCENT_CRIMSON_BRIGHT
-            } else {
-                TEXT_SECONDARY
-            },
-        );
-        if hov && input.mouse_pressed {
-            state.insert_media_bin_item(item);
+    // 4. Collapsible Folder List (shown at Root / All Media)
+    let folders_snapshot = state.media_folders.clone();
+    let items_snapshot = state.media_bin.clone();
+    if active_folder.is_none() && !folders_snapshot.is_empty() {
+        let mut toggle_collapse_id: Option<String> = None;
+        let mut open_folder_id: Option<String> = None;
+        let mut start_rename_folder: Option<(String, String)> = None;
+        let mut delete_folder_id: Option<String> = None;
+
+        for folder in &folders_snapshot {
+            let count = items_snapshot
+                .iter()
+                .filter(|it| it.folder_id.as_deref() == Some(folder.id.as_str()))
+                .count();
+            let is_renaming =
+                state.renaming_media_folder_id.as_deref() == Some(folder.id.as_str());
+
+            if is_renaming {
+                let ren_w = (w - 50.0).max(60.0);
+                let res = draw_text_input(
+                    ui,
+                    text,
+                    hits,
+                    input,
+                    "inspector:rename_folder_input",
+                    UiRect::new(x, y, ren_w, 26.0),
+                    &mut state.rename_folder_edit,
+                    "Folder name…",
+                    false,
+                    state.time_sec,
+                    6,
+                );
+                let save = draw_icon_button(
+                    ui,
+                    hits,
+                    input,
+                    "inspector:rename_folder_save",
+                    UiRect::new(x + ren_w + 4.0, y, 22.0, 26.0),
+                    Icon::Check,
+                    ButtonTone::Crimson,
+                    6,
+                );
+                let cancel = draw_icon_button(
+                    ui,
+                    hits,
+                    input,
+                    "inspector:rename_folder_cancel",
+                    UiRect::new(x + ren_w + 28.0, y, 22.0, 26.0),
+                    Icon::Close,
+                    ButtonTone::Subtle,
+                    6,
+                );
+                if res.cancelled || cancel.clicked {
+                    state.renaming_media_folder_id = None;
+                } else if res.submitted || save.clicked {
+                    let next_name = state.rename_folder_edit.text.clone();
+                    if state.rename_media_bin_folder(&folder.id, &next_name) {
+                        state.renaming_media_folder_id = None;
+                    }
+                }
+                y += 30.0;
+                continue;
+            }
+
+            let row = UiRect::new(x, y, w, 28.0);
+            ui.push_rounded_rect(row, BG_ELEVATED, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
+
+            // Collapse chevron
+            let chev_r = UiRect::new(row.x + 4.0, row.y + 5.0, 18.0, 18.0);
+            hits.register(format!("inspector:folder_toggle:{}", folder.id), chev_r, 6);
+            let chev_hov = chev_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            draw_icon(
+                ui,
+                if folder.collapsed {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                },
+                UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
+                if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            );
+            if chev_hov && input.mouse_pressed {
+                toggle_collapse_id = Some(folder.id.clone());
+            }
+
+            // Clickable folder icon + label (opens folder view)
+            let open_r = UiRect::new(row.x + 24.0, row.y, (row.w - 72.0).max(40.0), row.h);
+            hits.register(format!("inspector:folder_open:{}", folder.id), open_r, 6);
+            let open_hov = open_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            draw_icon(
+                ui,
+                Icon::Folder,
+                UiRect::new(open_r.x + 2.0, open_r.y + 7.0, 14.0, 14.0),
+                if open_hov {
+                    ACCENT_CRIMSON_BRIGHT
+                } else {
+                    TRACK_OVERLAY
+                },
+            );
+            text.draw_label(
+                ui,
+                UiRect::new(open_r.x + 20.0, open_r.y, (open_r.w - 22.0).max(20.0), open_r.h),
+                &format!("{} ({count})", folder.name),
+                TextStyle::ui_bold(11.0, if open_hov { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+            );
+            if open_hov && input.mouse_pressed {
+                open_folder_id = Some(folder.id.clone());
+            }
+
+            // Rename & Delete icon buttons
+            if draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:folder_rename_btn:{}", folder.id),
+                UiRect::new(row.x + row.w - 46.0, row.y + 4.0, 20.0, 20.0),
+                Icon::Sliders,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+            {
+                start_rename_folder = Some((folder.id.clone(), folder.name.clone()));
+            }
+            if draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:folder_delete:{}", folder.id),
+                UiRect::new(row.x + row.w - 24.0, row.y + 4.0, 20.0, 20.0),
+                Icon::Trash,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+            {
+                delete_folder_id = Some(folder.id.clone());
+            }
+            y += 32.0;
+
+            // Show nested items indented when folder is expanded
+            if !folder.collapsed {
+                for (idx, item) in items_snapshot.iter().enumerate() {
+                    if item.folder_id.as_deref() != Some(folder.id.as_str()) {
+                        continue;
+                    }
+                    y = render_media_bin_item_row(
+                        state,
+                        idx,
+                        item,
+                        &folders_snapshot,
+                        x + 12.0,
+                        y,
+                        (w - 12.0).max(70.0),
+                        ui,
+                        text,
+                        hits,
+                        input,
+                    );
+                }
+            }
         }
-        y += 38.0;
+
+        if let Some(fid) = toggle_collapse_id {
+            if let Some(f) = state.media_folders.iter_mut().find(|f| f.id == fid) {
+                f.collapsed = !f.collapsed;
+            }
+        }
+        if let Some(fid) = open_folder_id {
+            state.active_media_folder_id = Some(fid);
+            state.moving_media_item_idx = None;
+        }
+        if let Some((fid, cur_name)) = start_rename_folder {
+            state.renaming_media_folder_id = Some(fid);
+            state.rename_folder_edit.set_text(&cur_name);
+            input.focus("inspector:rename_folder_input");
+        }
+        if let Some(fid) = delete_folder_id {
+            state.delete_media_bin_folder(&fid);
+        }
+        y += 4.0;
     }
 
-    // Gemini 3.8 TTS Voiceover trigger
+    // 5. Media items list (root items in All Media, or items belonging to active folder)
+    let mut visible_count = 0usize;
+    for (idx, item) in items_snapshot.iter().enumerate() {
+        let matches_view = match &state.active_media_folder_id {
+            Some(fid) => item.folder_id.as_deref() == Some(fid.as_str()),
+            None => item.folder_id.is_none(),
+        };
+        if !matches_view {
+            continue;
+        }
+        visible_count += 1;
+        y = render_media_bin_item_row(
+            state,
+            idx,
+            item,
+            &folders_snapshot,
+            x,
+            y,
+            w,
+            ui,
+            text,
+            hits,
+            input,
+        );
+    }
+    if visible_count == 0 && (active_folder.is_some() || folders_snapshot.is_empty()) {
+        let empty_r = UiRect::new(x, y, w, 34.0);
+        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
+        text.draw_label(
+            ui,
+            empty_r,
+            if active_folder.is_some() {
+                "Folder is empty · Import or move items here"
+            } else {
+                "No media yet · Import a clip above"
+            },
+            TextStyle::ui(10.5, TEXT_MUTED).with_align(TextAlign::Center),
+        );
+        y += 40.0;
+    }
+
+    // 6. Gemini 3.8 TTS Voiceover trigger
     y += 6.0;
     ui.push_line([x, y], [x + w, y], 1.0, BORDER_SUBTLE);
     y += 10.0;
@@ -1698,6 +2002,167 @@ fn render_media_bin_tab(
         y += 20.0;
     }
     y + 8.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_media_bin_item_row(
+    state: &mut EditorState,
+    idx: usize,
+    item: &crate::state::MediaBinItem,
+    folders: &[crate::state::MediaBinFolder],
+    x: f32,
+    mut y: f32,
+    w: f32,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let card = UiRect::new(x, y, w, 34.0);
+    let has_folders = !folders.is_empty();
+    let move_btn_w = if has_folders { 22.0 } else { 0.0 };
+    let insert_r = UiRect::new(card.x, card.y, (card.w - move_btn_w - 4.0).max(40.0), card.h);
+    hits.register(format!("inspector:bin:{idx}"), insert_r, 6);
+    let hov = insert_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    ui.push_rounded_rect(
+        card,
+        if hov { BG_INPUT_HOVER } else { BG_CARD },
+        RADIUS_CLIP,
+        if hov { BORDER } else { BORDER_SUBTLE },
+        1.0,
+    );
+    let accent = if item.kind == TrackKind::Audio {
+        TRACK_AUDIO
+    } else {
+        TRACK_VIDEO
+    };
+    ui.push_rounded_rect(
+        UiRect::new(card.x + 6.0, card.y + 8.0, 4.0, 18.0),
+        accent,
+        2.0,
+        [0.0; 4],
+        0.0,
+    );
+    let label_w = (card.w - 46.0 - move_btn_w).max(40.0);
+    text.draw_label(
+        ui,
+        UiRect::new(card.x + 16.0, card.y + 2.0, label_w, 18.0),
+        &item.name,
+        TextStyle::ui(11.5, TEXT_PRIMARY),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(card.x + 16.0, card.y + 18.0, label_w, 14.0),
+        &format!("{:.1}s · click to insert", item.duration),
+        TextStyle::ui(10.0, TEXT_MUTED),
+    );
+    draw_icon(
+        ui,
+        Icon::Plus,
+        UiRect::new(
+            card.x + card.w - 22.0 - move_btn_w,
+            card.y + 10.0,
+            13.0,
+            13.0,
+        ),
+        if hov {
+            ACCENT_CRIMSON_BRIGHT
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    if hov && input.mouse_pressed {
+        state.insert_media_bin_item(item);
+    }
+
+    if has_folders {
+        let is_moving = state.moving_media_item_idx == Some(idx);
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("inspector:bin_move:{idx}"),
+            UiRect::new(card.x + card.w - 24.0, card.y + 7.0, 20.0, 20.0),
+            Icon::Folder,
+            if is_moving {
+                ButtonTone::CrimsonOutline
+            } else {
+                ButtonTone::Subtle
+            },
+            7,
+        )
+        .clicked
+        {
+            state.moving_media_item_idx = if is_moving { None } else { Some(idx) };
+        }
+    }
+    y += 38.0;
+
+    // Inline folder-assignment pill bar when user clicked the move-to-folder icon
+    if state.moving_media_item_idx == Some(idx) && has_folders {
+        let mut px = x + 4.0;
+        let row_h = 22.0;
+        let in_root = item.folder_id.is_none();
+        let root_w = 46.0;
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            &format!("inspector:bin_assign:{idx}:root"),
+            UiRect::new(px, y, root_w, row_h),
+            "Root",
+            None,
+            if in_root {
+                ButtonTone::CrimsonOutline
+            } else {
+                ButtonTone::Filled
+            },
+            5.0,
+            7,
+        )
+        .clicked
+        {
+            state.move_media_bin_item_to_folder(idx, None);
+            state.moving_media_item_idx = None;
+        }
+        px += root_w + 4.0;
+
+        for folder in folders {
+            let bw = (folder.name.len() as f32 * 6.5 + 14.0).clamp(44.0, 110.0);
+            if px + bw > x + w + 1.0 {
+                px = x + 4.0;
+                y += row_h + 4.0;
+            }
+            let active = item.folder_id.as_deref() == Some(folder.id.as_str());
+            if draw_text_button(
+                ui,
+                text,
+                hits,
+                input,
+                &format!("inspector:bin_assign:{idx}:{}", folder.id),
+                UiRect::new(px, y, bw, row_h),
+                &folder.name,
+                None,
+                if active {
+                    ButtonTone::CrimsonOutline
+                } else {
+                    ButtonTone::Filled
+                },
+                5.0,
+                7,
+            )
+            .clicked
+            {
+                state.move_media_bin_item_to_folder(idx, Some(folder.id.clone()));
+                state.moving_media_item_idx = None;
+            }
+            px += bw + 4.0;
+        }
+        y += row_h + 8.0;
+    }
+
+    y
 }
 
 // ---------------------------------------------------------------------------
@@ -3746,46 +4211,33 @@ fn draw_keyframeable_clip_slider(
     input: &mut InputState,
 ) -> f32 {
     let label_x = if let Some(path) = kf_path {
-        let kf_r = UiRect::new(x, y + 1.0, 16.0, 16.0);
-        let active_kf = has_keyframe_at(clip, path, local_t);
-        draw_keyframe_diamond_btn(
+        draw_stopwatch_keyframe_controls(
+            state,
+            clip,
+            path,
+            local_t,
+            value as f64,
+            x,
+            y,
+            scroll_view,
             ui,
             hits,
             input,
-            &format!("inspector:kf:{path}"),
-            kf_r,
-            scroll_view,
-            active_kf,
-            || {
-                let mut next = state.manifest.clone();
-                if toggle_property_keyframe(
-                    &mut next,
-                    &clip.id,
-                    path,
-                    local_t,
-                    value as f64,
-                    EasingType::EaseInOut,
-                )
-                .is_ok()
-                {
-                    state.commit_manifest(next);
-                }
-            },
-        );
-        x + 20.0
+        )
     } else {
         x
     };
 
+    let val_w = 58.0;
     text.draw_label(
         ui,
-        UiRect::new(label_x, y, (w - 64.0).max(40.0), 18.0),
+        UiRect::new(label_x, y, (x + w - val_w - label_x).max(32.0), 18.0),
         label,
         TextStyle::ui(11.0, TEXT_SECONDARY),
     );
     text.draw_label(
         ui,
-        UiRect::new(x + w - 64.0, y, 64.0, 18.0),
+        UiRect::new(x + w - val_w, y, val_w, 18.0),
         formatted,
         TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
     );
@@ -3991,6 +4443,230 @@ fn apply_clip_float_prop(
     }
 }
 
+fn property_keyframes<'a>(clip: &'a Clip, path: &str) -> Option<&'a [anakot_core::Keyframe]> {
+    if let Some(rest) = path.strip_prefix("modifier.") {
+        if let Some((mod_id, param_key)) = rest.split_once('.') {
+            if let Some(vm) = clip.visual_modifiers.iter().find(|m| m.id == mod_id) {
+                return vm.keyframes.get(param_key).map(Vec::as_slice);
+            }
+            if let Some(am) = clip.audio_modifiers.iter().find(|m| m.id == mod_id) {
+                return am.keyframes.get(param_key).map(Vec::as_slice);
+            }
+            return None;
+        }
+    }
+    clip.keyframes
+        .as_ref()
+        .and_then(|map| map.get(path))
+        .map(Vec::as_slice)
+}
+
+fn disable_property_animation(
+    manifest: &mut anakot_core::ProjectManifest,
+    clip_id: &str,
+    path: &str,
+    preserved_value: f64,
+) {
+    let Some(c) = manifest.clips.iter_mut().find(|c| c.id == clip_id) else {
+        return;
+    };
+    if let Some(rest) = path.strip_prefix("modifier.") {
+        if let Some((mod_id, param_key)) = rest.split_once('.') {
+            if let Some(vm) = c.visual_modifiers.iter_mut().find(|m| m.id == mod_id) {
+                vm.effect.set_param_f32(param_key, preserved_value as f32);
+                vm.keyframes.remove(param_key);
+                return;
+            }
+            if let Some(am) = c.audio_modifiers.iter_mut().find(|m| m.id == mod_id) {
+                am.effect.set_param_f32(param_key, preserved_value as f32);
+                am.keyframes.remove(param_key);
+                return;
+            }
+        }
+    }
+    // Preserve current evaluated value into static base property before clearing keyframes.
+    match path {
+        "transform.x" => c.transform.x = preserved_value,
+        "transform.y" => c.transform.y = preserved_value,
+        "transform.scale" => c.transform.scale = preserved_value,
+        "transform.scaleX" | "transform.scale_x" => {
+            c.transform.scale_x = Some(preserved_value);
+            c.transform.scale = preserved_value;
+        }
+        "transform.scaleY" | "transform.scale_y" => {
+            c.transform.scale_y = Some(preserved_value);
+        }
+        "transform.rotation" => c.transform.rotation = preserved_value,
+        "transform.opacity" => c.transform.opacity = preserved_value.clamp(0.0, 1.0),
+        "volume" => c.volume = preserved_value.clamp(0.0, 2.0),
+        "pan" => c.pan = Some(preserved_value.clamp(-1.0, 1.0)),
+        _ => {}
+    }
+    if let Some(map) = c.keyframes.as_mut() {
+        map.remove(path);
+        if map.is_empty() {
+            c.keyframes = None;
+        }
+    }
+}
+
+/// After Effects / Shrimply Stopwatch (`⏱`) + `< ◆ >` keyframe navigation strip.
+/// Returns the X coordinate immediately after the controls where the property label starts.
+#[allow(clippy::too_many_arguments)]
+fn draw_stopwatch_keyframe_controls(
+    state: &mut EditorState,
+    clip: &Clip,
+    path: &str,
+    local_t: f64,
+    current_value: f64,
+    x: f32,
+    y: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) -> f32 {
+    const EPS_TIME: f64 = 0.005;
+    let kfs = property_keyframes(clip, path).unwrap_or(&[]);
+    let track_active = !kfs.is_empty();
+    let on_kf = has_keyframe_at(clip, path, local_t);
+    let prev_t = kfs
+        .iter()
+        .rev()
+        .find(|k| k.time < local_t - EPS_TIME)
+        .map(|k| k.time);
+    let next_t = kfs
+        .iter()
+        .find(|k| k.time > local_t + EPS_TIME)
+        .map(|k| k.time);
+
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
+    // 1. Stopwatch toggle (`⏱`): OFF -> inserts initial keyframe; ON -> clears keyframes preserving value
+    let sw_r = UiRect::new(x, y, 17.0, 17.0);
+    hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
+    let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if track_active {
+        ui.push_rounded_rect(sw_r, ACCENT_CRIMSON_SOFT, 4.0, ACCENT_CRIMSON, 1.0);
+    } else if sw_hov {
+        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 4.0, BORDER, 1.0);
+    }
+    draw_icon(
+        ui,
+        Icon::Stopwatch,
+        UiRect::new(sw_r.x + 2.0, sw_r.y + 2.0, 13.0, 13.0),
+        if track_active {
+            ACCENT_CRIMSON_BRIGHT
+        } else if sw_hov {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        },
+    );
+    if sw_hov && input.mouse_pressed {
+        let mut next = state.manifest.clone();
+        if track_active {
+            disable_property_animation(&mut next, &clip.id, path, current_value);
+        } else {
+            let _ = toggle_property_keyframe(
+                &mut next,
+                &clip.id,
+                path,
+                local_t,
+                current_value,
+                EasingType::EaseInOut,
+            );
+        }
+        state.commit_manifest(next);
+    }
+
+    if !track_active {
+        return x + 21.0;
+    }
+
+    // 2. When Stopwatch is ON, show compact `< ◆ >` controls right beside the stopwatch!
+    let mut cx = x + 19.0;
+
+    // `<` jump to previous keyframe
+    let prev_r = UiRect::new(cx, y + 1.0, 12.0, 15.0);
+    hits.register(format!("inspector:kf_prev:{path}"), prev_r, 7);
+    let prev_hov = in_scroll && prev_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    draw_icon(
+        ui,
+        Icon::ChevronLeft,
+        UiRect::new(prev_r.x + 1.0, prev_r.y + 2.0, 10.0, 10.0),
+        if prev_t.is_some() {
+            if prev_hov {
+                ACCENT_CRIMSON_BRIGHT
+            } else {
+                TEXT_PRIMARY
+            }
+        } else {
+            theme::with_alpha(TEXT_MUTED, 0.38)
+        },
+    );
+    if prev_hov && input.mouse_pressed {
+        if let Some(pt) = prev_t {
+            state.playhead_sec = (clip.timeline_start + pt).max(0.0);
+        }
+    }
+    cx += 12.0;
+
+    // `◆` toggle/add/remove keyframe at current playhead (lit crimson when on a keyframe)
+    let dia_r = UiRect::new(cx, y + 1.0, 14.0, 15.0);
+    draw_keyframe_diamond_btn(
+        ui,
+        hits,
+        input,
+        &format!("inspector:kf:{path}"),
+        dia_r,
+        scroll_view,
+        on_kf,
+        || {
+            let mut next = state.manifest.clone();
+            if toggle_property_keyframe(
+                &mut next,
+                &clip.id,
+                path,
+                local_t,
+                current_value,
+                EasingType::EaseInOut,
+            )
+            .is_ok()
+            {
+                state.commit_manifest(next);
+            }
+        },
+    );
+    cx += 14.0;
+
+    // `>` jump to next keyframe
+    let next_r = UiRect::new(cx, y + 1.0, 12.0, 15.0);
+    hits.register(format!("inspector:kf_next:{path}"), next_r, 7);
+    let next_hov = in_scroll && next_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    draw_icon(
+        ui,
+        Icon::ChevronRight,
+        UiRect::new(next_r.x + 1.0, next_r.y + 2.0, 10.0, 10.0),
+        if next_t.is_some() {
+            if next_hov {
+                ACCENT_CRIMSON_BRIGHT
+            } else {
+                TEXT_PRIMARY
+            }
+        } else {
+            theme::with_alpha(TEXT_MUTED, 0.38)
+        },
+    );
+    if next_hov && input.mouse_pressed {
+        if let Some(nt) = next_t {
+            state.playhead_sec = (clip.timeline_start + nt).max(0.0);
+        }
+    }
+
+    cx + 15.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_keyframe_diamond_btn<F: FnOnce()>(
     ui: &mut UiBatchRenderer,
@@ -4061,38 +4737,27 @@ fn render_modifier_param_control(
     match spec.kind {
         ModifierParamKind::Slider { min, max, .. } => {
             let kf_path = format!("modifier.{mod_id}.{}", spec.key);
-            let active_kf = has_keyframe_at(clip, &kf_path, local_t);
             let eff_val = evaluate_clip_property_at(clip, &kf_path, local_t)
                 .map(|v| v as f32)
                 .unwrap_or(spec.value);
-            draw_keyframe_diamond_btn(
+            let label_x = draw_stopwatch_keyframe_controls(
+                state,
+                clip,
+                &kf_path,
+                local_t,
+                eff_val as f64,
+                x,
+                y,
+                scroll_view,
                 ui,
                 hits,
                 input,
-                &format!("inspector:kf:{kf_path}"),
-                UiRect::new(x, y + 1.0, 15.0, 15.0),
-                scroll_view,
-                active_kf,
-                || {
-                    let mut next = state.manifest.clone();
-                    if toggle_property_keyframe(
-                        &mut next,
-                        &clip.id,
-                        &kf_path,
-                        local_t,
-                        eff_val as f64,
-                        EasingType::EaseInOut,
-                    )
-                    .is_ok()
-                    {
-                        state.commit_manifest(next);
-                    }
-                },
             );
 
+            let val_w = 56.0;
             text.draw_label(
                 ui,
-                UiRect::new(x + 19.0, y, (w - 84.0).max(40.0), 17.0),
+                UiRect::new(label_x, y, (x + w - val_w - label_x).max(32.0), 17.0),
                 spec.label,
                 TextStyle::ui(10.5, TEXT_SECONDARY),
             );
@@ -4103,7 +4768,7 @@ fn render_modifier_param_control(
             };
             text.draw_label(
                 ui,
-                UiRect::new(x + w - 65.0, y, 65.0, 17.0),
+                UiRect::new(x + w - val_w, y, val_w, 17.0),
                 &val_str,
                 TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Right),
             );

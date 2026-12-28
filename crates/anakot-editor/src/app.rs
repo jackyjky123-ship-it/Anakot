@@ -154,6 +154,9 @@ impl AnakotApp {
                                 self.state.layout_cfg.fullscreen_preview =
                                     !self.state.layout_cfg.fullscreen_preview;
                             }
+                            "k" if mods.shift => {
+                                self.state.show_keyframes = !self.state.show_keyframes;
+                            }
                             "k" => self.state.is_playing = !self.state.is_playing,
                             "j" => {
                                 self.state.playback_speed = 0.5;

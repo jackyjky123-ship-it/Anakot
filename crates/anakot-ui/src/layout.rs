@@ -3,7 +3,8 @@
 
 use crate::theme::{
     HEADER_HEIGHT, PREVIEW_RAIL_WIDTH, RULER_HEIGHT, SPLITTER_THICKNESS, STEREO_METER_WIDTH,
-    TIMELINE_TOOL_RAIL_WIDTH, TRACK_HEADER_WIDTH, TRANSPORT_HEIGHT,
+    TIMELINE_ACTION_BAR_HEIGHT, TIMELINE_HSCROLL_HEIGHT, TIMELINE_TOOL_RAIL_WIDTH,
+    TRACK_HEADER_WIDTH, TRANSPORT_HEIGHT,
 };
 use anakot_gpu::UiRect;
 use taffy::prelude::*;
@@ -50,10 +51,12 @@ pub struct StudioLayout {
     pub ai_panel: Option<UiRect>,
     pub timeline_splitter: Option<UiRect>,
     pub timeline: Option<UiRect>,
+    pub timeline_action_bar: Option<UiRect>,
     pub timeline_tool_rail: Option<UiRect>,
     pub timeline_headers: Option<UiRect>,
     pub timeline_ruler: Option<UiRect>,
     pub timeline_tracks: Option<UiRect>,
+    pub timeline_hscroll: Option<UiRect>,
     pub stereo_meter: Option<UiRect>,
 }
 
@@ -274,28 +277,42 @@ pub fn compute_studio_layout(
     );
     let preview_stage = fit_aspect_rect(preview_canvas, stage_aspect, 18.0);
 
-    // Bottom timeline sub-layout: tool rail | track headers | ruler+lanes | stereo dB meter.
-    let (timeline_tool_rail, timeline_headers, timeline_ruler, timeline_tracks, stereo_meter) =
-        if let Some(tl) = timeline {
-            let tool_w = TIMELINE_TOOL_RAIL_WIDTH;
-            let header_w = TRACK_HEADER_WIDTH.min((tl.w * 0.22).max(112.0));
-            let meter_w = STEREO_METER_WIDTH;
-            let lanes_x = tl.x + tool_w + header_w;
-            let lanes_w = (tl.w - tool_w - header_w - meter_w).max(60.0);
-            let ruler_h = RULER_HEIGHT;
-            let tracks_y = tl.y + ruler_h;
-            let tracks_h = (tl.h - ruler_h).max(1.0);
+    // Bottom timeline sub-layout: tool rail | action bar + (track headers | ruler+lanes+hscroll) | stereo dB meter.
+    let (
+        timeline_action_bar,
+        timeline_tool_rail,
+        timeline_headers,
+        timeline_ruler,
+        timeline_tracks,
+        timeline_hscroll,
+        stereo_meter,
+    ) = if let Some(tl) = timeline {
+        let tool_w = TIMELINE_TOOL_RAIL_WIDTH;
+        let meter_w = STEREO_METER_WIDTH;
+        let middle_w = (tl.w - tool_w - meter_w).max(160.0);
+        let header_w = TRACK_HEADER_WIDTH.min((middle_w * 0.26).clamp(132.0, 172.0));
+        let lanes_x = tl.x + tool_w + header_w;
+        let lanes_w = (middle_w - header_w).max(60.0);
+        let action_h = TIMELINE_ACTION_BAR_HEIGHT;
+        let ruler_h = RULER_HEIGHT;
+        let hscroll_h = TIMELINE_HSCROLL_HEIGHT;
+        let ruler_y = tl.y + action_h;
+        let tracks_y = ruler_y + ruler_h;
+        let tracks_h = (tl.h - action_h - ruler_h - hscroll_h).max(24.0);
+        let hscroll_y = tracks_y + tracks_h;
 
-            (
-                Some(UiRect::new(tl.x, tl.y, tool_w, tl.h)),
-                Some(UiRect::new(tl.x + tool_w, tracks_y, header_w, tracks_h)),
-                Some(UiRect::new(lanes_x, tl.y, lanes_w, ruler_h)),
-                Some(UiRect::new(lanes_x, tracks_y, lanes_w, tracks_h)),
-                Some(UiRect::new(tl.x + tl.w - meter_w, tl.y, meter_w, tl.h)),
-            )
-        } else {
-            (None, None, None, None, None)
-        };
+        (
+            Some(UiRect::new(tl.x + tool_w, tl.y, middle_w, action_h)),
+            Some(UiRect::new(tl.x, tl.y, tool_w, tl.h)),
+            Some(UiRect::new(tl.x + tool_w, tracks_y, header_w, tracks_h + hscroll_h)),
+            Some(UiRect::new(lanes_x, ruler_y, lanes_w, ruler_h)),
+            Some(UiRect::new(lanes_x, tracks_y, lanes_w, tracks_h)),
+            Some(UiRect::new(lanes_x, hscroll_y, lanes_w, hscroll_h)),
+            Some(UiRect::new(tl.x + tl.w - meter_w, tl.y, meter_w, tl.h)),
+        )
+    } else {
+        (None, None, None, None, None, None, None)
+    };
 
     StudioLayout {
         window,
@@ -311,10 +328,12 @@ pub fn compute_studio_layout(
         ai_panel,
         timeline_splitter,
         timeline,
+        timeline_action_bar,
         timeline_tool_rail,
         timeline_headers,
         timeline_ruler,
         timeline_tracks,
+        timeline_hscroll,
         stereo_meter,
     }
 }

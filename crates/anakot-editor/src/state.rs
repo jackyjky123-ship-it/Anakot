@@ -68,6 +68,14 @@ pub enum InspectorFloatProp {
     LineHeight,
 }
 
+/// User-created folder inside the Media Bin tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaBinFolder {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+}
+
 /// Media bin entry shown in the left Inspector -> Media Bin tab.
 #[derive(Debug, Clone)]
 pub struct MediaBinItem {
@@ -76,6 +84,7 @@ pub struct MediaBinItem {
     pub duration: f64,
     pub path: Option<String>,
     pub motion_scene: Option<String>,
+    pub folder_id: Option<String>,
 }
 
 /// Active pointer-captured drag interaction.
@@ -83,6 +92,11 @@ pub struct MediaBinItem {
 pub enum ActiveDrag {
     ScrubRuler,
     ScrubTransport,
+    TimelineHScroll {
+        start_mouse_x: f32,
+        initial_scroll_x: f64,
+        sec_per_px: f64,
+    },
     MoveClips {
         anchor_mouse_x: f32,
         initial_manifest: ProjectManifest,
@@ -219,6 +233,13 @@ pub struct EditorState {
     pub show_export_modal: bool,
     pub prev_focused_field: Option<String>,
     pub media_bin: Vec<MediaBinItem>,
+    pub media_folders: Vec<MediaBinFolder>,
+    pub active_media_folder_id: Option<String>,
+    pub creating_media_folder: bool,
+    pub new_folder_name_edit: TextEditState,
+    pub renaming_media_folder_id: Option<String>,
+    pub rename_folder_edit: TextEditState,
+    pub moving_media_item_idx: Option<usize>,
     pub tts_loading: bool,
     pub tts_status: Option<String>,
     tts_rx: Option<Receiver<TtsJobResult>>,
@@ -275,6 +296,7 @@ impl EditorState {
                         duration: clip.duration,
                         path: None,
                         motion_scene: Some(mpath.to_string()),
+                        folder_id: None,
                     });
                 }
                 if welcome_scenes.len() < 3 {
@@ -292,6 +314,7 @@ impl EditorState {
                         duration: clip.duration,
                         path: Some(spath.to_string()),
                         motion_scene: None,
+                        folder_id: None,
                     });
                 }
             } else if project_root.is_none() && clip.kind == TrackKind::Audio {
@@ -301,6 +324,7 @@ impl EditorState {
                     duration: clip.duration,
                     path: None,
                     motion_scene: None,
+                    folder_id: None,
                 });
             }
         }
@@ -316,6 +340,7 @@ impl EditorState {
                     duration: scene.duration.max(0.5),
                     path: None,
                     motion_scene: Some(rel_path.clone()),
+                    folder_id: None,
                 });
             }
         }
@@ -348,7 +373,7 @@ impl EditorState {
             toast: None,
             ai_pulse_clips: HashMap::new(),
             active_tool: TimelineTool::Pointer,
-            collision_mode: CollisionMode::Overwrite,
+            collision_mode: CollisionMode::Block,
             magnet_snap: true,
             show_keyframes: false,
             pixels_per_sec: 86.0,
@@ -393,6 +418,13 @@ impl EditorState {
             show_export_modal: false,
             prev_focused_field: None,
             media_bin,
+            media_folders: Vec::new(),
+            active_media_folder_id: None,
+            creating_media_folder: false,
+            new_folder_name_edit: TextEditState::new("", false),
+            renaming_media_folder_id: None,
+            rename_folder_edit: TextEditState::new("", false),
+            moving_media_item_idx: None,
             tts_loading: false,
             tts_status: None,
             tts_rx: None,
@@ -1150,6 +1182,7 @@ impl EditorState {
                     duration: meta.duration.max(1.0),
                     path: Some(meta.relative_path),
                     motion_scene: None,
+                    folder_id: self.active_media_folder_id.clone(),
                 };
                 self.media_bin.push(item.clone());
                 self.insert_media_bin_item(&item);
@@ -1159,6 +1192,97 @@ impl EditorState {
                 self.show_toast(format!("Import error: {err}"));
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Media Bin Folder CRUD & Item Organization
+    // -----------------------------------------------------------------------
+
+    /// Create a new Media Bin folder with a unique ID and return its ID.
+    pub fn create_media_bin_folder(&mut self, raw_name: &str) -> Option<String> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let existing: HashSet<&str> = self.media_folders.iter().map(|f| f.id.as_str()).collect();
+        let mut idx = self.media_folders.len() + 1;
+        let id = loop {
+            let cand = format!("folder-{idx}");
+            if !existing.contains(cand.as_str()) {
+                break cand;
+            }
+            idx += 1;
+        };
+        self.media_folders.push(MediaBinFolder {
+            id: id.clone(),
+            name: name.to_string(),
+            collapsed: false,
+        });
+        self.show_toast(format!("Created folder \"{name}\""));
+        Some(id)
+    }
+
+    /// Rename an existing Media Bin folder.
+    pub fn rename_media_bin_folder(&mut self, folder_id: &str, raw_name: &str) -> bool {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        if let Some(folder) = self.media_folders.iter_mut().find(|f| f.id == folder_id) {
+            folder.name = name.to_string();
+            self.show_toast(format!("Renamed folder → \"{name}\""));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Delete a Media Bin folder, moving any contained items safely back to root (`All Media`).
+    pub fn delete_media_bin_folder(&mut self, folder_id: &str) -> bool {
+        let before = self.media_folders.len();
+        self.media_folders.retain(|f| f.id != folder_id);
+        if self.media_folders.len() == before {
+            return false;
+        }
+        for item in &mut self.media_bin {
+            if item.folder_id.as_deref() == Some(folder_id) {
+                item.folder_id = None;
+            }
+        }
+        if self.active_media_folder_id.as_deref() == Some(folder_id) {
+            self.active_media_folder_id = None;
+        }
+        if self.renaming_media_folder_id.as_deref() == Some(folder_id) {
+            self.renaming_media_folder_id = None;
+        }
+        self.show_toast("Deleted folder (items moved to All Media)");
+        true
+    }
+
+    /// Move a Media Bin item by index into `folder_id` (`None` = root / All Media).
+    pub fn move_media_bin_item_to_folder(
+        &mut self,
+        item_idx: usize,
+        folder_id: Option<String>,
+    ) -> bool {
+        if let Some(ref fid) = folder_id {
+            if !self.media_folders.iter().any(|f| f.id == *fid) {
+                return false;
+            }
+        }
+        let Some(item) = self.media_bin.get_mut(item_idx) else {
+            return false;
+        };
+        item.folder_id = folder_id;
+        true
+    }
+
+    /// Fit the entire timeline duration comfortably inside `viewport_w` logical pixels.
+    pub fn zoom_timeline_fit(&mut self, viewport_w: f32) {
+        let total = self.total_duration_sec().max(2.0);
+        let target_pps = ((viewport_w.max(120.0) - 32.0) as f64 / total).clamp(18.0, 420.0);
+        self.pixels_per_sec = target_pps;
+        self.scroll_x_sec = 0.0;
     }
 
     pub fn trigger_tts_voiceover(&mut self) {
@@ -1282,6 +1406,8 @@ impl EditorState {
     }
 
     /// Helper invoked by timeline drag update.
+    /// In `CollisionMode::Block`, smoothly edge-clamps dragged clips flush against
+    /// adjacent clips on the same track (zero overlap, never feels frozen/stuck!).
     pub fn preview_move_clips(
         &mut self,
         initial: &ProjectManifest,
@@ -1289,10 +1415,39 @@ impl EditorState {
         delta_sec: f64,
         target_track: Option<&str>,
     ) {
+        let effective_delta = if self.collision_mode == CollisionMode::Block {
+            clamp_move_delta_non_overlapping(initial, clip_ids, delta_sec, target_track)
+        } else {
+            delta_sec
+        };
+
         let mut working = initial.clone();
-        if move_clips(&mut working, clip_ids, delta_sec, target_track, self.collision_mode).is_ok()
+        if move_clips(
+            &mut working,
+            clip_ids,
+            effective_delta,
+            target_track,
+            self.collision_mode,
+        )
+        .is_ok()
         {
             self.manifest = working;
+        } else if target_track.is_some() && self.collision_mode == CollisionMode::Block {
+            // If cross-track landing was completely blocked, still slide smoothly on original track.
+            let same_track_delta =
+                clamp_move_delta_non_overlapping(initial, clip_ids, delta_sec, None);
+            let mut fallback = initial.clone();
+            if move_clips(
+                &mut fallback,
+                clip_ids,
+                same_track_delta,
+                None,
+                self.collision_mode,
+            )
+            .is_ok()
+            {
+                self.manifest = fallback;
+            }
         }
     }
 
@@ -1303,8 +1458,13 @@ impl EditorState {
         edge: TrimEdge,
         target_time: f64,
     ) {
+        let effective_time = if self.collision_mode == CollisionMode::Block {
+            clamp_trim_target_non_overlapping(initial, clip_id, edge, target_time)
+        } else {
+            target_time
+        };
         let mut working = initial.clone();
-        if trim_clip(&mut working, clip_id, edge, target_time, self.collision_mode).is_ok() {
+        if trim_clip(&mut working, clip_id, edge, effective_time, self.collision_mode).is_ok() {
             self.manifest = working;
         }
     }
@@ -1336,6 +1496,137 @@ impl EditorState {
     ) {
         self.selected_clip_ids = box_select_clips(&self.manifest, min_time, max_time, track_ids);
         self.sync_inspector_fields();
+    }
+}
+
+/// Smoothly edge-clamp a drag `delta_sec` in `CollisionMode::Block` so dragged clips
+/// slide flush against adjacent clips on the same track (zero overlap, never feels stuck).
+pub fn clamp_move_delta_non_overlapping(
+    initial: &ProjectManifest,
+    clip_ids: &[String],
+    delta_sec: f64,
+    target_track: Option<&str>,
+) -> f64 {
+    if !delta_sec.is_finite() || clip_ids.is_empty() {
+        return 0.0;
+    }
+    let moving_set: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
+    let moving_clips: Vec<&Clip> = initial
+        .clips
+        .iter()
+        .filter(|c| moving_set.contains(c.id.as_str()))
+        .collect();
+    if moving_clips.is_empty() {
+        return delta_sec;
+    }
+
+    // Never allow any moving clip to cross below t = 0.0.
+    let min_start = moving_clips
+        .iter()
+        .map(|c| c.timeline_start)
+        .fold(f64::INFINITY, f64::min);
+    let mut clamped = delta_sec.max(-min_start);
+
+    // Cross-track single-clip landing: if desired placement overlaps a neighbor on `dest_tid`,
+    // snap flush to the closest valid edge on `dest_tid`.
+    if moving_clips.len() == 1 {
+        if let Some(dest_tid) = target_track {
+            let c = moving_clips[0];
+            if dest_tid != c.track_id {
+                let desired_start = (c.timeline_start + clamped).max(0.0);
+                let desired_end = desired_start + c.duration;
+                let others: Vec<&Clip> = initial
+                    .clips
+                    .iter()
+                    .filter(|o| o.track_id == dest_tid && !moving_set.contains(o.id.as_str()))
+                    .collect();
+                let overlaps = |s: f64, e: f64| -> bool {
+                    others
+                        .iter()
+                        .any(|o| s < o.timeline_end() - 1e-6 && e > o.timeline_start + 1e-6)
+                };
+                if overlaps(desired_start, desired_end) {
+                    let mut best_start: Option<(f64, f64)> = None;
+                    for o in &others {
+                        for cand_s in [o.timeline_end(), (o.timeline_start - c.duration).max(0.0)] {
+                            if cand_s >= 0.0 && !overlaps(cand_s, cand_s + c.duration) {
+                                let dist = (cand_s - desired_start).abs();
+                                if best_start.is_none_or(|(bd, _)| dist < bd) {
+                                    best_start = Some((dist, cand_s));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((_, snap_s)) = best_start {
+                        return snap_s - c.timeline_start;
+                    }
+                }
+                return clamped;
+            }
+        }
+    }
+
+    // Same-track smooth edge clamping (works for both single-clip & multi-clip drags).
+    for c in &moving_clips {
+        let dest_tid = target_track.unwrap_or(c.track_id.as_str());
+        for other in &initial.clips {
+            if other.track_id != dest_tid || moving_set.contains(other.id.as_str()) {
+                continue;
+            }
+            if clamped > 0.0 && other.timeline_start >= c.timeline_end() - 1e-6 {
+                let max_right = (other.timeline_start - c.timeline_end()).max(0.0);
+                clamped = clamped.min(max_right);
+            } else if clamped < 0.0 && other.timeline_end() <= c.timeline_start + 1e-6 {
+                let max_left = (other.timeline_end() - c.timeline_start).min(0.0);
+                clamped = clamped.max(max_left);
+            }
+        }
+    }
+    clamped
+}
+
+/// Smoothly edge-clamp a trim `target_time` in `CollisionMode::Block` flush against
+/// adjacent clips on the same track.
+pub fn clamp_trim_target_non_overlapping(
+    initial: &ProjectManifest,
+    clip_id: &str,
+    edge: TrimEdge,
+    target_time: f64,
+) -> f64 {
+    if !target_time.is_finite() {
+        return 0.0;
+    }
+    let Some(clip) = initial.clips.iter().find(|c| c.id == clip_id) else {
+        return target_time.max(0.0);
+    };
+    const MIN_CLIP_DUR: f64 = 0.08;
+    match edge {
+        TrimEdge::Start => {
+            let mut min_t = 0.0_f64;
+            for other in &initial.clips {
+                if other.id != clip.id
+                    && other.track_id == clip.track_id
+                    && other.timeline_end() <= clip.timeline_start + 1e-6
+                {
+                    min_t = min_t.max(other.timeline_end());
+                }
+            }
+            let max_t = (clip.timeline_end() - MIN_CLIP_DUR).max(min_t);
+            target_time.clamp(min_t, max_t)
+        }
+        TrimEdge::End => {
+            let mut max_t = f64::INFINITY;
+            for other in &initial.clips {
+                if other.id != clip.id
+                    && other.track_id == clip.track_id
+                    && other.timeline_start >= clip.timeline_end() - 1e-6
+                {
+                    max_t = max_t.min(other.timeline_start);
+                }
+            }
+            let min_t = clip.timeline_start + MIN_CLIP_DUR;
+            target_time.clamp(min_t, max_t.max(min_t))
+        }
     }
 }
 

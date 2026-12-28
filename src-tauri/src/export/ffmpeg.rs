@@ -289,6 +289,12 @@ fn sound_eq_frequencies(count: usize) -> Vec<f64> {
 /// Translate enabled `sound_eq` modifiers on a strip into chained FFmpeg
 /// two-pole peaking `equalizer` filters. Band gains are in dB (clamped to
 /// `-12..=12`) and scaled by `mask_influence`.
+///
+/// Must be applied **after** [`MASTER_AUDIO_RESAMPLE`] (48 kHz) so no band
+/// frequency ever reaches or exceeds the stream's Nyquist frequency (e.g.
+/// 12 kHz on a 24 kHz Gemini TTS WAV or 8 kHz on a 16 kHz source, which
+/// produces a degenerate `a=[1,2,1], b=[1,2,1]` double pole at Nyquist and
+/// causes runaway high-frequency oscillation in `fltp`).
 pub(super) fn sound_eq_filters(clip: &Clip) -> Vec<String> {
     let Some(modifiers) = clip.modifiers.as_ref() else {
         return Vec::new();
@@ -314,7 +320,11 @@ pub(super) fn sound_eq_filters(clip: &Clip) -> Vec<String> {
             if gain.abs() <= 1e-6 {
                 continue;
             }
-            let frequency = frequencies.get(index).copied().unwrap_or(1000.0);
+            let frequency = frequencies
+                .get(index)
+                .copied()
+                .unwrap_or(1000.0)
+                .clamp(20.0, 20_000.0);
             filters.push(format!(
                 "equalizer=f={frequency:.3}:t=q:w=1.000:g={gain:.3}"
             ));
@@ -353,8 +363,8 @@ fn audio_hold_bounds(clip: &Clip, duration: f64) -> (f64, f64) {
 ///
 /// When `speed` is active, `atempo` factors are applied immediately after
 /// source `atrim` + `asetpts=PTS-STARTPTS` and trimmed to the exact effect
-/// duration BEFORE `areverse`, `volume`, `afade`, `sound_eq`, holds, timeline
-/// `adelay`, resample, and `pan`.
+/// duration BEFORE `areverse`, `volume`, `afade`, holds, timeline `adelay`,
+/// 48 kHz resample, `sound_eq`, and `pan`.
 pub(super) fn build_audio_segment_chain(
     input_pad: &str,
     clip: &Clip,
@@ -501,11 +511,6 @@ pub(super) fn build_audio_segment_chain(
         }
     }
 
-    for filter in sound_eq_filters(clip) {
-        chain.push(',');
-        chain.push_str(&filter);
-    }
-
     if hold_start > 1e-6 {
         let hold_ms = (hold_start * 1000.0).round().max(0.0) as u64;
         chain.push_str(&format!(",adelay={hold_ms}:all=1"));
@@ -522,6 +527,14 @@ pub(super) fn build_audio_segment_chain(
     chain.push_str(&format!(",adelay={delay_ms}:all=1"));
     chain.push(',');
     chain.push_str(MASTER_AUDIO_RESAMPLE);
+
+    // Apply peaking EQ only after resampling to 48 kHz so high bands (e.g.
+    // 12 kHz on 24 kHz TTS WAVs or 8 kHz on 16 kHz sources) stay strictly
+    // below Nyquist (24 kHz) and never create an unstable Nyquist pole.
+    for filter in sound_eq_filters(clip) {
+        chain.push(',');
+        chain.push_str(&filter);
+    }
 
     if let Some(pan) = clip.pan.filter(|value| value.is_finite()) {
         let pan = pan.clamp(-1.0, 1.0);
@@ -3315,6 +3328,17 @@ mod tests {
             chain.contains("equalizer=f=8000.000:t=q:w=1.000:g=2.000"),
             "high eq band missing: {chain}"
         );
+        let resample_idx = chain
+            .find(MASTER_AUDIO_RESAMPLE)
+            .expect("master resample missing");
+        let eq_idx = chain
+            .find("equalizer=f=100.000")
+            .expect("equalizer missing");
+        let pan_idx = chain.find(",pan=stereo").expect("pan missing");
+        assert!(
+            resample_idx < eq_idx && eq_idx < pan_idx,
+            "sound_eq must run after 48kHz resample (and before pan) to prevent Nyquist oscillation on 24kHz/16kHz sources: {chain}"
+        );
         assert!(
             chain.contains("adelay=500:all=1"),
             "start hold missing: {chain}"
@@ -4009,6 +4033,103 @@ mod tests {
         assert!(
             g2 > 180 && r2 < 60 && b2 < 60,
             "expected green motion frame in extended relative overlay export, got rgb=({r2},{g2},{b2})"
+        );
+    }
+
+    #[test]
+    fn live_ffmpeg_24khz_tts_with_5band_sound_eq_does_not_oscillate_at_12khz() {
+        if !tools_available() {
+            eprintln!("skipping integration test: ffmpeg/ffprobe not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wav_path = dir.path().join("voice_24k.wav");
+
+        // Synthesize a 10s 24kHz mono 16-bit PCM WAV (matching Gemini TTS format)
+        // with a speech-band tone plus light broadband noise.
+        let sr = 24_000_usize;
+        let dur_sec = 10_usize;
+        let mut samples = Vec::with_capacity(sr * dur_sec);
+        let mut rng_state: u64 = 0x1234_5678_9abc_def0;
+        for n in 0..(sr * dur_sec) {
+            let t = n as f64 / sr as f64;
+            // Simple deterministic xorshift64 noise in [-1, 1]
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            let noise = ((rng_state >> 11) as f64 / ((1_u64 << 53) as f64)) * 2.0 - 1.0;
+            let val = 0.25 * (2.0 * std::f64::consts::PI * 300.0 * t).sin() + 0.04 * noise;
+            samples.push((val.clamp(-1.0, 1.0) * 32767.0) as i16);
+        }
+        let wav_bytes = crate::tts::wav_stitcher::encode_wav(&samples, sr as u32, 1);
+        fs::write(&wav_path, wav_bytes).unwrap();
+
+        let mut voice = make_clip(
+            "tts-1",
+            "track-voice",
+            TrackKind::Voice,
+            &wav_path.to_string_lossy(),
+            0.0,
+            dur_sec as f64,
+        );
+        voice.volume = 0.85;
+        let mut eq = make_modifier("m-eq", StripModifierType::SoundEq);
+        // 5-band EQ includes the 12kHz band (exact Nyquist of 24kHz audio).
+        eq.eq_bands = Some(vec![2.0, 0.0, 1.0, 0.0, 3.0]);
+        voice.modifiers = Some(vec![eq]);
+
+        let mut manifest = make_manifest(vec![voice]);
+        manifest.width = 160;
+        manifest.height = 90;
+        manifest.fps = 10.0;
+
+        let out_path = dir.path().join("voice_eq_24k.mp4");
+        let req = ExportRequest {
+            project_root: dir.path().to_string_lossy().into_owned(),
+            manifest,
+            output_path: out_path.to_string_lossy().into_owned(),
+            overlay_dir: None,
+            include_motion_overlays: false,
+            crf: Some(28),
+        };
+        export_video_blocking(&req, |_| {}).expect("24kHz sound_eq export should succeed");
+
+        // Decode exported audio to 48kHz mono s16le and inspect the final 2 seconds
+        // for any runaway 12kHz (fs/4) Nyquist oscillation.
+        let decoded = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&out_path)
+            .args(["-f", "s16le", "-ac", "1", "-ar", "48000", "-"])
+            .output()
+            .expect("decode exported audio");
+        assert!(decoded.status.success(), "ffmpeg decode failed");
+        let pcm: Vec<f64> = decoded
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b) as f64)
+            .collect();
+        assert!(pcm.len() >= 48_000 * 9, "decoded audio too short: {}", pcm.len());
+
+        let tail = &pcm[(48_000 * 7)..(48_000 * 9)];
+        let count = (tail.len() / 4) as f64;
+        let mut cos_sum = 0.0_f64;
+        let mut sin_sum = 0.0_f64;
+        for chunk in tail.as_chunks::<4>().0 {
+            cos_sum += chunk[0] - chunk[2];
+            sin_sum += chunk[1] - chunk[3];
+        }
+        let amp_12khz = (cos_sum / count).hypot(sin_sum / count);
+        let rms = (tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64).sqrt();
+
+        assert!(
+            amp_12khz < 500.0,
+            "runaway 12kHz Nyquist oscillation detected in exported 24kHz audio: amp_12khz={amp_12khz:.1}, rms={rms:.1}"
+        );
+        assert!(
+            rms > 1_000.0,
+            "expected normal speech-band signal to survive export, got rms={rms:.1}"
         );
     }
 }

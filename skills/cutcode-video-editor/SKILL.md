@@ -58,6 +58,7 @@ report exactly what changed.
 - **Clean, readable typography.** Keep titles, captions, and lower thirds in title-safe margins (1920×1080: ≥80px sides, ≥100px top/bottom); use high contrast, bold weights, short lines, legible sizes; never clip text.
 - **Balance voice and music.** Dialogue/VO is primary; duck or lower music under speech (roughly 0.15–0.30 clip volume or split around lines), with short audio fades to avoid clicks.
 - **Tasteful cuts over gimmicks.** Prefer clean hard cuts and a few motivated dissolves/wipes; never stack transitions or flashy motion on every clip.
+- **Fast long-footage rough cuts (>2 min):** Follow `references/long-video-rough-cut.md` — run ONE keyframe-only scan (`ffmpeg -skip_frame nokey` into 2–4 small contact sheets) + `silencedetect`, read at most 8 images total, and NEVER run full-video `cv2.VideoCapture` loops or OCR/pip installs.
 - **Cut on action and beats.** Match cuts to movement, gestures, or beats; vary pacing (fast hook, breathing room, clean ending).
 
 ## Voiceover generation (zero-leak Gemini TTS)
@@ -154,6 +155,7 @@ export function render(ctx: CanvasRenderingContext2D, state: {
 | Task | Reference |
 | :--- | :--- |
 | Channels, strip types, effects/transitions, blend modes, all 8 modifiers, meta strips, extended fields, scene settings, markers | `references/sequencer-and-effects.md` |
+| Long-video rough cuts (>2 min): fast keyframe-only scan, 2–4 contact sheets, no-OCR/no-OpenCV-loop speed budget, story-arc assembly | `references/long-video-rough-cut.md` |
 | Cut/trim/split/ripple/layer footage, J/L cuts, B-roll, audio, captions, transitions, reference matching | `references/footage-editing.md` |
 | Canvas2D motion modules, helpers, lower thirds, counters, callouts | `references/motion-graphics.md` |
 | Transform/prop/volume keyframes, easings, timing patterns, split/trim remapping | `references/keyframes.md` |

@@ -45,6 +45,10 @@ pub const SKILL_FILES: &[(&str, &str)] = &[
         include_str!("../../../skills/cutcode-video-editor/references/footage-editing.md"),
     ),
     (
+        "references/long-video-rough-cut.md",
+        include_str!("../../../skills/cutcode-video-editor/references/long-video-rough-cut.md"),
+    ),
+    (
         "references/motion-graphics.md",
         include_str!("../../../skills/cutcode-video-editor/references/motion-graphics.md"),
     ),
@@ -251,6 +255,7 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "details not already stated below: ",
     "`sequencer-and-effects.md` (channels, strip types, effects/transitions, blend modes, modifiers, markers), ",
     "`footage-editing.md` (cut/trim/split/layer/pacing/audio/captions/reference workflow), ",
+    "`long-video-rough-cut.md` (fast keyframe-only rough cut for footage >2 min; max 2–4 contact sheets, no OpenCV loops/OCR), ",
     "`motion-graphics.md` (Canvas2D module recipes and runtime contract), ",
     "`keyframes.md` (transform/prop/volume animation), ",
     "`templates-and-export.md` (built-in/custom templates and what the MP4 export supports), ",
@@ -258,10 +263,13 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "`learned-skills.md` (consulting active learned skills and staging pending workflow/template proposals), ",
     "`troubleshooting.md` (validation checklist and errors).\n",
     "3. Be fast, direct, and concise: batch file reads and edits in parallel, do at most one quick ",
-    "JSON/syntax sanity check, and finish promptly. Do NOT over-think, do NOT explore the anakot ",
-    "application source repo outside this project folder, and do NOT build custom headless-browser / ",
-    "Chrome / Playwright / screenshot render scripts — saving files automatically hot-reloads the ",
-    "running studio preview.\n",
+    "JSON/syntax sanity check, and finish promptly. For long footage (>2 min), follow ",
+    "`references/long-video-rough-cut.md`: run ONE fast keyframe-only pass (`ffmpeg -skip_frame nokey`) ",
+    "into 2–4 small contact sheets plus `silencedetect`, read at most 8 images total into context, ",
+    "and NEVER run full-video `cv2.VideoCapture` loops, `pip install`, or OCR (`rapidocr`/`tesseract`). ",
+    "Do NOT over-think, do NOT explore the anakot application source repo outside this project folder, ",
+    "and do NOT build custom headless-browser / Chrome / Playwright / screenshot render scripts — ",
+    "saving files automatically hot-reloads the running studio preview.\n",
     "4. NEVER run `\"$ANAKOT_CLI_BIN\"` with `--help`, no args, or any flag other than `--tts-cli` ",
     "(it is the running desktop GUI app; only `--tts-cli` is supported in headless CLI mode).\n\n",
     "EDITORIAL CRAFT & PREFERENCES:\n",
@@ -297,8 +305,9 @@ const SKILL_PROMPT_PREAMBLE: &str = concat!(
     "- Zero-leak AI voiceovers: NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, ",
     "or pass `--api-key`. Generate voiceovers via `\"$ANAKOT_CLI_BIN\" --tts-cli` (check `--status` ",
     "or `## Voiceover / Gemini TTS` in `CONTEXT.md`; use UTF-8 `--text-file` for long or Khmer ",
-    "scripts), then place `relativePath`, `durationSec`, and `waveformPeaks` onto an unlocked ",
-    "`voice` track (`stripType: \"sound\"`) and sync captions/B-roll to the actual `durationSec`.\n\n",
+    "scripts; batch into 1–3 calls to avoid the 3 RPM free-tier limit, and skip TTS on video-only ",
+    "rough cuts unless asked), then place `relativePath`, `durationSec`, and `waveformPeaks` onto ",
+    "an unlocked `voice` track (`stripType: \"sound\"`) and sync captions/B-roll to the actual `durationSec`.\n\n",
     "KEY FACTS:\n",
     "- `project.json` is the camelCase timeline manifest. Tracks are 1-based sequencer channels ",
     "(higher `channel` composites on top) with kind `motion_gfx`, `b_cut`, `a_cut`, `voice`, or ",
@@ -359,7 +368,7 @@ mod tests {
 
     #[test]
     fn bundled_skill_files_are_present_and_complete() {
-        assert_eq!(SKILL_FILES.len(), 9);
+        assert_eq!(SKILL_FILES.len(), 10);
         let skill = SKILL_FILES
             .iter()
             .find(|(path, _)| *path == "SKILL.md")
@@ -371,6 +380,7 @@ mod tests {
         for reference in [
             "sequencer-and-effects.md",
             "footage-editing.md",
+            "long-video-rough-cut.md",
             "motion-graphics.md",
             "keyframes.md",
             "templates-and-export.md",
@@ -570,6 +580,8 @@ mod tests {
         assert!(prompt.contains("sequencer-and-effects.md"));
         assert!(prompt.contains("motion-graphics.md"));
         assert!(prompt.contains("footage-editing.md"));
+        assert!(prompt.contains("long-video-rough-cut.md"));
+        assert!(prompt.contains("-skip_frame nokey"));
         assert!(prompt.contains("voiceover-tts.md"));
         assert!(prompt.contains("## Voiceover / Gemini TTS"));
         assert!(prompt.contains("ANAKOT_CLI_BIN"));

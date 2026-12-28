@@ -82,6 +82,8 @@ and load the relevant reference in
   crops/flips/filters, scene settings, and timeline markers.
 - \`footage-editing.md\` — cut/trim/split/layer footage, audio, captions, and
   matching a reference storyboard.
+- \`long-video-rough-cut.md\` — fast keyframe-only rough cut for long footage
+  (>2 min): 2–4 contact sheets, silence map, no OpenCV loops or OCR, batched TTS.
 - \`motion-graphics.md\` — Canvas2D motion-graphics contract, helpers, and recipes.
 - \`keyframes.md\` — keyframe schema, easings, timing patterns, and split/trim
   remapping.

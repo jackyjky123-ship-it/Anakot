@@ -184,6 +184,7 @@ pub fn build_context_markdown_with_extras(
 reference under `.ai-editor/skills/cutcode-video-editor/references/`:\n\
 - `sequencer-and-effects.md` — channels, strip types, effects/transitions, blend modes, modifiers, markers\n\
 - `footage-editing.md` — cutting, trimming, splitting, layering, audio, captions, reference matching\n\
+- `long-video-rough-cut.md` — fast keyframe-only rough cut for footage >2 min (2–4 contact sheets, no OpenCV loops/OCR)\n\
 - `motion-graphics.md` — Canvas2D motion module recipes and runtime contract\n\
 - `keyframes.md` — transform, prop, and volume keyframes\n\
 - `templates-and-export.md` — templates and exported-MP4 capabilities\n\

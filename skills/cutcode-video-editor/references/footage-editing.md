@@ -60,6 +60,20 @@ all 8 modifier types, crops/flips, extended clip fields, scene settings
   `references/sequencer-and-effects.md` §1 for ranges, defaults, and JSON
   examples.
 
+## 1b. Long footage rough cuts (>2 minutes)
+
+When raw footage is longer than 2 minutes (e.g., a 10–60 minute screen
+recording or talking-head take), follow `references/long-video-rough-cut.md`:
+
+- Run **ONE** keyframe-only `ffmpeg -skip_frame nokey` pass to produce **2–4
+  small contact sheets** (`scale=320:-1,tile=5x4`) plus a single `silencedetect`
+  pass (<20s total).
+- Use input seeking (`-ss` before `-i`) combined into 1 strip if checking exact
+  cut boundaries; read **at most 8 images total** into context.
+- **NEVER** decode every frame with `select='gt(scene,...)'` (without
+  `-skip_frame nokey`), multi-pass Python `cv2.VideoCapture` loops, or `pip
+  install` / OCR tools (`rapidocr`, `tesseract`).
+
 ## 2. Cut operations
 
 ### Split a clip at timeline time `T`

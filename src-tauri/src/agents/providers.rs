@@ -88,6 +88,7 @@ pub fn build_prompt_args(id: AiProviderId, prompt: &str) -> Vec<String> {
         ],
         AiProviderId::OpenCode => vec![
             "run".to_string(),
+            "--standalone".to_string(),
             "--format".to_string(),
             "json".to_string(),
             "--auto".to_string(),
@@ -135,6 +136,7 @@ pub fn build_prompt_args_with_model(
         ],
         AiProviderId::OpenCode => vec![
             "run".to_string(),
+            "--standalone".to_string(),
             "--format".to_string(),
             "json".to_string(),
             "--auto".to_string(),
@@ -956,7 +958,14 @@ mod tests {
     fn opencode_prompt_args_match_verified_adapter() {
         assert_eq!(
             build_prompt_args(AiProviderId::OpenCode, "tighten cut"),
-            vec!["run", "--format", "json", "--auto", "tighten cut"]
+            vec![
+                "run",
+                "--standalone",
+                "--format",
+                "json",
+                "--auto",
+                "tighten cut"
+            ]
         );
     }
 
@@ -1008,6 +1017,7 @@ mod tests {
             ),
             vec![
                 "run",
+                "--standalone",
                 "--format",
                 "json",
                 "--auto",
@@ -1242,6 +1252,7 @@ mod tests {
             ),
             vec![
                 "run",
+                "--standalone",
                 "--format",
                 "json",
                 "--auto",

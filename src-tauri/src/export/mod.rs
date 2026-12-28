@@ -53,4 +53,49 @@ mod tests {
     fn export_event_name_matches_ipc_contract() {
         assert_eq!(EVENT_EXPORT_PROGRESS, "export:progress");
     }
+
+    #[test]
+    fn tauri_fs_config_allows_dot_ai_editor_export_overlays() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json"))
+                .expect("valid tauri.conf.json");
+        assert_eq!(
+            conf.pointer("/plugins/fs/requireLiteralLeadingDot")
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "plugins.fs.requireLiteralLeadingDot must be false so tauri-plugin-fs allows .ai-editor/export_overlays on Unix"
+        );
+
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/default.json"))
+                .expect("valid capabilities/default.json");
+        let perms = cap
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .expect("permissions array in capabilities/default.json");
+
+        for required in ["fs:allow-mkdir", "fs:allow-write-file", "fs:allow-remove"] {
+            assert!(
+                perms.iter().any(|p| p.as_str() == Some(required)),
+                "capabilities/default.json must grant {required}"
+            );
+        }
+
+        let scope_allows: Vec<&str> = perms
+            .iter()
+            .filter(|p| p.get("identifier").and_then(|v| v.as_str()) == Some("fs:scope"))
+            .filter_map(|p| p.get("allow").and_then(|v| v.as_array()))
+            .flatten()
+            .filter_map(|entry| entry.get("path").and_then(|v| v.as_str()))
+            .collect();
+
+        assert!(
+            scope_allows.contains(&"**"),
+            "fs:scope must allow '**' for project-scoped overlay paths"
+        );
+        assert!(
+            scope_allows.contains(&"**/.ai-editor/**"),
+            "fs:scope must explicitly allow '**/.ai-editor/**' for export overlays"
+        );
+    }
 }

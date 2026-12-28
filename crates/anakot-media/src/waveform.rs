@@ -70,9 +70,19 @@ pub fn stereo_peak_db_from_pcm_i16(interleaved_stereo: &[i16]) -> (f32, f32) {
     (linear_to_db(peak_l), linear_to_db(peak_r))
 }
 
-/// Locate the `ffmpeg` binary on `PATH`.
+/// Locate the `ffmpeg` binary on `PATH` (with `~/.local/bin/ffmpeg` fallback
+/// for desktop launchers that don't source shell profiles).
 pub fn ffmpeg_binary() -> Result<std::path::PathBuf, MediaError> {
-    which::which("ffmpeg").map_err(|_| MediaError::ToolMissing("ffmpeg"))
+    if let Ok(path) = which::which("ffmpeg") {
+        return Ok(path);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = std::path::PathBuf::from(home).join(".local/bin/ffmpeg");
+        if local.is_file() {
+            return Ok(local);
+        }
+    }
+    Err(MediaError::ToolMissing("ffmpeg"))
 }
 
 /// Decode the audio stream of `path` to mono `s16le` PCM with FFmpeg and reduce

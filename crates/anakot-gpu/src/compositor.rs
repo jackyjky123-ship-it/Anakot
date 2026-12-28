@@ -331,6 +331,100 @@ impl StageCompositor {
         self.media_textures.remove(key);
     }
 
+    pub fn has_media_frame(&self, key: &str) -> bool {
+        self.media_textures.contains_key(key)
+    }
+
+    /// Render an uploaded media frame texture (decoded video frame or static image)
+    /// fitted (`contain`) inside `stage_width x stage_height` with clip transform,
+    /// active 29-preset transition, and live GPU [`VisualModifier`] post-processing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_media_frame_with_preset_and_modifiers(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &OffscreenTarget,
+        media_key: &str,
+        frame_width: u32,
+        frame_height: u32,
+        stage_width: u32,
+        stage_height: u32,
+        local_time_sec: f64,
+        offset_xy: [f64; 2],
+        scale_xy: [f64; 2],
+        rotation_deg: f64,
+        opacity: f64,
+        transition: Option<ActiveTransitionPreset>,
+        modifiers: &[VisualModifier],
+    ) {
+        use anakot_core::{ColorRgba, LayerKind, MotionLayer};
+        use std::collections::BTreeMap;
+
+        let sw = stage_width.max(2);
+        let sh = stage_height.max(2);
+        let src_aspect = (frame_width.max(1) as f64) / (frame_height.max(1) as f64);
+        let dst_aspect = (sw as f64) / (sh as f64);
+        let (fit_w, fit_h) = if src_aspect > dst_aspect {
+            (sw as f64, (sw as f64 / src_aspect).max(1.0))
+        } else {
+            ((sh as f64 * src_aspect).max(1.0), sh as f64)
+        };
+        let x = (sw as f64 - fit_w) * 0.5 + offset_xy[0];
+        let y = (sh as f64 - fit_h) * 0.5 + offset_xy[1];
+        let t = if local_time_sec.is_finite() {
+            local_time_sec.max(0.0)
+        } else {
+            0.0
+        };
+
+        let scene = MotionScene {
+            version: "1.0".to_string(),
+            id: Some("__media_preview__".to_string()),
+            name: None,
+            width: sw,
+            height: sh,
+            fps: 30.0,
+            duration: (t + 1.0).max(1.0),
+            background: ColorRgba::new(0.0667, 0.0667, 0.1059, 1.0),
+            layers: vec![MotionLayer {
+                id: "__media_layer__".to_string(),
+                name: None,
+                kind: LayerKind::Image,
+                start_time: 0.0,
+                end_time: None,
+                x,
+                y,
+                width: fit_w,
+                height: fit_h,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: scale_xy[0],
+                scale_y: scale_xy[1],
+                rotation: rotation_deg,
+                opacity: opacity.clamp(0.0, 1.0),
+                corner_radius: 0.0,
+                fill: None,
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: Some(media_key.to_string()),
+                shader: None,
+                blend_mode: anakot_core::BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+
+        self.render_scene_with_preset_and_modifiers(
+            ctx,
+            encoder,
+            target,
+            &scene,
+            t,
+            transition,
+            modifiers,
+        );
+    }
+
     /// Evaluate and render a [`MotionScene`] at `time_sec` into the full `target_view`.
     pub fn render_scene(
         &mut self,

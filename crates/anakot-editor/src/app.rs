@@ -369,11 +369,17 @@ impl ApplicationHandler for AnakotApp {
     }
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. })
-            && self.state.poll_background_events()
-        {
-            if let Some(gpu) = &self.gpu {
-                gpu.window.request_redraw();
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            let mut dirty = self.state.poll_background_events();
+            if let Some(gpu) = self.gpu.as_mut() {
+                if gpu.renderer.poll_media_decode() {
+                    dirty = true;
+                }
+            }
+            if dirty {
+                if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
             }
         }
     }
@@ -393,11 +399,24 @@ impl ApplicationHandler for AnakotApp {
             || self.state.export_loading
             || updater_animating
             || self.state.active_drag.is_some();
+        let decoding_media = self
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.renderer.has_pending_media_decode());
 
         if animating {
             event_loop.set_control_flow(ControlFlow::Poll);
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
+            }
+        } else if decoding_media {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(16),
+            ));
+            if let Some(gpu) = self.gpu.as_mut() {
+                if gpu.renderer.poll_media_decode() {
+                    gpu.window.request_redraw();
+                }
             }
         } else if self.state.has_background_watchers() {
             // Wake every 80ms so external ProjectWatcher edits & provider probe results

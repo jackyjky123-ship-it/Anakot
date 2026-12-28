@@ -1668,4 +1668,119 @@ mod tests {
             None => std::env::remove_var("ANAKOT_PROJECTS_DIR"),
         }
     }
+
+    #[test]
+    fn preview_stage_renders_real_mp4_video_clip_frames_at_playhead() {
+        let Ok(ffmpeg) = anakot_media::waveform::ffmpeg_binary() else {
+            return;
+        };
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let video_path = tmp.path().join("preview_sample.mp4");
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:d=1:r=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=lime:s=320x180:d=1:r=24",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map",
+                "[v]",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&video_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "ffmpeg sample generation failed");
+
+        let mut state = EditorState::new_demo(false);
+        state.manifest.clips.clear();
+        let mut clip = anakot_core::Clip::new(
+            "clip-video-1",
+            "track-v2",
+            anakot_core::TrackKind::Video,
+            "preview_sample.mp4",
+            0.0,
+            2.0,
+        );
+        clip.source_path = Some(video_path.to_string_lossy().into_owned());
+        state.manifest.clips.push(clip);
+
+        let target = ctx.create_offscreen_target(1280, 720);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.set_media_sync_mode(true);
+        let mut input = InputState::new();
+
+        // At t=0.25s -> red frame inside preview stage.
+        state.playhead_sec = 0.25;
+        let layout = renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut input,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        assert_eq!(state.stage_media_status, Some(state::StageMediaStatus::Ready));
+        let px_red = ctx.readback_rgba8(&target).unwrap();
+        let cx = (layout.preview_stage.x + layout.preview_stage.w * 0.5) as usize;
+        let cy = (layout.preview_stage.y + layout.preview_stage.h * 0.5) as usize;
+        let idx = (cy * 1280 + cx) * 4;
+        assert!(
+            px_red[idx] > 180 && px_red[idx + 1] < 60,
+            "expected red preview frame at 0.25s, got {:?}",
+            &px_red[idx..idx + 4]
+        );
+
+        // At t=1.5s -> green frame inside preview stage.
+        state.playhead_sec = 1.5;
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut input,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        assert_eq!(state.stage_media_status, Some(state::StageMediaStatus::Ready));
+        let px_green = ctx.readback_rgba8(&target).unwrap();
+        assert!(
+            px_green[idx + 1] > 180 && px_green[idx] < 60,
+            "expected green preview frame at 1.5s, got {:?}",
+            &px_green[idx..idx + 4]
+        );
+
+        // Missing file -> Error status (not silent empty stage).
+        state.manifest.clips[0].source_path = Some(tmp.path().join("missing.mp4").to_string_lossy().into_owned());
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut input,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        assert!(
+            matches!(state.stage_media_status, Some(state::StageMediaStatus::Error(_))),
+            "expected Error status for missing file, got {:?}",
+            state.stage_media_status
+        );
+    }
 }

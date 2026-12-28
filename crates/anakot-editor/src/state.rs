@@ -6,16 +6,16 @@ use crate::chat::{ChatUiState, LandedSceneChip};
 use crate::ui_updater::UpdaterUiState;
 use anakot_core::{
     add_visual_modifier, box_select_clips, compute_snap, copy_modifiers, create_demo_project,
-    delete_clips, duplicate_clips, evaluate_visual_modifiers_at, infer_strip_type, move_clips,
-    normalize_manifest, paste_modifiers, replace_clip_properties, ripple_delete,
-    ripple_trim_to_playhead, set_clip_transitions, set_intro_outro_transition, split_at_playhead,
-    trim_clip, Clip, ClipTransitions, CollisionMode, EasingType, HistoryStack, ModifierCategory,
-    ModifierClipboard, MotionScene, ProjectManifest, RationalTime, RippleTrimSide, SelectedObjectRef,
-    SnapQuery, TimelineTool, Track, TrackKind, TransitionKind, TransitionPlacement,
-    TransitionPreset, TrimEdge, VisualModifier, VisualModifierEffect,
+    delete_clips, duplicate_clips, evaluate_clip_property_at, evaluate_visual_modifiers_at,
+    infer_strip_type, move_clips, normalize_manifest, paste_modifiers, replace_clip_properties,
+    ripple_delete, ripple_trim_to_playhead, set_clip_transitions, set_intro_outro_transition,
+    split_at_playhead, trim_clip, Clip, ClipTransitions, CollisionMode, EasingType, HistoryStack,
+    ModifierCategory, ModifierClipboard, MotionScene, ProjectManifest, RationalTime,
+    RippleTrimSide, SelectedObjectRef, SnapQuery, TimelineTool, Track, TrackKind, TransitionKind,
+    TransitionPlacement, TransitionPreset, TrimEdge, VisualModifier, VisualModifierEffect,
 };
 use anakot_gpu::{ActiveTransitionPreset, UiRect};
-use anakot_media::import_media_files;
+use anakot_media::{import_media_files, is_image_path};
 use anakot_project::{
     open_project, read_motion_scenes, suppress_manifest, write_project_file, ProjectWatchEvent,
     ProjectWatcher, SuppressionCache,
@@ -190,6 +190,34 @@ pub enum ActiveDrag {
     },
 }
 
+/// Decode/render status of an active video or image clip on the preview stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageMediaStatus {
+    Loading,
+    Ready,
+    Error(String),
+}
+
+/// Active video or static image clip resolved at the playhead.
+pub struct ActiveStageMedia {
+    pub resolved_path: PathBuf,
+    pub is_image: bool,
+    pub source_time_sec: f64,
+    pub local_time_sec: f64,
+    pub offset_xy: [f64; 2],
+    pub scale_xy: [f64; 2],
+    pub rotation_deg: f64,
+    pub opacity: f64,
+    pub transition: Option<ActiveTransitionPreset>,
+    pub modifiers: Vec<VisualModifier>,
+}
+
+/// Unified highest-channel visible visual clip on the preview stage.
+pub enum ActiveStageVisual<'a> {
+    Scene(ActiveStageScene<'a>),
+    Media(ActiveStageMedia),
+}
+
 type TtsJobResult = Result<(String, f64, Vec<f32>), String>;
 pub type ActiveStageScene<'a> = (
     &'a Clip,
@@ -243,6 +271,7 @@ pub struct EditorState {
     pub select_object_mode: bool,
     pub stage_selected_object: Option<StageObjectSelection>,
     pub stage_selection_rect: Option<UiRect>,
+    pub stage_media_status: Option<StageMediaStatus>,
 
     // Welcome launcher
     pub welcome_active: bool,
@@ -471,6 +500,7 @@ impl EditorState {
             select_object_mode: false,
             stage_selected_object: None,
             stage_selection_rect: None,
+            stage_media_status: None,
             welcome_active: false,
             welcome_recent: Vec::new(),
             welcome_error: None,
@@ -1041,12 +1071,67 @@ impl EditorState {
         self.stereo_meter[3] = self.stereo_meter[3].clamp(self.stereo_meter[1], 1.0);
     }
 
-    /// Resolve the highest-channel visible clip with a [`MotionScene`] at
-    /// `self.playhead_sec`, along with its local time, active 29-preset transition,
-    /// and keyframe-evaluated live GPU [`VisualModifier`] stack.
-    pub fn active_stage_scene(&self) -> Option<ActiveStageScene<'_>> {
+    /// Resolve a clip's `source_path` against `project_root`, `manifest.root_dir`,
+    /// or the unsaved demo temp folder used by `import_media_file`.
+    pub fn resolve_media_path(&self, raw: &str) -> PathBuf {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            return p.to_path_buf();
+        }
+        if let Some(root) = &self.project_root {
+            return root.join(p);
+        }
+        if !self.manifest.root_dir.trim().is_empty() {
+            let candidate = PathBuf::from(&self.manifest.root_dir).join(p);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        let demo_candidate = std::env::temp_dir().join("anakot-demo").join(p);
+        if demo_candidate.is_file() {
+            return demo_candidate;
+        }
+        if !self.manifest.root_dir.trim().is_empty() {
+            return PathBuf::from(&self.manifest.root_dir).join(p);
+        }
+        p.to_path_buf()
+    }
+
+    fn compute_clip_transition(clip: &Clip, local_t: f64) -> Option<ActiveTransitionPreset> {
+        let tr_cfg = ClipTransitions::from_clip(clip);
+        if tr_cfg.intro != TransitionPreset::None
+            && tr_cfg.intro_duration > 0.001
+            && local_t < tr_cfg.intro_duration
+        {
+            let raw = (local_t / tr_cfg.intro_duration).clamp(0.0, 1.0);
+            let eased = anakot_core::eval_easing(tr_cfg.intro_easing, raw).clamp(0.0, 1.0);
+            return Some(ActiveTransitionPreset {
+                preset: tr_cfg.intro,
+                placement: TransitionPlacement::Intro,
+                progress: eased as f32,
+            });
+        }
+        if tr_cfg.outro != TransitionPreset::None && tr_cfg.outro_duration > 0.001 {
+            let remaining = clip.duration - local_t;
+            if remaining < tr_cfg.outro_duration {
+                let raw = (remaining / tr_cfg.outro_duration).clamp(0.0, 1.0);
+                let eased = anakot_core::eval_easing(tr_cfg.outro_easing, raw).clamp(0.0, 1.0);
+                return Some(ActiveTransitionPreset {
+                    preset: tr_cfg.outro,
+                    placement: TransitionPlacement::Outro,
+                    progress: eased as f32,
+                });
+            }
+        }
+        None
+    }
+
+    /// Resolve the highest-channel visible video clip at `self.playhead_sec`,
+    /// supporting both declarative [`MotionScene`]s and imported video/image media.
+    pub fn active_stage_visual(&self) -> Option<ActiveStageVisual<'_>> {
         let t = self.playhead_sec;
-        let mut best: Option<(i32, &Clip, &MotionScene)> = None;
+        let mut best_scene: Option<(i32, &Clip, &MotionScene)> = None;
+        let mut best_media: Option<(i32, &Clip, &str)> = None;
 
         for clip in &self.manifest.clips {
             if clip.kind != TrackKind::Video || clip.muted == Some(true) {
@@ -1061,54 +1146,97 @@ impl EditorState {
             if track.hidden || track.muted {
                 continue;
             }
-            let Some(path) = clip.motion_path() else {
-                continue;
-            };
-            let Some(scene) = self.motion_scenes.get(path) else {
-                continue;
-            };
             let ch = anakot_core::channel_of_track(track, &self.manifest.tracks);
-            if best.is_none_or(|(best_ch, _, _)| ch > best_ch) {
-                best = Some((ch, clip, scene));
+            if let Some(path) = clip.motion_path() {
+                if let Some(scene) = self.motion_scenes.get(path) {
+                    if best_scene.is_none_or(|(best_ch, _, _)| ch > best_ch) {
+                        best_scene = Some((ch, clip, scene));
+                    }
+                    continue;
+                }
+            }
+            if let Some(src) = clip.source_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if best_media.is_none_or(|(best_ch, _, _)| ch > best_ch) {
+                    best_media = Some((ch, clip, src));
+                }
             }
         }
 
-        let (_, clip, scene) = best?;
-        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+        let pick_scene = match (best_scene, best_media) {
+            (Some((sc_ch, _, _)), Some((md_ch, _, _))) => sc_ch >= md_ch,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => return None,
+        };
 
-        // Compute active intro or outro transition preset with easing.
-        let tr_cfg = ClipTransitions::from_clip(clip);
-        let mut active_trans = None;
-        if tr_cfg.intro != TransitionPreset::None
-            && tr_cfg.intro_duration > 0.001
-            && local_t < tr_cfg.intro_duration
-        {
-            let raw = (local_t / tr_cfg.intro_duration).clamp(0.0, 1.0);
-            let eased = anakot_core::eval_easing(tr_cfg.intro_easing, raw).clamp(0.0, 1.0);
-            active_trans = Some(ActiveTransitionPreset {
-                preset: tr_cfg.intro,
-                placement: TransitionPlacement::Intro,
-                progress: eased as f32,
-            });
-        }
-        if active_trans.is_none()
-            && tr_cfg.outro != TransitionPreset::None
-            && tr_cfg.outro_duration > 0.001
-        {
-            let remaining = clip.duration - local_t;
-            if remaining < tr_cfg.outro_duration {
-                let raw = (remaining / tr_cfg.outro_duration).clamp(0.0, 1.0);
-                let eased = anakot_core::eval_easing(tr_cfg.outro_easing, raw).clamp(0.0, 1.0);
-                active_trans = Some(ActiveTransitionPreset {
-                    preset: tr_cfg.outro,
-                    placement: TransitionPlacement::Outro,
-                    progress: eased as f32,
-                });
+        if pick_scene {
+            let (_, clip, scene) = best_scene?;
+            let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+            let active_trans = Self::compute_clip_transition(clip, local_t);
+            let evaluated_mods = evaluate_visual_modifiers_at(clip, local_t);
+            Some(ActiveStageVisual::Scene((
+                clip,
+                scene,
+                local_t,
+                active_trans,
+                evaluated_mods,
+            )))
+        } else {
+            let (_, clip, src) = best_media?;
+            let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+            let resolved_path = self.resolve_media_path(src);
+            let is_image = is_image_path(&resolved_path);
+            let mut source_time_sec = (clip.source_in + local_t).max(0.0);
+            if let Some(src_dur) = clip.source_duration {
+                if src_dur.is_finite() && src_dur > 0.0 {
+                    source_time_sec = source_time_sec.min(src_dur);
+                }
             }
-        }
+            let x = evaluate_clip_property_at(clip, "transform.x", local_t)
+                .unwrap_or(clip.transform.x);
+            let y = evaluate_clip_property_at(clip, "transform.y", local_t)
+                .unwrap_or(clip.transform.y);
+            let base_scale = evaluate_clip_property_at(clip, "transform.scale", local_t)
+                .unwrap_or(clip.transform.scale);
+            let sx = evaluate_clip_property_at(clip, "transform.scale_x", local_t)
+                .or(clip.transform.scale_x)
+                .unwrap_or(base_scale);
+            let sy = evaluate_clip_property_at(clip, "transform.scale_y", local_t)
+                .or(clip.transform.scale_y)
+                .unwrap_or(base_scale);
+            let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+            let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+            let rotation_deg = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                .unwrap_or(clip.transform.rotation);
+            let opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                .unwrap_or(clip.transform.opacity)
+                .clamp(0.0, 1.0);
+            let transition = Self::compute_clip_transition(clip, local_t);
+            let modifiers = evaluate_visual_modifiers_at(clip, local_t);
 
-        let evaluated_mods = evaluate_visual_modifiers_at(clip, local_t);
-        Some((clip, scene, local_t, active_trans, evaluated_mods))
+            Some(ActiveStageVisual::Media(ActiveStageMedia {
+                resolved_path,
+                is_image,
+                source_time_sec,
+                local_time_sec: local_t,
+                offset_xy: [x, y],
+                scale_xy: [sx * flip_x, sy * flip_y],
+                rotation_deg,
+                opacity,
+                transition,
+                modifiers,
+            }))
+        }
+    }
+
+    /// Resolve the highest-channel visible clip with a [`MotionScene`] at
+    /// `self.playhead_sec`, along with its local time, active 29-preset transition,
+    /// and keyframe-evaluated live GPU [`VisualModifier`] stack.
+    pub fn active_stage_scene(&self) -> Option<ActiveStageScene<'_>> {
+        match self.active_stage_visual() {
+            Some(ActiveStageVisual::Scene(scene)) => Some(scene),
+            _ => None,
+        }
     }
 
     // -----------------------------------------------------------------------

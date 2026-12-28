@@ -2,9 +2,13 @@
 //! `StageCompositor`, `WaveformRenderer`, `TextRenderer`, split-pane resizers,
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
-use crate::state::{ActiveDrag, EditorState};
+use crate::state::{ActiveDrag, ActiveStageVisual, EditorState, StageMediaStatus};
 use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater, ui_welcome};
-use anakot_gpu::{GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer};
+use anakot_gpu::{
+    ActiveTransitionPreset, GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect,
+    WaveformRenderer,
+};
+use anakot_media::{PreviewFrameLookup, PreviewMediaDecoder, DEFAULT_PREVIEW_MAX_DIM};
 use anakot_ui::theme::{
     self, ACCENT_MAUVE, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
     RADIUS_CONTROL, STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -13,7 +17,9 @@ use anakot_ui::{
     compute_studio_layout, draw_icon_button, draw_text_button, draw_text_input, ButtonTone, HitMap,
     Icon, InputState, StudioLayout, TextAlign, TextRenderer, TextStyle,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+const STAGE_MEDIA_TEX_KEY: &str = "__stage_media__";
 
 /// Full GPU rendering stack for Anakot Studio (shared by live window & headless snapshot).
 pub struct StudioRenderer {
@@ -23,6 +29,8 @@ pub struct StudioRenderer {
     pub waveform: WaveformRenderer,
     pub text: TextRenderer,
     pub hits: HitMap,
+    media_decoder: PreviewMediaDecoder,
+    uploaded_stage_media: Option<(PathBuf, u64)>,
     base_atlas_ver: u64,
     overlay_atlas_ver: u64,
     stage_target: OffscreenTarget,
@@ -41,10 +49,24 @@ impl StudioRenderer {
             waveform: WaveformRenderer::new(ctx, target_format),
             text: TextRenderer::new(),
             hits: HitMap::new(),
+            media_decoder: PreviewMediaDecoder::new(),
+            uploaded_stage_media: None,
             base_atlas_ver: 0,
             overlay_atlas_ver: 0,
             stage_target,
         }
+    }
+
+    pub fn set_media_sync_mode(&mut self, enabled: bool) {
+        self.media_decoder.set_sync_mode(enabled);
+    }
+
+    pub fn has_pending_media_decode(&self) -> bool {
+        self.media_decoder.is_decoding_pending()
+    }
+
+    pub fn poll_media_decode(&mut self) -> bool {
+        self.media_decoder.poll_results()
     }
 
     /// Render one complete studio frame into `target_view` inside a single
@@ -238,6 +260,79 @@ impl StudioRenderer {
             panel_input,
         );
 
+        // Resolve active video/image media frame BEFORE overlay so loading/error/ready
+        // status renders accurately on the exact same frame.
+        enum PreparedMediaDraw {
+            Ready {
+                width: u32,
+                height: u32,
+                local_t: f64,
+                offset_xy: [f64; 2],
+                scale_xy: [f64; 2],
+                rotation_deg: f64,
+                opacity: f64,
+                transition: Option<ActiveTransitionPreset>,
+                modifiers: Vec<anakot_core::VisualModifier>,
+            },
+            None,
+        }
+
+        let mut prepared_media = PreparedMediaDraw::None;
+        let mut next_media_status = None;
+        match state.active_stage_visual() {
+            Some(ActiveStageVisual::Scene(_)) => {
+                self.media_decoder.set_idle();
+            }
+            Some(ActiveStageVisual::Media(media)) => {
+                let lookup = self.media_decoder.request_frame(
+                    &media.resolved_path,
+                    media.source_time_sec,
+                    media.is_image,
+                    state.is_playing,
+                    DEFAULT_PREVIEW_MAX_DIM,
+                );
+                match lookup {
+                    PreviewFrameLookup::Ready {
+                        frame, revision, ..
+                    } => {
+                        let key = (media.resolved_path.clone(), revision);
+                        if self.uploaded_stage_media.as_ref() != Some(&key) {
+                            self.compositor.upload_media_frame(
+                                ctx,
+                                STAGE_MEDIA_TEX_KEY,
+                                frame.width,
+                                frame.height,
+                                &frame.rgba,
+                            );
+                            self.uploaded_stage_media = Some(key);
+                        }
+                        next_media_status = Some(StageMediaStatus::Ready);
+                        prepared_media = PreparedMediaDraw::Ready {
+                            width: frame.width,
+                            height: frame.height,
+                            local_t: media.local_time_sec,
+                            offset_xy: media.offset_xy,
+                            scale_xy: media.scale_xy,
+                            rotation_deg: media.rotation_deg,
+                            opacity: media.opacity,
+                            transition: media.transition,
+                            modifiers: media.modifiers,
+                        };
+                    }
+                    PreviewFrameLookup::Loading => {
+                        next_media_status = Some(StageMediaStatus::Loading);
+                    }
+                    PreviewFrameLookup::Error(msg) => {
+                        next_media_status = Some(StageMediaStatus::Error(msg));
+                    }
+                }
+            }
+            None => {
+                self.media_decoder.set_idle();
+            }
+        }
+        state.stage_media_status = next_media_status;
+
         // 6. Stage text layers, safe-area guides, and Follow-AI floating toast on overlay
         ui_preview::render_preview_stage_overlay(
             state,
@@ -323,7 +418,7 @@ impl StudioRenderer {
                 label: Some("anakot-studio-frame"),
             });
 
-        // Pass A: Render active MotionScene + live 29-preset transitions + GPU VisualModifiers.
+        // Pass A: Render active MotionScene or decoded video/image frame + transitions + modifiers.
         if let Some((_clip, scene, local_t, trans, mods)) = state.active_stage_scene() {
             self.compositor.render_scene_with_preset_and_modifiers(
                 ctx,
@@ -333,6 +428,35 @@ impl StudioRenderer {
                 local_t,
                 trans,
                 &mods,
+            );
+        } else if let PreparedMediaDraw::Ready {
+            width,
+            height,
+            local_t,
+            offset_xy,
+            scale_xy,
+            rotation_deg,
+            opacity,
+            transition,
+            modifiers,
+        } = prepared_media
+        {
+            self.compositor.render_media_frame_with_preset_and_modifiers(
+                ctx,
+                &mut encoder,
+                &self.stage_target,
+                STAGE_MEDIA_TEX_KEY,
+                width,
+                height,
+                state.manifest.width,
+                state.manifest.height,
+                local_t,
+                offset_xy,
+                scale_xy,
+                rotation_deg,
+                opacity,
+                transition,
+                &modifiers,
             );
         } else {
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -392,6 +516,7 @@ impl StudioRenderer {
         let ctx = GpuContext::new_headless().map_err(|e| e.to_string())?;
         let target = ctx.create_offscreen_target(width, height);
         let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.set_media_sync_mode(true);
         let mut input = InputState::new();
         // Pass 1: warm up glyphs + auto-scroll layout heights, then Pass 2 captures final crisp frame.
         renderer.render_frame(

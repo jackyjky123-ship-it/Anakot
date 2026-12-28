@@ -3,7 +3,14 @@
 
 pub mod probe;
 pub mod reference;
+pub mod video_decoder;
 pub mod waveform;
+
+pub use video_decoder::{
+    compute_preview_dimensions, decode_media_frame_rgba, is_image_path, probe_video_stream_info,
+    DecodedVideoFrame, PreviewFrameLookup, PreviewMediaDecoder, VideoStreamInfo,
+    DEFAULT_PREVIEW_MAX_DIM,
+};
 
 use anakot_core::{MediaMetadata, ReferenceVideoInfo, TrackKind};
 use std::fs;

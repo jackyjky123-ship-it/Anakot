@@ -50,9 +50,19 @@ fn json_number(value: &Value) -> Option<f64> {
         .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
 }
 
-/// Locate the `ffprobe` binary on `PATH`.
+/// Locate the `ffprobe` binary on `PATH` (with `~/.local/bin/ffprobe` fallback
+/// for desktop launchers that don't source shell profiles).
 pub fn ffprobe_binary() -> Result<std::path::PathBuf, MediaError> {
-    which::which("ffprobe").map_err(|_| MediaError::ToolMissing("ffprobe"))
+    if let Ok(path) = which::which("ffprobe") {
+        return Ok(path);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = std::path::PathBuf::from(home).join(".local/bin/ffprobe");
+        if local.is_file() {
+            return Ok(local);
+        }
+    }
+    Err(MediaError::ToolMissing("ffprobe"))
 }
 
 /// Probe a media file with `ffprobe -print_format json -show_format -show_streams`.

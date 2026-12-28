@@ -6,7 +6,7 @@
 //! - Sleek minimalist Transport Bar underneath (`<< ▶/⏸ >>`, mauve scrubber
 //!   slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, fullscreen toggle `F`).
 
-use crate::state::{ActiveDrag, EditorState, StageObjectSelection};
+use crate::state::{ActiveDrag, EditorState, StageMediaStatus, StageObjectSelection};
 use anakot_core::{
     evaluate_clip_property_at, evaluate_scene, CollisionMode, EvaluatedPrimitiveKind,
     TextAlign as CoreTextAlign, TimelineTool,
@@ -1154,6 +1154,38 @@ pub fn render_preview_stage_overlay(
         }
 
         text.draw_stage_text(overlay, box_r, &txt.text, style);
+    }
+
+    match &state.stage_media_status {
+        Some(StageMediaStatus::Ready) => {
+            drew_stage_content = true;
+        }
+        Some(StageMediaStatus::Loading) => {
+            drew_stage_content = true;
+            text.draw_label(
+                overlay,
+                stage,
+                "Decoding video frame…",
+                TextStyle::ui(12.5, TEXT_MUTED).with_align(TextAlign::Center),
+            );
+        }
+        Some(StageMediaStatus::Error(err)) => {
+            drew_stage_content = true;
+            let short = if err.chars().count() > 64 {
+                let mut s: String = err.chars().take(61).collect();
+                s.push_str("...");
+                s
+            } else {
+                err.clone()
+            };
+            text.draw_label(
+                overlay,
+                UiRect::new(stage.x + 12.0, stage.y, (stage.w - 24.0).max(40.0), stage.h),
+                &format!("Preview unavailable: {short}"),
+                TextStyle::ui(12.0, TEXT_MUTED).with_align(TextAlign::Center),
+            );
+        }
+        None => {}
     }
 
     if !drew_stage_content {

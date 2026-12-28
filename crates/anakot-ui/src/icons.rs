@@ -21,6 +21,7 @@ pub enum Icon {
     Keyframes,
     Pointer,
     Cut,
+    SelectObject,
     Overwrite,
     Block,
     NewTrack,
@@ -198,6 +199,28 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
             ui.push_circle(cx + r * 0.48, cy + r * 0.52, r_ring, [0.0; 4], color, stroke);
             ui.push_line([cx - r * 0.34, cy + r * 0.3], [cx + r * 0.55, cy - r * 0.78], stroke, color);
             ui.push_line([cx + r * 0.34, cy + r * 0.3], [cx - r * 0.55, cy - r * 0.78], stroke, color);
+        }
+        Icon::SelectObject => {
+            // Adobe-style Object Selection: marquee corner brackets + target object + cursor
+            let k = r * 0.86;
+            let arm = r * 0.40;
+            ui.push_line([cx - k, cy - k], [cx - k + arm, cy - k], stroke, color);
+            ui.push_line([cx - k, cy - k], [cx - k, cy - k + arm], stroke, color);
+            ui.push_line([cx + k, cy - k], [cx + k - arm, cy - k], stroke, color);
+            ui.push_line([cx + k, cy - k], [cx + k, cy - k + arm], stroke, color);
+            ui.push_line([cx - k, cy + k], [cx - k + arm, cy + k], stroke, color);
+            ui.push_line([cx - k, cy + k], [cx - k, cy + k - arm], stroke, color);
+            ui.push_line([cx + k, cy + k], [cx + k - arm, cy + k], stroke, color);
+            ui.push_line([cx + k, cy + k], [cx + k, cy + k - arm], stroke, color);
+            // Target object circle
+            ui.push_circle(cx - r * 0.18, cy - r * 0.12, r * 0.26, [0.0; 4], color, stroke);
+            // Selection cursor arrow
+            let tip = [cx + r * 0.10, cy + r * 0.10];
+            let tail = [cx + r * 0.66, cy + r * 0.66];
+            ui.push_line(tip, tail, stroke * 1.15, color);
+            ui.push_line(tip, [cx + r * 0.34, cy + r * 0.16], stroke * 1.05, color);
+            ui.push_line([cx + r * 0.34, cy + r * 0.16], [cx + r * 0.16, cy + r * 0.34], stroke * 1.05, color);
+            ui.push_line([cx + r * 0.16, cy + r * 0.34], tip, stroke * 1.05, color);
         }
         Icon::Overwrite => {
             // Overlapping clip bar inside frame

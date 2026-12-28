@@ -1,0 +1,367 @@
+//! Welcome / Recent Projects launcher rendered on interactive startup when no
+//! `--project` folder is supplied. Offers New Project, Open Project Folder, and
+//! a persisted Recent Projects list; choosing either enters the Studio editor.
+
+use crate::state::EditorState;
+use crate::welcome;
+use anakot_gpu::{UiBatchRenderer, UiRect};
+use anakot_ui::theme::{
+    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, BG_CANVAS, BG_CARD, BG_INPUT, BORDER_SUBTLE,
+    RADIUS_CARD, RADIUS_CONTROL, STATUS_ERR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use anakot_ui::{
+    draw_icon, draw_text_button, ButtonTone, HitMap, Icon, InputState, TextAlign, TextRenderer,
+    TextStyle,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_welcome(
+    state: &mut EditorState,
+    win: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+    time_sec: f32,
+) {
+    ui.push_rect(win, BG_CANVAS);
+
+    // Subtle ambient brand glow shapes (kept within the window bounds).
+    let glow = UiRect::new(
+        win.x + win.w - 360.0,
+        win.y - 160.0,
+        520.0,
+        520.0,
+    );
+    ui.push_circle(
+        glow.x + glow.w * 0.5,
+        glow.y + glow.h * 0.5,
+        240.0,
+        theme::hex_alpha(0xe0315a, 0.055),
+        [0.0; 4],
+        0.0,
+    );
+    let dot_r = 2.0 + 0.6 * (time_sec * 2.0).sin();
+    ui.push_circle(
+        win.x + 52.0,
+        win.y + win.h - 34.0,
+        dot_r,
+        ACCENT_CRIMSON_BRIGHT,
+        [0.0; 4],
+        0.0,
+    );
+
+    let compact = win.w < 880.0 || win.h < 520.0;
+    let pad_x = if compact {
+        24.0
+    } else {
+        (win.w * 0.055).clamp(36.0, 88.0)
+    };
+
+    // Top brand header row
+    let hdr_y = win.y + 26.0;
+    let mark_r = UiRect::new(win.x + pad_x, hdr_y, 34.0, 34.0);
+    ui.push_rounded_rect(
+        mark_r,
+        ACCENT_CRIMSON,
+        RADIUS_CONTROL,
+        ACCENT_CRIMSON_BRIGHT,
+        1.0,
+    );
+    draw_icon(
+        ui,
+        Icon::Sparkles,
+        UiRect::new(mark_r.x + 8.0, mark_r.y + 8.0, 18.0, 18.0),
+        [1.0, 1.0, 1.0, 1.0],
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(mark_r.x + mark_r.w + 12.0, hdr_y + 1.0, 220.0, 18.0),
+        "ANAKOT STUDIO",
+        TextStyle::ui_bold(14.0, TEXT_PRIMARY),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(mark_r.x + mark_r.w + 12.0, hdr_y + 19.0, 300.0, 14.0),
+        "GPU-native AI video & motion editor",
+        TextStyle::ui(10.5, TEXT_SECONDARY),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(win.x + win.w - pad_x - 190.0, hdr_y + 8.0, 190.0, 18.0),
+        &format!("v{} · Linux x86_64", env!("CARGO_PKG_VERSION")),
+        TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+    );
+    ui.push_line(
+        [win.x + pad_x, hdr_y + 46.0],
+        [win.x + win.w - pad_x, hdr_y + 46.0],
+        1.0,
+        BORDER_SUBTLE,
+    );
+
+    let content_top = win.y + 96.0;
+    let footer_h = 34.0;
+    let content_bottom = win.y + win.h - footer_h;
+
+    // Layout columns
+    let (left_x, left_w, right_x, right_y, right_w) = if compact {
+        let left_w = (win.w - pad_x * 2.0).max(240.0);
+        (
+            win.x + pad_x,
+            left_w,
+            win.x + pad_x,
+            content_top + 186.0,
+            left_w,
+        )
+    } else {
+        let left_w = (win.w * 0.34).clamp(290.0, 380.0);
+        let gap = 34.0;
+        let right_x = win.x + pad_x + left_w + gap;
+        let right_w = (win.x + win.w - pad_x - right_x).max(280.0);
+        (win.x + pad_x, left_w, right_x, content_top, right_w)
+    };
+
+    // Left column: Hero copy + actions
+    text.draw_wrapped(
+        ui,
+        UiRect::new(left_x, content_top, left_w, 78.0),
+        "Create at the\nspeed of thought.",
+        TextStyle::ui_bold(if compact { 24.0 } else { 31.0 }, TEXT_PRIMARY)
+            .with_line_height(if compact { 29.0 } else { 37.0 }),
+    );
+    let sub_y = content_top + if compact { 74.0 } else { 88.0 };
+    let sub_text = if compact {
+        "Edit on a GPU-native timeline and direct AI scene by scene."
+    } else {
+        "Edit on a GPU-native timeline, select objects right on the preview,\nand direct AI scene by scene."
+    };
+    text.draw_wrapped(
+        ui,
+        UiRect::new(left_x, sub_y, left_w, 56.0),
+        sub_text,
+        TextStyle::ui(12.0, TEXT_SECONDARY),
+    );
+
+    let btn_w = left_w.min(if compact { 260.0 } else { 300.0 });
+    let mut action_y = if compact { content_top + 118.0 } else { content_top + 166.0 };
+
+    let new_clicked = draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "welcome:new_project",
+        UiRect::new(left_x, action_y, btn_w, 44.0),
+        "New Project",
+        Some(Icon::Plus),
+        ButtonTone::Crimson,
+        RADIUS_CONTROL,
+        20,
+    )
+    .clicked;
+    action_y += 52.0;
+
+    let open_clicked = draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "welcome:open_project",
+        UiRect::new(left_x, action_y, btn_w, 38.0),
+        "Open Project Folder…",
+        Some(Icon::Folder),
+        ButtonTone::Filled,
+        RADIUS_CONTROL,
+        20,
+    )
+    .clicked;
+
+    if compact {
+        action_y += 48.0;
+    } else {
+        action_y += 54.0;
+    }
+
+    if let Some(err) = &state.welcome_error {
+        let err_r = UiRect::new(left_x, action_y, btn_w, 34.0);
+        ui.push_rounded_rect(
+            err_r,
+            theme::hex_alpha(0xf2556b, 0.12),
+            RADIUS_CONTROL,
+            STATUS_ERR,
+            1.0,
+        );
+        text.draw_wrapped(
+            ui,
+            UiRect::new(err_r.x + 8.0, err_r.y + 5.0, err_r.w - 16.0, 26.0),
+            err,
+            TextStyle::ui(10.5, STATUS_ERR),
+        );
+    } else if !compact {
+        text.draw_wrapped(
+            ui,
+            UiRect::new(left_x, action_y, btn_w, 54.0),
+            "Projects save as plain folders with project.json and motion scenes —\nfully editable by you and your AI agents.",
+            TextStyle::ui(10.5, TEXT_MUTED),
+        );
+    }
+
+    // Right column: Recent Projects
+    let recent_hdr_r = UiRect::new(right_x, right_y, right_w, 24.0);
+    text.draw_label(
+        ui,
+        recent_hdr_r,
+        "RECENT PROJECTS",
+        TextStyle::ui_bold(11.0, TEXT_SECONDARY),
+    );
+    let count = state.welcome_recent.len();
+    text.draw_label(
+        ui,
+        UiRect::new(right_x, right_y, right_w, 24.0),
+        &if count == 0 {
+            "No recent projects".to_string()
+        } else {
+            format!("{count} saved")
+        },
+        TextStyle::mono(10.0, TEXT_MUTED).with_align(TextAlign::Right),
+    );
+
+    let list_y = right_y + 32.0;
+    let row_h = 58.0;
+    let row_gap = 8.0;
+    let max_rows = (((content_bottom - list_y - 12.0).max(row_h) + row_gap) / (row_h + row_gap))
+        .floor()
+        .max(1.0) as usize;
+
+    if state.welcome_recent.is_empty() {
+        let empty_r = UiRect::new(right_x, list_y, right_w, 112.0);
+        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CARD, BORDER_SUBTLE, 1.0);
+        draw_icon(
+            ui,
+            Icon::FolderPlus,
+            UiRect::new(empty_r.x + 18.0, empty_r.y + 22.0, 22.0, 22.0),
+            TEXT_MUTED,
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(empty_r.x + 52.0, empty_r.y + 18.0, empty_r.w - 68.0, 20.0),
+            "No recent projects yet",
+            TextStyle::ui_bold(13.0, TEXT_PRIMARY),
+        );
+        text.draw_wrapped(
+            ui,
+            UiRect::new(empty_r.x + 52.0, empty_r.y + 42.0, empty_r.w - 68.0, 50.0),
+            "Click New Project to create your first edit, or open an existing project folder.",
+            TextStyle::ui(11.0, TEXT_SECONDARY),
+        );
+    } else {
+        let recent_snapshot = state.welcome_recent.clone();
+        for (idx, item) in recent_snapshot.iter().take(max_rows).enumerate() {
+            let row = UiRect::new(
+                right_x,
+                list_y + idx as f32 * (row_h + row_gap),
+                right_w,
+                row_h,
+            );
+            let hit_id = format!("welcome:recent:{idx}");
+            hits.register(hit_id.clone(), row, 15);
+            let hov = row.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            let missing = !item.path.join("project.json").is_file();
+            ui.push_rounded_rect(
+                row,
+                if hov { BG_INPUT } else { BG_CARD },
+                RADIUS_CARD,
+                if hov { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                if hov { 1.2 } else { 1.0 },
+            );
+            // Accent bar on hover
+            if hov {
+                ui.push_rounded_rect(
+                    UiRect::new(row.x, row.y + 10.0, 3.0, row.h - 20.0),
+                    ACCENT_CRIMSON_BRIGHT,
+                    1.5,
+                    [0.0; 4],
+                    0.0,
+                );
+            }
+            let name_r = UiRect::new(row.x + 14.0, row.y + 9.0, row.w - 84.0, 18.0);
+            text.draw_label(
+                ui,
+                name_r,
+                &item.name,
+                TextStyle::ui_bold(13.0, TEXT_PRIMARY),
+            );
+            let path_str = item.path.to_string_lossy();
+            text.draw_label(
+                ui,
+                UiRect::new(row.x + 14.0, row.y + 29.0, row.w - 84.0, 16.0),
+                &path_str,
+                TextStyle::mono(10.0, TEXT_MUTED),
+            );
+            if missing {
+                let badge_r = UiRect::new(row.x + row.w - 72.0, row.y + 9.0, 54.0, 18.0);
+                ui.push_rounded_rect(
+                    badge_r,
+                    theme::hex_alpha(0xf2556b, 0.14),
+                    9.0,
+                    STATUS_ERR,
+                    1.0,
+                );
+                text.draw_label(
+                    ui,
+                    badge_r,
+                    "Missing",
+                    TextStyle::ui_bold(9.0, STATUS_ERR).with_align(TextAlign::Center),
+                );
+            } else {
+                draw_icon(
+                    ui,
+                    Icon::ChevronRight,
+                    UiRect::new(row.x + row.w - 34.0, row.y + 20.0, 15.0, 15.0),
+                    if hov { ACCENT_CRIMSON_BRIGHT } else { TEXT_MUTED },
+                );
+            }
+            if hov && input.mouse_pressed {
+                let path = item.path.clone();
+                if let Err(err) = state.open_welcome_project(&path) {
+                    state.welcome_error = Some(err);
+                }
+            }
+        }
+    }
+
+    // Footer hints
+    let foot_y = win.y + win.h - 28.0;
+    text.draw_label(
+        ui,
+        UiRect::new(win.x + pad_x + 12.0, foot_y, 360.0, 16.0),
+        "Studio ready · GPU stage · Native AI co-editor",
+        TextStyle::ui(10.0, TEXT_MUTED),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(win.x + win.w - pad_x - 220.0, foot_y, 220.0, 16.0),
+        "Projects directory: Anakot Projects",
+        TextStyle::mono(9.5, TEXT_MUTED).with_align(TextAlign::Right),
+    );
+
+    // Actions are processed after drawing so the UI is consistent for the frame.
+    if new_clicked {
+        let parent = welcome::default_projects_root();
+        if let Err(err) = state.create_welcome_project(&parent, "Untitled Project") {
+            state.welcome_error = Some(err);
+        }
+    }
+    if open_clicked {
+        // Drop the dialog before mutating editor state.
+        let picked = rfd::FileDialog::new()
+            .set_title("Open Anakot Project Folder")
+            .pick_folder();
+        if let Some(dir) = picked {
+            if let Err(err) = state.open_welcome_project(&dir) {
+                state.welcome_error = Some(err);
+            }
+        }
+    }
+
+}

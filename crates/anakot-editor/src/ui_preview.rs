@@ -6,9 +6,10 @@
 //! - Sleek minimalist Transport Bar underneath (`<< ▶/⏸ >>`, crimson scrubber
 //!   slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, fullscreen toggle `F`).
 
-use crate::state::{ActiveDrag, EditorState};
+use crate::state::{ActiveDrag, EditorState, StageObjectSelection};
 use anakot_core::{
-    evaluate_clip_property_at, evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign,
+    evaluate_clip_property_at, evaluate_scene, CollisionMode, EvaluatedPrimitiveKind,
+    TextAlign as CoreTextAlign, TimelineTool,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
@@ -21,10 +22,12 @@ use anakot_ui::{
     TextRenderer, TextStyle,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_preview_chrome(
     state: &mut EditorState,
     layout: &StudioLayout,
     ui: &mut UiBatchRenderer,
+    overlay: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
@@ -36,6 +39,22 @@ pub fn render_preview_chrome(
     if layout.preview_rail.w >= 24.0 {
         render_preview_rail(state, layout.preview_rail, ui, text, hits, input);
     }
+
+    // Relocated vertical tool strip on the right edge of the preview center zone.
+    if layout.preview_tool_rail.w >= 24.0 {
+        render_tool_rail(
+            state,
+            layout.preview_tool_rail,
+            ui,
+            overlay,
+            text,
+            hits,
+            input,
+        );
+    }
+
+    // Object-selection drag interaction directly on the preview stage.
+    handle_stage_object_selection(state, layout.preview_stage, hits, input);
 
     // Subtle elevation & crisp rim around the 16:9 stage viewport
     let stage = layout.preview_stage;
@@ -51,6 +70,273 @@ pub fn render_preview_chrome(
     // Sleek minimalist Transport Bar underneath
     render_transport_bar(state, layout.transport_bar, ui, text, hits, input);
 }
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_rail(
+    state: &mut EditorState,
+    rail: UiRect,
+    ui: &mut UiBatchRenderer,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) {
+    ui.push_rect(rail, BG_WINDOW);
+    ui.push_line(
+        [rail.x + 0.5, rail.y],
+        [rail.x + 0.5, rail.y + rail.h],
+        1.0,
+        BORDER_SUBTLE,
+    );
+
+    // Adaptive sizing guarantees all 8 tools fit cleanly with ZERO clipping even at 960×600!
+    let top_pad = 6.0;
+    let bot_pad = 6.0;
+    let divider_extra = 10.0; // 2 subtle section dividers (5px each)
+    let avail_h = (rail.h - top_pad - bot_pad - divider_extra).max(120.0);
+    let btn_s = ((avail_h - 18.0) / 8.0).clamp(17.0, 28.0).floor();
+    let gap = ((avail_h - btn_s * 8.0) / 7.0).clamp(2.0, 5.0).floor();
+    let bx = rail.x + (rail.w - btn_s) * 0.5;
+    let mut y = rail.y + top_pad;
+
+    let mut hovered_tooltip: Option<(UiRect, &'static str)> = None;
+
+    // 1. Magnet (N)
+    let r1 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp1 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:tool_magnet",
+        r1,
+        Icon::Magnet,
+        if state.magnet_snap {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp1.hovered {
+        hovered_tooltip = Some((r1, "Magnet Snap (N)"));
+    }
+    if resp1.clicked {
+        state.magnet_snap = !state.magnet_snap;
+    }
+    y += btn_s + gap;
+
+    // 2. Keyframes (Shift+K)
+    let r2 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp2 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:tool_keyframes",
+        r2,
+        Icon::Keyframes,
+        if state.show_keyframes {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp2.hovered {
+        hovered_tooltip = Some((r2, "Show Keyframes (Shift+K)"));
+    }
+    if resp2.clicked {
+        state.show_keyframes = !state.show_keyframes;
+    }
+    y += btn_s + gap + 2.0;
+
+    ui.push_line(
+        [rail.x + 8.0, y],
+        [rail.x + rail.w - 8.0, y],
+        1.0,
+        BORDER_SUBTLE,
+    );
+    y += 3.0;
+
+    // 3. Pointer (V)
+    let r3 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp3 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:tool_pointer",
+        r3,
+        Icon::Pointer,
+        if state.active_tool == TimelineTool::Pointer {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp3.hovered {
+        hovered_tooltip = Some((r3, "Pointer Tool (V)"));
+    }
+    if resp3.clicked {
+        state.active_tool = TimelineTool::Pointer;
+        state.select_object_mode = false;
+    }
+    y += btn_s + gap;
+
+    // 3b. Select Object (Adobe-style, O) — drag directly on preview stage
+    let r_sel = UiRect::new(bx, y, btn_s, btn_s);
+    let resp_sel = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:tool_select_object",
+        r_sel,
+        Icon::SelectObject,
+        if state.select_object_mode {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp_sel.hovered {
+        hovered_tooltip = Some((r_sel, "Select Object Tool (O)"));
+    }
+    if resp_sel.clicked {
+        state.select_object_mode = !state.select_object_mode;
+        if state.select_object_mode {
+            state.active_tool = TimelineTool::Pointer;
+            state.show_toast("Select Object — drag a region over the preview");
+        }
+    }
+    y += btn_s + gap;
+
+    // 4. Cut (C)
+    let r4 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp4 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:tool_cut",
+        r4,
+        Icon::Cut,
+        if state.active_tool == TimelineTool::Cut {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp4.hovered {
+        hovered_tooltip = Some((r4, "Cut / Razor (C)"));
+    }
+    if resp4.clicked {
+        state.active_tool = TimelineTool::Cut;
+        state.select_object_mode = false;
+    }
+    y += btn_s + gap + 2.0;
+
+    ui.push_line(
+        [rail.x + 8.0, y],
+        [rail.x + rail.w - 8.0, y],
+        1.0,
+        BORDER_SUBTLE,
+    );
+    y += 3.0;
+
+    // 5. Overwrite (Alt+O)
+    let r5 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp5 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:mode_overwrite",
+        r5,
+        Icon::Overwrite,
+        if state.collision_mode == CollisionMode::Overwrite {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp5.hovered {
+        hovered_tooltip = Some((r5, "Overwrite Mode (Alt+O)"));
+    }
+    if resp5.clicked {
+        state.collision_mode = CollisionMode::Overwrite;
+        state.show_toast("Collision: Overwrite (Alt+O)");
+    }
+    y += btn_s + gap;
+
+    // 6. Block (Alt+B)
+    let r6 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp6 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:mode_block",
+        r6,
+        Icon::Block,
+        if state.collision_mode == CollisionMode::Block {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp6.hovered {
+        hovered_tooltip = Some((r6, "Block Mode — No Overlap (Alt+B)"));
+    }
+    if resp6.clicked {
+        state.collision_mode = CollisionMode::Block;
+        state.show_toast("Collision: Block (Alt+B)");
+    }
+    y += btn_s + gap;
+
+    // 7. New Track (Alt+N)
+    let r7 = UiRect::new(bx, y, btn_s, btn_s);
+    let resp7 = draw_icon_button(
+        ui,
+        hits,
+        input,
+        "timeline:mode_new_track",
+        r7,
+        Icon::NewTrack,
+        if state.collision_mode == CollisionMode::NewTrack {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    );
+    if resp7.hovered {
+        hovered_tooltip = Some((r7, "New Track Mode (Alt+N)"));
+    }
+    if resp7.clicked {
+        state.collision_mode = CollisionMode::NewTrack;
+        state.show_toast("Collision: New Track (Alt+N)");
+    }
+
+    // Crisp hover tooltip pill drawn on `overlay` right next to the tool rail
+    if let Some((anchor, label)) = hovered_tooltip {
+        let style = TextStyle::ui(11.0, TEXT_PRIMARY);
+        let (tw, _) = text.measure_line(label, style);
+        let tip_w = (tw + 16.0).clamp(90.0, 220.0);
+        let tip_h = 22.0;
+        let tip_y = (anchor.y + (anchor.h - tip_h) * 0.5)
+            .clamp(rail.y + 4.0, rail.y + rail.h - tip_h - 4.0);
+        let tip_r = UiRect::new((rail.x - tip_w - 6.0).max(0.0), tip_y, tip_w, tip_h);
+        overlay.push_shadow(tip_r, 6.0, 8.0, theme::hex_alpha(0x000000, 0.55));
+        overlay.push_rounded_rect(tip_r, BG_ELEVATED, 6.0, BORDER, 1.0);
+        text.draw_label(
+            overlay,
+            UiRect::new(tip_r.x + 8.0, tip_r.y, tip_r.w - 16.0, tip_r.h),
+            label,
+            style,
+        );
+    }
+}
+
 
 fn render_preview_rail(
     state: &mut EditorState,
@@ -201,6 +487,329 @@ fn render_preview_rail(
     );
     if follow_hov && input.mouse_pressed {
         state.toggle_follow_ai();
+    }
+}
+
+
+/// Handle click-drag object selection directly on the preview stage while the
+/// Adobe-style Select Object tool is active.
+fn handle_stage_object_selection(
+    state: &mut EditorState,
+    stage: UiRect,
+    _hits: &mut HitMap,
+    input: &mut InputState,
+) {
+    if stage.w <= 2.0 || stage.h <= 2.0 {
+        return;
+    }
+    let inside_stage = stage.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
+    if state.select_object_mode
+        && input.mouse_pressed
+        && inside_stage
+        && state.active_drag.is_none()
+        && !state.welcome_active
+    {
+        state.active_drag = Some(ActiveDrag::StageObjectSelect {
+            origin: input.mouse_pos,
+        });
+        state.stage_selection_rect = Some(UiRect::new(input.mouse_pos[0], input.mouse_pos[1], 1.0, 1.0));
+    }
+
+    let drag_origin = match &state.active_drag {
+        Some(ActiveDrag::StageObjectSelect { origin }) => Some(*origin),
+        _ => None,
+    };
+    if let Some(origin) = drag_origin {
+        let drag_rect = selection_rect_from_drag(origin, input.mouse_pos, stage);
+        state.stage_selection_rect = Some(drag_rect);
+        if input.mouse_released {
+            finish_stage_object_selection(state, stage, drag_rect);
+            if matches!(state.active_drag, Some(ActiveDrag::StageObjectSelect { .. })) {
+                state.active_drag = None;
+            }
+            state.stage_selection_rect = None;
+        }
+    }
+}
+
+fn selection_rect_from_drag(origin: [f32; 2], current: [f32; 2], stage: UiRect) -> UiRect {
+    let cx0 = origin[0].clamp(stage.x, stage.x + stage.w);
+    let cy0 = origin[1].clamp(stage.y, stage.y + stage.h);
+    let cx1 = current[0].clamp(stage.x, stage.x + stage.w);
+    let cy1 = current[1].clamp(stage.y, stage.y + stage.h);
+    let dx = (cx1 - cx0).abs();
+    let dy = (cy1 - cy0).abs();
+    if dx < 4.0 && dy < 4.0 {
+        // Treat a click/tiny drag as a 6px probe around the pointer.
+        let r = 3.0;
+        let x0 = (cx0 - r).clamp(stage.x, stage.x + stage.w);
+        let y0 = (cy0 - r).clamp(stage.y, stage.y + stage.h);
+        let x1 = (cx0 + r).clamp(stage.x, stage.x + stage.w);
+        let y1 = (cy0 + r).clamp(stage.y, stage.y + stage.h);
+        return UiRect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    }
+    let x0 = cx0.min(cx1);
+    let y0 = cy0.min(cy1);
+    UiRect::new(x0, y0, (cx1 - cx0).abs().max(1.0), (cy1 - cy0).abs().max(1.0))
+}
+
+/// Build selectable preview-stage objects mapped into screen-space rects.
+fn stage_object_candidates(state: &EditorState, stage: UiRect) -> Vec<(StageObjectSelection, UiRect)> {
+    let mut out = Vec::new();
+    if stage.w <= 2.0 || stage.h <= 2.0 {
+        return out;
+    }
+
+    if let Some((clip, scene, local_t, trans, _mods)) = state.active_stage_scene() {
+        let frame = evaluate_scene(scene, local_t);
+        let sx = stage.w / frame.width.max(1) as f32;
+        let sy = stage.h / frame.height.max(1) as f32;
+        let clip_opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+            .unwrap_or(clip.transform.opacity) as f32;
+        let clip_dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x) as f32)
+            * sx;
+        let clip_dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y) as f32)
+            * sy;
+        let (trans_alpha, trans_dx, trans_dy) = match trans {
+            None => (1.0_f32, 0.0_f32, 0.0_f32),
+            Some(tr) => tr
+                .preset
+                .evaluate_overlay_transform(tr.progress, stage.w, stage.h),
+        };
+        if trans_alpha > 0.01 && clip_opacity > 0.01 {
+            for prim in &frame.primitives {
+                if prim.opacity <= 0.01 {
+                    continue;
+                }
+                let rx = stage.x + prim.bounds[0] * sx + trans_dx + clip_dx;
+                let ry = stage.y + prim.bounds[1] * sy + trans_dy + clip_dy;
+                let rw = (prim.bounds[2] * sx * prim.scale[0].abs().max(0.05)).max(1.0);
+                let rh = (prim.bounds[3] * sy * prim.scale[1].abs().max(0.05)).max(1.0);
+                let screen_rect = UiRect::new(rx, ry, rw, rh);
+                let norm_bounds = [
+                    ((rx - stage.x) / stage.w).clamp(0.0, 1.0),
+                    ((ry - stage.y) / stage.h).clamp(0.0, 1.0),
+                    (rw / stage.w).clamp(0.0, 1.0),
+                    (rh / stage.h).clamp(0.0, 1.0),
+                ];
+                let layer_name = scene
+                    .layers
+                    .iter()
+                    .find(|l| l.id == prim.layer_id)
+                    .and_then(|l| l.name.clone())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| prim.layer_id.clone());
+                let kind_label = match &prim.kind {
+                    EvaluatedPrimitiveKind::Text { .. } => "Text",
+                    EvaluatedPrimitiveKind::Image { .. } => "Image",
+                    EvaluatedPrimitiveKind::ShaderQuad { .. } => "Effect",
+                    _ => "Shape",
+                };
+                out.push((
+                    StageObjectSelection {
+                        clip_id: clip.id.clone(),
+                        object_id: prim.layer_id.clone(),
+                        name: layer_name,
+                        kind_label: kind_label.to_string(),
+                        norm_bounds,
+                    },
+                    screen_rect,
+                ));
+            }
+        }
+    }
+
+    // Clip-level text overlays (caption/text strips rendered outside MotionScenes).
+    let t = state.playhead_sec;
+    let sy_stage = stage.h / state.manifest.height.max(1) as f32;
+    let sx_stage = stage.w / state.manifest.width.max(1) as f32;
+    for clip in &state.manifest.clips {
+        let Some(txt) = &clip.text else {
+            continue;
+        };
+        if txt.text.trim().is_empty() || clip.muted == Some(true) || t < clip.timeline_start || t > clip.timeline_end() {
+            continue;
+        }
+        let track_visible = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|tr| tr.id == clip.track_id)
+            .is_none_or(|tr| !tr.hidden && !tr.muted);
+        if !track_visible {
+            continue;
+        }
+        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+        let clip_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+            .unwrap_or(clip.transform.opacity) as f32;
+        if clip_op <= 0.01 {
+            continue;
+        }
+        let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x) as f32)
+            * sx_stage;
+        let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y) as f32)
+            * sy_stage;
+        let screen_rect = UiRect::new(
+            stage.x + stage.w * 0.08 + dx,
+            stage.y + stage.h * 0.72 + dy,
+            stage.w * 0.84,
+            stage.h * 0.24,
+        );
+        let norm_bounds = [
+            ((screen_rect.x - stage.x) / stage.w).clamp(0.0, 1.0),
+            ((screen_rect.y - stage.y) / stage.h).clamp(0.0, 1.0),
+            (screen_rect.w / stage.w).clamp(0.0, 1.0),
+            (screen_rect.h / stage.h).clamp(0.0, 1.0),
+        ];
+        out.push((
+            StageObjectSelection {
+                clip_id: clip.id.clone(),
+                object_id: format!("text:{}", clip.id),
+                name: clip.name.clone(),
+                kind_label: "Text".to_string(),
+                norm_bounds,
+            },
+            screen_rect,
+        ));
+    }
+
+    out
+}
+
+fn finish_stage_object_selection(state: &mut EditorState, stage: UiRect, selection_rect: UiRect) {
+    let candidates = stage_object_candidates(state, stage);
+    let mut best: Option<(f32, StageObjectSelection)> = None;
+    for (candidate, screen_rect) in candidates {
+        let inter = screen_rect.intersect(selection_rect);
+        let area = inter.w.max(0.0) * inter.h.max(0.0);
+        if area <= 0.01 {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((best_area, _)) => area >= *best_area - 1e-4,
+        };
+        if replace {
+            best = Some((area, candidate));
+        }
+    }
+    match best {
+        Some((_, selection)) => {
+            state.select_stage_object(selection);
+        }
+        None => {
+            state.clear_stage_selected_object();
+            state.show_toast("No object in selection");
+        }
+    }
+}
+
+/// Draw selection marquee and selected object highlight on the preview stage overlay.
+fn render_stage_selection_overlay(
+    state: &EditorState,
+    stage: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+) {
+    if let Some(rect) = state.stage_selection_rect {
+        let clamped = UiRect::new(
+            rect.x.clamp(stage.x, stage.x + stage.w),
+            rect.y.clamp(stage.y, stage.y + stage.h),
+            rect.w.min(stage.w).max(1.0),
+            rect.h.min(stage.h).max(1.0),
+        );
+        overlay.push_rounded_rect(
+            clamped,
+            theme::hex_alpha(0xe0315a, 0.16),
+            2.0,
+            ACCENT_CRIMSON_BRIGHT,
+            1.5,
+        );
+        // Corner brackets
+        let arm = 10.0_f32.min(clamped.w * 0.35).min(clamped.h * 0.35);
+        let x0 = clamped.x;
+        let y0 = clamped.y;
+        let x1 = clamped.x + clamped.w;
+        let y1 = clamped.y + clamped.h;
+        for (a, b) in [
+            ([x0, y0], [x0 + arm, y0]),
+            ([x0, y0], [x0, y0 + arm]),
+            ([x1, y0], [x1 - arm, y0]),
+            ([x1, y0], [x1, y0 + arm]),
+            ([x0, y1], [x0 + arm, y1]),
+            ([x0, y1], [x0, y1 - arm]),
+            ([x1, y1], [x1 - arm, y1]),
+            ([x1, y1], [x1, y1 - arm]),
+        ] {
+            overlay.push_line(a, b, 2.0, ACCENT_CRIMSON_BRIGHT);
+        }
+    }
+
+    if let Some(sel) = &state.stage_selected_object {
+        let r = sel.screen_bounds(stage);
+        if r.w > 1.0 && r.h > 1.0 {
+            overlay.push_rounded_rect(
+                r,
+                theme::hex_alpha(0xe0315a, 0.06),
+                2.0,
+                theme::with_alpha(ACCENT_CRIMSON_BRIGHT, 0.85),
+                1.25,
+            );
+            let arm = 9.0_f32.min(r.w * 0.35).min(r.h * 0.35);
+            let x0 = r.x;
+            let y0 = r.y;
+            let x1 = r.x + r.w;
+            let y1 = r.y + r.h;
+            for (a, b) in [
+                ([x0, y0], [x0 + arm, y0]),
+                ([x0, y0], [x0, y0 + arm]),
+                ([x1, y0], [x1 - arm, y0]),
+                ([x1, y0], [x1, y0 + arm]),
+                ([x0, y1], [x0 + arm, y1]),
+                ([x0, y1], [x0, y1 - arm]),
+                ([x1, y1], [x1 - arm, y1]),
+                ([x1, y1], [x1, y1 - arm]),
+            ] {
+                overlay.push_line(a, b, 2.0, ACCENT_CRIMSON_BRIGHT);
+            }
+            let label = format!("{} · {}", sel.kind_label, sel.name);
+            let style = TextStyle::ui_bold(10.5, TEXT_PRIMARY);
+            let (tw, _) = text.measure_line(&label, style);
+            let pill_w = (tw + 16.0).clamp(60.0, (stage.w - 12.0).max(60.0));
+            let pill_h = 20.0;
+            let pill_y = if r.y - pill_h - 4.0 >= stage.y {
+                r.y - pill_h - 4.0
+            } else {
+                (r.y + 4.0).min(stage.y + stage.h - pill_h - 4.0)
+            };
+            let pill_x = r.x.clamp(stage.x + 4.0, (stage.x + stage.w - pill_w - 4.0).max(stage.x + 4.0));
+            let pill_r = UiRect::new(pill_x, pill_y, pill_w, pill_h);
+            overlay.push_rounded_rect(pill_r, BG_ELEVATED, 5.0, ACCENT_CRIMSON, 1.0);
+            text.draw_label(
+                overlay,
+                UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
+                &label,
+                style,
+            );
+        }
+    } else if state.select_object_mode && state.stage_selection_rect.is_none() {
+        let hint = "Select Object — drag over an object on the stage";
+        let style = TextStyle::ui(11.0, TEXT_PRIMARY);
+        let (tw, _) = text.measure_line(hint, style);
+        let w = (tw + 20.0).min(stage.w - 16.0);
+        let pill_r = UiRect::new(stage.x + (stage.w - w) * 0.5, stage.y + 10.0, w, 24.0);
+        overlay.push_rounded_rect(pill_r, theme::hex_alpha(0x15151a, 0.88), 12.0, ACCENT_CRIMSON, 1.0);
+        text.draw_label(
+            overlay,
+            UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
+            hint,
+            style,
+        );
     }
 }
 
@@ -583,6 +1192,9 @@ pub fn render_preview_stage_overlay(
         overlay.push_line([cx - 10.0, cy], [cx + 10.0, cy], 1.0, guide_col);
         overlay.push_line([cx, cy - 10.0], [cx, cy + 10.0], 1.0, guide_col);
     }
+
+    // Select Object marquee / selected object highlight overlay
+    render_stage_selection_overlay(state, stage, overlay, text);
 
     // Floating Follow-AI status / toast badge at top-center of stage
     if let Some((msg, alpha_rem)) = &state.toast {

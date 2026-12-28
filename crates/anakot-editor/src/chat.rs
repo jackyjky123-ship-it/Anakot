@@ -126,6 +126,9 @@ pub struct ChatUiState {
     pub registry: Arc<RunRegistry>,
     pub active_run: Option<ActiveRunState>,
     pub messages: Vec<ChatEntry>,
+    /// Explicit Selected Object from the preview stage Select Object tool
+    /// (overrides clip-derived selection when dispatching an agent prompt).
+    pub selected_object: Option<SelectedObjectRef>,
     pub composer: TextEditState,
     pub scroll_y: f32,
     pub auto_scroll_bottom: bool,
@@ -203,6 +206,7 @@ impl ChatUiState {
             registry: Arc::new(RunRegistry::new()),
             active_run: None,
             messages: vec![welcome],
+            selected_object: None,
             composer: TextEditState::new("", true),
             scroll_y: 0.0,
             auto_scroll_bottom: true,
@@ -645,6 +649,18 @@ impl ChatUiState {
         dirty
     }
 
+    /// Resolve the Selected Object sent with agent prompts: explicit preview-stage
+    /// selection wins over clip-derived selection.
+    pub fn effective_selected_object(
+        &self,
+        manifest: &ProjectManifest,
+        selected_clip_ids: &[String],
+    ) -> Option<SelectedObjectRef> {
+        self.selected_object
+            .clone()
+            .or_else(|| build_selected_object(manifest, selected_clip_ids))
+    }
+
     fn dispatch_run(
         &mut self,
         prompt: String,
@@ -658,7 +674,7 @@ impl ChatUiState {
             .unwrap_or_else(|| manifest.root_dir.clone());
         let run_id = format!("run-{}", Uuid::new_v4().simple());
 
-        let selected_object = build_selected_object(manifest, selected_clip_ids);
+        let selected_object = self.effective_selected_object(manifest, selected_clip_ids);
 
         let request = AgentPromptRequest {
             run_id: Some(run_id.clone()),
@@ -807,6 +823,28 @@ pub fn format_mm_ss(sec: f64) -> String {
 mod tests {
     use super::*;
     use anakot_core::create_demo_project;
+
+    #[test]
+    fn explicit_selected_object_overrides_clip_derived_selection() {
+        let demo = create_demo_project();
+        let mut chat = ChatUiState::new(false);
+        let clip_selected = chat.effective_selected_object(&demo.manifest, &["clip-scene-1".into()]);
+        assert_eq!(clip_selected.unwrap().clip_id, "clip-scene-1");
+
+        chat.selected_object = Some(SelectedObjectRef {
+            clip_id: "clip-scene-2".into(),
+            name: "Callout Title".into(),
+            strip_type: anakot_core::StripType::Motion,
+            track_id: "track-v2".into(),
+            track_name: Some("V2".into()),
+            motion_module: Some("motion/scene-2-lower-third.motion.json".into()),
+        });
+        let explicit = chat
+            .effective_selected_object(&demo.manifest, &["clip-scene-1".into()])
+            .unwrap();
+        assert_eq!(explicit.clip_id, "clip-scene-2");
+        assert_eq!(explicit.name, "Callout Title");
+    }
 
     #[test]
     fn mid_run_status_reply_and_queueing_never_block_composer() {

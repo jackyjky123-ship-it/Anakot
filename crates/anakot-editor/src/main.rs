@@ -16,6 +16,8 @@ mod ui_inspector;
 mod ui_preview;
 mod ui_timeline;
 mod ui_updater;
+mod ui_welcome;
+mod welcome;
 
 use crate::app::AnakotApp;
 use crate::renderer::StudioRenderer;
@@ -31,6 +33,7 @@ struct CliArgs {
     demo_update_modal: bool,
     demo_modifiers: bool,
     demo_media_folders: bool,
+    welcome: bool,
 }
 
 /// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
@@ -56,6 +59,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_update_modal: false,
         demo_modifiers: false,
         demo_media_folders: false,
+        welcome: false,
     };
 
     while let Some(arg) = args.next() {
@@ -92,13 +96,16 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-media-folders" => {
                 cli.demo_media_folders = true;
             }
+            "--welcome" => {
+                cli.welcome = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "Anakot Studio — Pure-Rust wgpu + Slang NLE & Real-Time AI Co-Editor\n\
                      \n\
                      USAGE:\n\
-                       anakot [--project <dir>] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers]\n\
+                       anakot [--project <dir>] [--welcome] [--width 1440] [--height 900]\n\
+                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers]\n\
                        anakot --tts-cli [--status | --project-root <dir> --text <string> ...]\n"
                 );
                 std::process::exit(0);
@@ -123,13 +130,26 @@ fn main() {
 
     let mut state = match &cli.project {
         Some(dir) => match EditorState::open_folder(dir, !is_snapshot) {
-            Ok(s) => s,
+            Ok(mut s) => {
+                if !is_snapshot {
+                    s.record_recent_current();
+                }
+                s
+            }
             Err(err) => {
                 eprintln!("anakot: failed to open project `{}`: {err}", dir.display());
                 std::process::exit(1);
             }
         },
-        None => EditorState::new_demo(!is_snapshot),
+        None => {
+            // Interactive launch with no --project opens the Welcome screen; snapshots keep
+            // the studio demo default unless --welcome is explicitly passed.
+            if cli.welcome || !is_snapshot {
+                EditorState::new_welcome(!is_snapshot)
+            } else {
+                EditorState::new_demo(!is_snapshot)
+            }
+        }
     };
 
     if cli.demo_ai_streaming {
@@ -224,6 +244,7 @@ mod tests {
             "transport:scrubber",
             "timeline:tool_magnet",
             "timeline:tool_pointer",
+            "timeline:tool_select_object",
             "timeline:tool_cut",
             "timeline:ruler",
             "chat:composer",
@@ -1344,19 +1365,26 @@ mod tests {
         let c1_trimmed = state.manifest.clips.iter().find(|c| c.id == "clip-scene-1").unwrap();
         assert!((c1_trimmed.timeline_end() - c2_init.timeline_start).abs() < 1e-4);
 
-        // 2. At compact 960x600: ALL 7 tool rail buttons fit inside tool_rail with zero clipping,
-        // and Track Header elements (`select`, `vis`, `lock`, `add`) have ZERO horizontal overlap!
+        // 2. At compact 960x600: ALL 8 tool rail buttons fit inside the relocated preview tool rail
+        // with zero clipping, and Track Header elements (`select`, `vis`, `lock`, `add`) have ZERO
+        // horizontal overlap!
         let compact = ctx.create_offscreen_target(960, 600);
         let mut renderer = StudioRenderer::new(&ctx, compact.format);
         let mut st_c = EditorState::new_demo(false);
         let mut inp_c = InputState::new();
         let layout =
             renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut inp_c, 960.0, 600.0, 1.0);
-        let rail = layout.timeline_tool_rail.unwrap();
+        let rail = layout.preview_tool_rail;
+        assert!(
+            rail.x >= layout.preview_stage.x + layout.preview_stage.w - 1.0
+                || rail.x + rail.w >= layout.preview_stage.x + layout.preview_stage.w,
+            "tool rail must sit at the right edge of the preview center zone"
+        );
         for key in [
             "timeline:tool_magnet",
             "timeline:tool_keyframes",
             "timeline:tool_pointer",
+            "timeline:tool_select_object",
             "timeline:tool_cut",
             "timeline:mode_overwrite",
             "timeline:mode_block",
@@ -1422,5 +1450,220 @@ mod tests {
         click_hs.on_left_press();
         renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut click_hs, 960.0, 600.0, 1.0);
         assert!(st_c.scroll_x_sec > 0.1, "horizontal scrollbar click/drag must scroll timeline");
+    }
+
+    #[test]
+    fn select_object_tool_drag_populates_chat_composer_chip_and_overlay() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+
+        // Activate the relocated Adobe-style Select Object tool button.
+        let tool_r = renderer
+            .hits
+            .rect_of("timeline:tool_select_object")
+            .expect("select object tool button");
+        let mut click_tool = InputState::new();
+        click_tool.mouse_pos = [tool_r.x + tool_r.w * 0.5, tool_r.y + tool_r.h * 0.5];
+        click_tool.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_tool,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.select_object_mode, "clicking tool must enable select-object mode");
+        assert_eq!(state.active_tool, anakot_core::TimelineTool::Pointer);
+
+        // Drag a small region over the center hero card on the preview stage.
+        let stage = layout.preview_stage;
+        let cx = stage.x + stage.w * 0.5;
+        let cy = stage.y + stage.h * 0.5;
+        let mut press = InputState::new();
+        press.mouse_pos = [cx, cy];
+        press.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut press, 1440.0, 900.0, 1.0);
+        assert!(
+            matches!(state.active_drag, Some(state::ActiveDrag::StageObjectSelect { .. })),
+            "press inside stage must start StageObjectSelect drag"
+        );
+        assert!(state.stage_selection_rect.is_some());
+
+        let mut release = InputState::new();
+        release.mouse_pos = [cx + 5.0, cy + 5.0];
+        release.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut release, 1440.0, 900.0, 1.0);
+
+        let sel = state
+            .stage_selected_object
+            .clone()
+            .expect("drag over hero card must select an object");
+        assert!(!sel.object_id.is_empty());
+        assert!(!sel.name.is_empty());
+        assert_eq!(state.selected_clip_ids, vec![sel.clip_id.clone()]);
+        let chat_sel = state
+            .chat
+            .selected_object
+            .clone()
+            .expect("stage selection must populate chat.selected_object");
+        assert_eq!(chat_sel.clip_id, sel.clip_id);
+        assert_eq!(chat_sel.name, sel.name);
+        let expected_prefix = format!("Edit selected object \"{}\" — ", sel.name);
+        assert!(
+            state.chat.composer.text.starts_with(&expected_prefix),
+            "composer must be auto-filled, got {:?}",
+            state.chat.composer.text
+        );
+        let clear_r = renderer
+            .hits
+            .rect_of("chat:selected_object_clear")
+            .expect("selected-object chip must render in AI chat");
+        assert!(renderer.hits.rect_of("chat:selected_object_chip").is_some());
+
+        // Explicit chip removal clears both chip and SelectedObjectRef context.
+        let mut clear_click = InputState::new();
+        clear_click.mouse_pos = [clear_r.x + clear_r.w * 0.5, clear_r.y + clear_r.h * 0.5];
+        clear_click.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut clear_click,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.stage_selected_object.is_none());
+        assert!(state.chat.selected_object.is_none());
+    }
+
+    #[test]
+    fn media_bin_import_uses_native_picker_buttons_instead_of_path_text_input() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.select_single_clip(None);
+        state.idle_tab = state::InspectorIdleTab::MediaBin;
+        let mut input = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:media_import_btn").is_some());
+        assert!(renderer.hits.rect_of("inspector:media_import_folder_btn").is_some());
+        assert!(
+            renderer.hits.rect_of("inspector:media_import_input").is_none(),
+            "typed path input must be replaced by native OS chooser buttons"
+        );
+    }
+
+    #[test]
+    fn welcome_lists_recent_projects_and_enters_studio_on_new_or_recent() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let projects_dir = tmp.path().join("projects");
+        let existing_root = tmp.path().join("Existing Project");
+        anakot_project::create_project(&existing_root, "Existing Project").unwrap();
+
+        let old_cfg = std::env::var_os("ANAKOT_CONFIG_DIR");
+        let old_projects = std::env::var_os("ANAKOT_PROJECTS_DIR");
+        std::env::set_var("ANAKOT_CONFIG_DIR", &cfg_dir);
+        std::env::set_var("ANAKOT_PROJECTS_DIR", &projects_dir);
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.welcome_active = true;
+        state.welcome_recent = vec![welcome::RecentProject {
+            name: "Existing Project".into(),
+            path: existing_root.clone(),
+            last_opened: "2026-12-28T00:00:00Z".into(),
+        }];
+        let mut input = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+
+        assert!(renderer.hits.rect_of("welcome:new_project").is_some());
+        assert!(renderer.hits.rect_of("welcome:open_project").is_some());
+        let recent_r = renderer
+            .hits
+            .rect_of("welcome:recent:0")
+            .expect("recent project row must be registered");
+        let pixels = ctx.readback_rgba8(&target).unwrap();
+        let active_px = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 30 || px[1] > 30 || px[2] > 30)
+            .count();
+        assert!(active_px > 2_000, "welcome screen must render visible chrome");
+
+        // Clicking a recent project enters the Studio editor on that project.
+        let mut click_recent = InputState::new();
+        click_recent.mouse_pos = [recent_r.x + 40.0, recent_r.y + 20.0];
+        click_recent.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_recent,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.welcome_active, "recent click must enter Studio");
+        assert_eq!(state.manifest.name, "Existing Project");
+        assert_eq!(
+            state.project_root.as_deref(),
+            Some(existing_root.as_path())
+        );
+        let persisted = crate::welcome::load_recent_projects_from(
+            &crate::welcome::config_dir().join("recent_projects.json"),
+        );
+        assert_eq!(persisted[0].name, "Existing Project");
+
+        // Re-open welcome and click New Project: creates a fresh project folder and enters Studio.
+        state.welcome_active = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        let new_r = renderer.hits.rect_of("welcome:new_project").unwrap();
+        let mut click_new = InputState::new();
+        click_new.mouse_pos = [new_r.x + new_r.w * 0.5, new_r.y + new_r.h * 0.5];
+        click_new.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_new,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.welcome_active, "New Project must enter Studio");
+        let root = state.project_root.clone().expect("new project root");
+        assert!(root.join("project.json").is_file());
+        assert!(root.starts_with(projects_dir.canonicalize().unwrap_or(projects_dir.clone())));
+        // Render a post-click Studio frame to confirm the editor swaps in cleanly.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("timeline:tool_select_object").is_some());
+
+        match old_cfg {
+            Some(v) => std::env::set_var("ANAKOT_CONFIG_DIR", v),
+            None => std::env::remove_var("ANAKOT_CONFIG_DIR"),
+        }
+        match old_projects {
+            Some(v) => std::env::set_var("ANAKOT_PROJECTS_DIR", v),
+            None => std::env::remove_var("ANAKOT_PROJECTS_DIR"),
+        }
     }
 }

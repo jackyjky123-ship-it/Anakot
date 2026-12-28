@@ -2,9 +2,9 @@
 //! split-pane resizers, and aspect-fitted preview stage calculation.
 
 use crate::theme::{
-    HEADER_HEIGHT, PREVIEW_RAIL_WIDTH, RULER_HEIGHT, SPLITTER_THICKNESS, STEREO_METER_WIDTH,
-    TIMELINE_ACTION_BAR_HEIGHT, TIMELINE_HSCROLL_HEIGHT, TIMELINE_TOOL_RAIL_WIDTH,
-    TRACK_HEADER_WIDTH, TRANSPORT_HEIGHT,
+    HEADER_HEIGHT, PREVIEW_RAIL_WIDTH, PREVIEW_TOOL_RAIL_WIDTH, RULER_HEIGHT, SPLITTER_THICKNESS,
+    STEREO_METER_WIDTH, TIMELINE_ACTION_BAR_HEIGHT, TIMELINE_HSCROLL_HEIGHT, TRACK_HEADER_WIDTH,
+    TRANSPORT_HEIGHT,
 };
 use anakot_gpu::UiRect;
 use taffy::prelude::*;
@@ -44,6 +44,7 @@ pub struct StudioLayout {
     pub left_splitter: Option<UiRect>,
     pub center_zone: UiRect,
     pub preview_rail: UiRect,
+    pub preview_tool_rail: UiRect,
     pub preview_canvas: UiRect,
     pub preview_stage: UiRect,
     pub transport_bar: UiRect,
@@ -52,7 +53,6 @@ pub struct StudioLayout {
     pub timeline_splitter: Option<UiRect>,
     pub timeline: Option<UiRect>,
     pub timeline_action_bar: Option<UiRect>,
-    pub timeline_tool_rail: Option<UiRect>,
     pub timeline_headers: Option<UiRect>,
     pub timeline_ruler: Option<UiRect>,
     pub timeline_tracks: Option<UiRect>,
@@ -255,43 +255,57 @@ pub fn compute_studio_layout(
         )
     });
 
-    // Center preview sub-layout: left rail + main canvas + bottom transport bar.
+    // Center preview sub-layout: left preview rail + main canvas + right preview tool rail
+    // (the relocated 7-tool strip) + bottom transport bar.
     let rail_w = if cfg.fullscreen_preview {
         0.0
     } else {
         PREVIEW_RAIL_WIDTH.min((center_zone.w * 0.16).max(36.0))
     };
+    let tool_w = if cfg.fullscreen_preview {
+        0.0
+    } else {
+        PREVIEW_TOOL_RAIL_WIDTH.min((center_zone.w * 0.16).max(36.0))
+    };
     let preview_rail = UiRect::new(center_zone.x, center_zone.y, rail_w, center_zone.h);
+    let preview_tool_rail = UiRect::new(
+        center_zone.x + center_zone.w - tool_w,
+        center_zone.y,
+        tool_w,
+        center_zone.h,
+    );
+    let preview_inner_x = center_zone.x + rail_w;
+    let preview_inner_w = (center_zone.w - rail_w - tool_w).max(1.0);
     let transport_h = TRANSPORT_HEIGHT.min(center_zone.h * 0.3);
     let transport_bar = UiRect::new(
-        center_zone.x + rail_w,
+        preview_inner_x,
         center_zone.y + center_zone.h - transport_h,
-        (center_zone.w - rail_w).max(1.0),
+        preview_inner_w,
         transport_h,
     );
     let preview_canvas = UiRect::new(
-        center_zone.x + rail_w,
+        preview_inner_x,
         center_zone.y,
-        (center_zone.w - rail_w).max(1.0),
+        preview_inner_w,
         (center_zone.h - transport_h).max(1.0),
     );
     let preview_stage = fit_aspect_rect(preview_canvas, stage_aspect, 18.0);
 
-    // Bottom timeline sub-layout: tool rail | action bar + (track headers | ruler+lanes+hscroll) | stereo dB meter.
+    // Bottom timeline sub-layout: action bar + (track headers | ruler+lanes+hscroll) | stereo dB meter.
+    // The tool strip now lives at the right edge of the preview center zone, so the
+    // timeline reclaims the full left edge for track headers.
     let (
         timeline_action_bar,
-        timeline_tool_rail,
         timeline_headers,
         timeline_ruler,
         timeline_tracks,
         timeline_hscroll,
         stereo_meter,
     ) = if let Some(tl) = timeline {
-        let tool_w = TIMELINE_TOOL_RAIL_WIDTH;
         let meter_w = STEREO_METER_WIDTH;
-        let middle_w = (tl.w - tool_w - meter_w).max(160.0);
+        let middle_w = (tl.w - meter_w).max(160.0);
         let header_w = TRACK_HEADER_WIDTH.min((middle_w * 0.26).clamp(132.0, 172.0));
-        let lanes_x = tl.x + tool_w + header_w;
+        let lanes_x = tl.x + header_w;
         let lanes_w = (middle_w - header_w).max(60.0);
         let action_h = TIMELINE_ACTION_BAR_HEIGHT;
         let ruler_h = RULER_HEIGHT;
@@ -302,16 +316,15 @@ pub fn compute_studio_layout(
         let hscroll_y = tracks_y + tracks_h;
 
         (
-            Some(UiRect::new(tl.x + tool_w, tl.y, middle_w, action_h)),
-            Some(UiRect::new(tl.x, tl.y, tool_w, tl.h)),
-            Some(UiRect::new(tl.x + tool_w, tracks_y, header_w, tracks_h + hscroll_h)),
+            Some(UiRect::new(tl.x, tl.y, middle_w, action_h)),
+            Some(UiRect::new(tl.x, tracks_y, header_w, tracks_h + hscroll_h)),
             Some(UiRect::new(lanes_x, ruler_y, lanes_w, ruler_h)),
             Some(UiRect::new(lanes_x, tracks_y, lanes_w, tracks_h)),
             Some(UiRect::new(lanes_x, hscroll_y, lanes_w, hscroll_h)),
             Some(UiRect::new(tl.x + tl.w - meter_w, tl.y, meter_w, tl.h)),
         )
     } else {
-        (None, None, None, None, None, None, None)
+        (None, None, None, None, None, None)
     };
 
     StudioLayout {
@@ -321,6 +334,7 @@ pub fn compute_studio_layout(
         left_splitter,
         center_zone,
         preview_rail,
+        preview_tool_rail,
         preview_canvas,
         preview_stage,
         transport_bar,
@@ -329,7 +343,6 @@ pub fn compute_studio_layout(
         timeline_splitter,
         timeline,
         timeline_action_bar,
-        timeline_tool_rail,
         timeline_headers,
         timeline_ruler,
         timeline_tracks,

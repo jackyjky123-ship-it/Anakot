@@ -54,6 +54,10 @@ impl AnakotApp {
 
     /// Dispatch global studio keyboard shortcuts when no text field has focus.
     fn handle_global_shortcuts(&mut self) {
+        if self.state.welcome_active {
+            self.input.keys_pressed.clear();
+            return;
+        }
         if self.input.focused_field.is_some() {
             return;
         }
@@ -86,6 +90,7 @@ impl AnakotApp {
                     self.state.chat.show_provider_menu = false;
                     self.state.chat.show_model_menu = false;
                     self.state.show_fps_dropdown = false;
+                    self.state.select_object_mode = false;
                     if self.state.layout_cfg.fullscreen_preview {
                         self.state.layout_cfg.fullscreen_preview = false;
                     }
@@ -144,8 +149,22 @@ impl AnakotApp {
                         }
                     } else {
                         match lower.as_str() {
-                            "v" => self.state.active_tool = TimelineTool::Pointer,
-                            "c" => self.state.active_tool = TimelineTool::Cut,
+                            "v" => {
+                                self.state.active_tool = TimelineTool::Pointer;
+                                self.state.select_object_mode = false;
+                            }
+                            "c" => {
+                                self.state.active_tool = TimelineTool::Cut;
+                                self.state.select_object_mode = false;
+                            }
+                            "o" => {
+                                self.state.select_object_mode = !self.state.select_object_mode;
+                                if self.state.select_object_mode {
+                                    self.state.active_tool = TimelineTool::Pointer;
+                                    self.state
+                                        .show_toast("Select Object — drag a region over the preview");
+                                }
+                            }
                             "n" => self.state.magnet_snap = !self.state.magnet_snap,
                             "s" => self.state.split_at_current_playhead(),
                             "q" => self.state.ripple_trim_selected(RippleTrimSide::Start),
@@ -315,6 +334,7 @@ impl ApplicationHandler for AnakotApp {
                             let view = frame
                                 .texture
                                 .create_view(&wgpu::TextureViewDescriptor::default());
+                            let was_welcome = self.state.welcome_active;
                             gpu.renderer.render_frame(
                                 &gpu.ctx,
                                 &view,
@@ -325,6 +345,9 @@ impl ApplicationHandler for AnakotApp {
                                 sf,
                             );
                             frame.present();
+                            if was_welcome != self.state.welcome_active {
+                                gpu.window.request_redraw();
+                            }
                         }
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             gpu.surface.resize(&gpu.ctx, phys.width, phys.height);

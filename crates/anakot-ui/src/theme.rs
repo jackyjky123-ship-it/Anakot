@@ -120,6 +120,7 @@ pub const TEXT_ON_ACCENT: [f32; 4] = hex(0xffffff);
 pub const HEADER_HEIGHT: f32 = 40.0;
 pub const PREVIEW_RAIL_WIDTH: f32 = 48.0;
 pub const TRANSPORT_HEIGHT: f32 = 44.0;
+pub const PREVIEW_TOOL_RAIL_WIDTH: f32 = 42.0;
 pub const TIMELINE_TOOL_RAIL_WIDTH: f32 = 42.0;
 pub const TIMELINE_ACTION_BAR_HEIGHT: f32 = 26.0;
 pub const TIMELINE_HSCROLL_HEIGHT: f32 = 12.0;

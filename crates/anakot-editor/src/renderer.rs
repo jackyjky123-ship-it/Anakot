@@ -3,7 +3,7 @@
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
 use crate::state::{ActiveDrag, EditorState};
-use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater};
+use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater, ui_welcome};
 use anakot_gpu::{GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer};
 use anakot_ui::theme::{
     self, ACCENT_CRIMSON, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
@@ -77,6 +77,36 @@ impl StudioRenderer {
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.waveform
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
+
+        // Welcome / Recent Projects launcher: full-window screen before Studio editor.
+        if state.welcome_active {
+            let t = state.time_sec;
+            ui_welcome::render_welcome(
+                state,
+                layout.window,
+                &mut self.ui_base,
+                &mut self.text,
+                &mut self.hits,
+                input,
+                t,
+            );
+            self.text
+                .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
+            self.text
+                .sync_atlas(ctx, &mut self.ui_overlay, &mut self.overlay_atlas_ver);
+            state.last_draw_primitives =
+                self.ui_base.primitive_count() + self.ui_overlay.primitive_count();
+            let mut encoder = ctx
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("anakot-welcome-frame"),
+                });
+            self.ui_base
+                .render(ctx, &mut encoder, target_view, Some(theme::clear_color()));
+            self.ui_overlay.render(ctx, &mut encoder, target_view, None);
+            ctx.queue().submit(Some(encoder.finish()));
+            return layout;
+        }
 
         // Modal & floating dropdown input interception (BEFORE underlying panels!).
         let modal_open =
@@ -169,6 +199,7 @@ impl StudioRenderer {
             state,
             &layout,
             &mut self.ui_base,
+            &mut self.ui_overlay,
             &mut self.text,
             &mut self.hits,
             panel_input,

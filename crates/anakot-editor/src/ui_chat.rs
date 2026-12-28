@@ -322,7 +322,12 @@ pub fn render_ai_panel(
         22.0 + (queued.len().min(3) as f32) * 32.0 + 8.0
     };
     let composer_h = 68.0;
-    let bottom_h = queue_h + composer_h + 14.0;
+    let selected_chip_h = if state.stage_selected_object.is_some() {
+        28.0
+    } else {
+        0.0
+    };
+    let bottom_h = queue_h + selected_chip_h + composer_h + 14.0;
     let transcript_top = top_divider_y + 6.0;
     let transcript_bottom = (rect.y + rect.h - bottom_h).max(transcript_top + 40.0);
     let transcript_rect = UiRect::new(
@@ -794,6 +799,42 @@ pub fn render_ai_panel(
                 .steer_now(&id, root.as_deref(), &manifest, playhead, &sel);
         }
         by += queue_h;
+    }
+
+    // Selected Object chip (populated by the preview-stage Select Object tool)
+    if let Some(sel) = state.stage_selected_object.clone() {
+        let chip_r = UiRect::new(ix, by, iw, 24.0);
+        hits.register("chat:selected_object_chip", chip_r, 10);
+        ui.push_rounded_rect(chip_r, ACCENT_CRIMSON_SOFT, 6.0, ACCENT_CRIMSON, 1.0);
+        draw_icon(
+            ui,
+            Icon::SelectObject,
+            UiRect::new(chip_r.x + 7.0, chip_r.y + 5.0, 13.0, 13.0),
+            ACCENT_CRIMSON_BRIGHT,
+        );
+        let close_r = UiRect::new(chip_r.x + chip_r.w - 24.0, chip_r.y + 3.0, 18.0, 18.0);
+        let label = format!("Selected · {} · {}", sel.kind_label, sel.name);
+        text.draw_label(
+            ui,
+            UiRect::new(chip_r.x + 25.0, chip_r.y, (chip_r.w - 54.0).max(40.0), chip_r.h),
+            &label,
+            TextStyle::ui_bold(10.5, ACCENT_CRIMSON_BRIGHT),
+        );
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            "chat:selected_object_clear",
+            close_r,
+            Icon::Close,
+            ButtonTone::Subtle,
+            12,
+        )
+        .clicked
+        {
+            state.clear_stage_selected_object();
+        }
+        by += selected_chip_h;
     }
 
     // -----------------------------------------------------------------------

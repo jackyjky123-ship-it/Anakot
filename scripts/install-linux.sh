@@ -102,6 +102,17 @@ trap - EXIT
 
 echo "Installed Anakot binary -> $TARGET_BIN"
 
+# Best-effort runtime dependency check (does not fail installation).
+if command -v ldd >/dev/null 2>&1; then
+    MISSING_LIBS="$(ldd "$TARGET_BIN" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')"
+    if [[ -n "$MISSING_LIBS" ]]; then
+        echo "Warning: missing runtime libraries: $MISSING_LIBS" >&2
+        echo "On Debian/Ubuntu install them with:" >&2
+        echo "  sudo apt-get install -y libgtk-3-0 libvulkan1 libx11-6 libxcursor1 libxi6 libxrandr2 libxkbcommon0 libwayland-client0 ffmpeg" >&2
+        echo "On Fedora: sudo dnf install -y gtk3 vulkan-loader libX11 libXcursor libXi libXrandr libxkbcommon wayland ffmpeg" >&2
+    fi
+fi
+
 escape_desktop_exec_arg() {
     local raw="$1"
     raw="${raw//\\/\\\\}"

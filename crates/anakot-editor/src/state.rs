@@ -6,13 +6,13 @@ use crate::chat::{ChatUiState, LandedSceneChip};
 use crate::ui_updater::UpdaterUiState;
 use anakot_core::{
     add_visual_modifier, box_select_clips, compute_snap, copy_modifiers, create_demo_project,
-    delete_clips, duplicate_clips, evaluate_visual_modifiers_at, move_clips, normalize_manifest,
-    paste_modifiers, replace_clip_properties, ripple_delete, ripple_trim_to_playhead,
-    set_clip_transitions, set_intro_outro_transition, split_at_playhead, trim_clip, Clip,
-    ClipTransitions, CollisionMode, EasingType, HistoryStack, ModifierCategory, ModifierClipboard,
-    MotionScene, ProjectManifest, RationalTime, RippleTrimSide, SnapQuery, TimelineTool, Track,
-    TrackKind, TransitionKind, TransitionPlacement, TransitionPreset, TrimEdge, VisualModifier,
-    VisualModifierEffect,
+    delete_clips, duplicate_clips, evaluate_visual_modifiers_at, infer_strip_type, move_clips,
+    normalize_manifest, paste_modifiers, replace_clip_properties, ripple_delete,
+    ripple_trim_to_playhead, set_clip_transitions, set_intro_outro_transition, split_at_playhead,
+    trim_clip, Clip, ClipTransitions, CollisionMode, EasingType, HistoryStack, ModifierCategory,
+    ModifierClipboard, MotionScene, ProjectManifest, RationalTime, RippleTrimSide, SelectedObjectRef,
+    SnapQuery, TimelineTool, Track, TrackKind, TransitionKind, TransitionPlacement,
+    TransitionPreset, TrimEdge, VisualModifier, VisualModifierEffect,
 };
 use anakot_gpu::{ActiveTransitionPreset, UiRect};
 use anakot_media::import_media_files;
@@ -87,6 +87,45 @@ pub struct MediaBinItem {
     pub folder_id: Option<String>,
 }
 
+/// Preview-stage object currently selected with the Adobe-style Select Object tool.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StageObjectSelection {
+    pub clip_id: String,
+    pub object_id: String,
+    pub name: String,
+    pub kind_label: String,
+    /// `[x, y, width, height]` normalized to the preview stage (0..=1).
+    pub norm_bounds: [f32; 4],
+}
+
+impl StageObjectSelection {
+    pub fn screen_bounds(&self, stage: UiRect) -> UiRect {
+        UiRect::new(
+            stage.x + self.norm_bounds[0] * stage.w,
+            stage.y + self.norm_bounds[1] * stage.h,
+            self.norm_bounds[2] * stage.w,
+            self.norm_bounds[3] * stage.h,
+        )
+    }
+
+    pub fn to_selected_object_ref(&self, manifest: &ProjectManifest) -> Option<SelectedObjectRef> {
+        let clip = manifest.clips.iter().find(|c| c.id == self.clip_id)?;
+        let track_name = manifest
+            .tracks
+            .iter()
+            .find(|t| t.id == clip.track_id)
+            .map(|t| t.name.clone());
+        Some(SelectedObjectRef {
+            clip_id: clip.id.clone(),
+            name: self.name.clone(),
+            strip_type: infer_strip_type(clip),
+            track_id: clip.track_id.clone(),
+            track_name,
+            motion_module: clip.motion_path().map(str::to_string),
+        })
+    }
+}
+
 /// Active pointer-captured drag interaction.
 #[derive(Debug, Clone)]
 pub enum ActiveDrag {
@@ -132,6 +171,9 @@ pub enum ActiveDrag {
         initial_manifest: ProjectManifest,
     },
     MarqueeSelect {
+        origin: [f32; 2],
+    },
+    StageObjectSelect {
         origin: [f32; 2],
     },
     ResizeLeftPane {
@@ -197,6 +239,16 @@ pub struct EditorState {
     pub active_snap_guide: Option<f64>,
     pub marquee_rect: Option<UiRect>,
 
+    // Preview-stage Select Object tool
+    pub select_object_mode: bool,
+    pub stage_selected_object: Option<StageObjectSelection>,
+    pub stage_selection_rect: Option<UiRect>,
+
+    // Welcome launcher
+    pub welcome_active: bool,
+    pub welcome_recent: Vec<crate::welcome::RecentProject>,
+    pub welcome_error: Option<String>,
+
     // Inspector & header editing
     pub idle_tab: InspectorIdleTab,
     pub clip_tab: InspectorClipTab,
@@ -260,6 +312,39 @@ impl EditorState {
     pub fn new_demo(probe_providers: bool) -> Self {
         let demo = create_demo_project();
         Self::from_bundle(demo.manifest, demo.motion_scenes, None, probe_providers)
+    }
+
+    /// Launch into the Welcome / Recent Projects screen (interactive launch with no --project).
+    pub fn new_welcome(probe_providers: bool) -> Self {
+        let mut state = Self::new_demo(probe_providers);
+        state.welcome_active = true;
+        state.welcome_recent = crate::welcome::load_recent_projects();
+        state.welcome_error = None;
+        state
+    }
+
+    /// Open a project folder from the Welcome screen and enter the Studio editor.
+    pub fn open_welcome_project(&mut self, root: &Path) -> Result<(), String> {
+        let opened = Self::open_folder(root, true)?;
+        *self = opened;
+        self.welcome_active = false;
+        self.welcome_error = None;
+        self.record_recent_current();
+        Ok(())
+    }
+
+    /// Create a new project under `parent` and immediately enter the Studio editor.
+    pub fn create_welcome_project(&mut self, parent: &Path, name: &str) -> Result<PathBuf, String> {
+        let root = crate::welcome::create_welcome_project(parent, name)?;
+        self.open_welcome_project(&root)?;
+        Ok(root)
+    }
+
+    /// Persist the currently open project at the top of the Recent Projects list.
+    pub fn record_recent_current(&mut self) {
+        if let Some(root) = self.project_root.clone() {
+            self.welcome_recent = crate::welcome::record_recent_project(&root, &self.manifest.name);
+        }
     }
 
     /// Open a project folder on disk and attach a live [`ProjectWatcher`].
@@ -383,6 +468,12 @@ impl EditorState {
             active_drag: None,
             active_snap_guide: None,
             marquee_rect: None,
+            select_object_mode: false,
+            stage_selected_object: None,
+            stage_selection_rect: None,
+            welcome_active: false,
+            welcome_recent: Vec::new(),
+            welcome_error: None,
             idle_tab: InspectorIdleTab::Project,
             clip_tab: InspectorClipTab::Effect,
             inspector_scroll_y: 0.0,
@@ -1153,44 +1244,142 @@ impl EditorState {
         self.show_toast(format!("Inserted {}", item.name));
     }
 
+    /// Apply a preview-stage Select Object selection: sync clip selection,
+    /// populate the AI chat Selected Object chip, and auto-fill the composer.
+    pub fn select_stage_object(&mut self, selection: StageObjectSelection) {
+        let object_name = selection.name.clone();
+        let kind_label = selection.kind_label.clone();
+        let clip_id = selection.clip_id.clone();
+        self.stage_selected_object = Some(selection);
+        self.selected_clip_ids = vec![clip_id];
+        self.selected_track_id = None;
+        self.sync_inspector_fields();
+        self.chat.selected_object = self
+            .stage_selected_object
+            .as_ref()
+            .and_then(|sel| sel.to_selected_object_ref(&self.manifest));
+        self.chat
+            .composer
+            .set_text(format!("Edit selected object \"{object_name}\" — "));
+        self.show_toast(format!("Selected {kind_label}: {object_name}"));
+    }
+
+    /// Clear the preview-stage Selected Object chip and AI selected-object context.
+    pub fn clear_stage_selected_object(&mut self) {
+        self.stage_selected_object = None;
+        self.stage_selection_rect = None;
+        self.chat.selected_object = None;
+    }
+
+    /// Pure path-collection helper: expand files/folders into importable media
+    /// paths with their inferred track kind.
+    pub fn expand_media_import_paths(paths: &[PathBuf]) -> Vec<(PathBuf, TrackKind)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        fn visit(
+            path: &Path,
+            depth: u8,
+            out: &mut Vec<(PathBuf, TrackKind)>,
+            seen: &mut HashSet<PathBuf>,
+        ) {
+            if let Some(kind) = media_kind_for_path(path) {
+                let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                if seen.insert(key) {
+                    out.push((path.to_path_buf(), kind));
+                }
+                return;
+            }
+            if depth < 4 && path.is_dir() {
+                let Ok(read) = std::fs::read_dir(path) else {
+                    return;
+                };
+                let mut children: Vec<PathBuf> = read
+                    .filter_map(|entry| entry.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        !p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with('.'))
+                    })
+                    .collect();
+                children.sort();
+                for child in children {
+                    visit(&child, depth + 1, out, seen);
+                }
+            }
+        }
+        for path in paths {
+            visit(path, 0, &mut out, &mut seen);
+        }
+        out
+    }
+
+    /// Import one or more files/folders selected from the native OS chooser.
+    /// Returns the number of successfully imported media assets.
+    pub fn import_media_paths(&mut self, paths: &[PathBuf]) -> usize {
+        if paths.is_empty() {
+            return 0;
+        }
+        let files = Self::expand_media_import_paths(paths);
+        if files.is_empty() {
+            self.show_toast("No supported video/audio files found");
+            return 0;
+        }
+        let total = files.len();
+        let mut imported = 0usize;
+        let mut last_error: Option<String> = None;
+        for (path, kind) in files {
+            match self.import_media_file(&path, kind) {
+                Ok(()) => imported += 1,
+                Err(err) => last_error = Some(err),
+            }
+        }
+        if imported > 0 {
+            self.show_toast(if imported == 1 {
+                "Imported 1 media file".to_string()
+            } else {
+                format!("Imported {imported} of {total} media files")
+            });
+        } else if let Some(err) = last_error {
+            self.show_toast(format!("Import error: {err}"));
+        }
+        imported
+    }
+
+    fn import_media_file(&mut self, path: &Path, kind: TrackKind) -> Result<(), String> {
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let meta = import_media_files(&root, path, kind).map_err(|e| e.to_string())?;
+        let item = MediaBinItem {
+            name: meta.file_name.clone(),
+            kind: meta.kind,
+            duration: meta.duration.max(1.0),
+            path: Some(meta.relative_path),
+            motion_scene: None,
+            folder_id: self.active_media_folder_id.clone(),
+        };
+        self.media_bin.push(item.clone());
+        self.insert_media_bin_item(&item);
+        self.media_path_edit.clear();
+        Ok(())
+    }
+
+    #[allow(dead_code)]
     pub fn import_media_path(&mut self, path_str: &str) {
         let trimmed = path_str.trim();
         if trimmed.is_empty() {
             self.show_toast("Enter a file path to import");
             return;
         }
-        let path = Path::new(trimmed);
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let kind = if matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "flac" | "aac") {
-            TrackKind::Audio
-        } else {
-            TrackKind::Video
-        };
-        let root = self
-            .project_root
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
-        match import_media_files(&root, path, kind) {
-            Ok(meta) => {
-                let item = MediaBinItem {
-                    name: meta.file_name.clone(),
-                    kind: meta.kind,
-                    duration: meta.duration.max(1.0),
-                    path: Some(meta.relative_path),
-                    motion_scene: None,
-                    folder_id: self.active_media_folder_id.clone(),
-                };
-                self.media_bin.push(item.clone());
-                self.insert_media_bin_item(&item);
-                self.media_path_edit.clear();
-            }
-            Err(err) => {
-                self.show_toast(format!("Import error: {err}"));
-            }
+        let path = PathBuf::from(trimmed);
+        if !path.exists() {
+            self.show_toast(format!("Import error: media file not found: {trimmed}"));
+            return;
+        }
+        let imported = self.import_media_paths(&[path]);
+        if imported == 1 {
+            self.show_toast("Imported media file");
         }
     }
 
@@ -1630,6 +1819,26 @@ pub fn clamp_trim_target_non_overlapping(
     }
 }
 
+fn media_kind_for_path(path: &Path) -> Option<TrackKind> {
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "wav" | "mp3" | "m4a" | "ogg" | "oga" | "flac" | "aac" | "opus" | "aiff" | "aif" => {
+            Some(TrackKind::Audio)
+        }
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mpg" | "mpeg" | "ts" | "mts"
+        | "m2ts" | "flv" | "wmv" | "3gp" | "ogv" | "png" | "jpg" | "jpeg" | "webp" | "bmp"
+        | "tif" | "tiff" => Some(TrackKind::Video),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1697,5 +1906,42 @@ mod tests {
             "paused Follow-AI must not hijack playhead"
         );
         assert!(state.ai_pulse_clips.contains_key("clip-ai-4"));
+    }
+    #[test]
+    fn import_paths_scan_folders_dedupe_and_classify_media() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let media_dir = tmp.path().join("Media");
+        let nested = media_dir.join("nested");
+        fs::create_dir_all(nested.join(".hidden")).unwrap();
+        fs::write(media_dir.join("clip.mp4"), b"fake").unwrap();
+        fs::write(media_dir.join("voice.WAV"), b"fake").unwrap();
+        fs::write(nested.join("still.png"), b"fake").unwrap();
+        fs::write(nested.join("notes.txt"), b"notes").unwrap();
+        fs::write(nested.join(".hidden").join("ignored.mp4"), b"fake").unwrap();
+
+        let expanded = EditorState::expand_media_import_paths(std::slice::from_ref(&media_dir));
+        let names: Vec<(String, TrackKind)> = expanded
+            .iter()
+            .map(|(p, k)| (p.file_name().unwrap().to_string_lossy().into_owned(), *k))
+            .collect();
+        assert_eq!(names.len(), 3, "expected 3 supported media files, got {names:?}");
+        assert!(names.contains(&("clip.mp4".into(), TrackKind::Video)));
+        assert!(names.contains(&("voice.WAV".into(), TrackKind::Audio)));
+        assert!(names.contains(&("still.png".into(), TrackKind::Video)));
+        assert!(!names.iter().any(|(n, _)| n == "notes.txt" || n == "ignored.mp4"));
+
+        // Passing an already-scanned file alongside its parent folder dedupes it.
+        let expanded = EditorState::expand_media_import_paths(&[
+            media_dir.join("clip.mp4"),
+            media_dir.clone(),
+        ]);
+        assert_eq!(expanded.len(), 3);
+        // Non-media files and missing paths yield nothing.
+        assert!(EditorState::expand_media_import_paths(&[
+            nested.join("notes.txt"),
+            tmp.path().join("missing.mp4")
+        ])
+        .is_empty());
     }
 }

@@ -112,7 +112,7 @@ if [[ -n "$NOTES_FILE" ]]; then
 elif [[ -n "$NOTES_OVERRIDE" ]]; then
     RELEASE_NOTES="$NOTES_OVERRIDE"
 else
-    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — GPU-native AI video editor with portable single-file download and safe in-app self-updater."
+    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — GPU-native AI video editor with Welcome/Recent Projects launcher, preview-stage Select Object AI tool, native GTK3 file/folder import, relocated preview tool rail, and safe in-app self-updater."
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
@@ -182,7 +182,15 @@ To uninstall later:
 Runtime Requirements
 --------------------
 - Linux x86_64 with Vulkan (or OpenGL/Wayland/X11) GPU drivers
+- GTK 3 runtime library (package libgtk-3-0 on Debian/Ubuntu, gtk3 on Fedora/Arch)
+  used by the native Import Files / Import Folder OS picker and project dialogs
 - Optional: ffmpeg & ffprobe on PATH for video/audio media import and MP4 export
+
+Quick Install via Terminal
+--------------------------
+  curl -fsSL https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest/download/anakot-linux-x86_64 -o ~/.local/bin/anakot
+  chmod +x ~/.local/bin/anakot
+  ~/.local/bin/anakot
 
 Project & Releases
 ------------------

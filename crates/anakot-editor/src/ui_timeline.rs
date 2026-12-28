@@ -1,7 +1,7 @@
 //! Bottom Minimalist GPU Timeline (Phase 7A Overhaul):
-//! - Adaptive non-clipping far-left icon-only Tool Rail: all 7 tools (Magnet N,
-//!   Keyframes, Pointer V, Cut C, Overwrite Alt+O, Block Alt+B, New Track Alt+N)
-//!   always visible even at 960×600, with crisp hover tooltips on `overlay`.
+//! - The adaptive non-clipping Tool Rail (Magnet N, Keyframes, Pointer V, Cut C,
+//!   Overwrite Alt+O, Block Alt+B, New Track Alt+N) is rendered on the right edge
+//!   of the preview center zone (`ui_preview.rs`), always visible even at 960×600.
 //! - Compact Timeline Action Bar (`Split S`, `Duplicate`, `Delete`, `Zoom - / + / Fit`).
 //! - Clean non-overlapping V*/A* Track Headers (`[Name] [Vis/Mute] [Lock] [+]`)
 //!   with synchronized vertical mouse-wheel scrolling and strict visual +
@@ -47,7 +47,6 @@ pub fn render_timeline(
     let (
         Some(tl_rect),
         Some(action_bar),
-        Some(tool_rail),
         Some(headers_rect),
         Some(ruler_rect),
         Some(tracks_rect),
@@ -56,7 +55,6 @@ pub fn render_timeline(
     ) = (
         layout.timeline,
         layout.timeline_action_bar,
-        layout.timeline_tool_rail,
         layout.timeline_headers,
         layout.timeline_ruler,
         layout.timeline_tracks,
@@ -76,10 +74,8 @@ pub fn render_timeline(
         BORDER,
     );
 
-    // 1. Far-left adaptive non-clipping vertical Tool Rail (all 7 tools + hover tooltips)
-    render_tool_rail(state, tool_rail, ui, overlay, text, hits, input);
-
-    // 2. Compact Timeline Action Bar (Split, Duplicate, Delete, Zoom - / + / Fit)
+    // 1. Compact Timeline Action Bar (Split, Duplicate, Delete, Zoom - / + / Fit)
+    // (The vertical tool strip now lives at the right edge of the preview center zone.)
     render_action_bar(state, action_bar, tracks_rect.w, ui, text, hits, input);
 
     // 3. Track header corner cell above headers (aligns cleanly with ruler)
@@ -358,242 +354,6 @@ fn render_action_bar(
         state.pixels_per_sec = (state.pixels_per_sec / 1.25).clamp(18.0, 420.0);
         let max_sx = max_timeline_scroll_x(state, tracks_w);
         state.scroll_x_sec = state.scroll_x_sec.clamp(0.0, max_sx);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_tool_rail(
-    state: &mut EditorState,
-    rail: UiRect,
-    ui: &mut UiBatchRenderer,
-    overlay: &mut UiBatchRenderer,
-    text: &mut TextRenderer,
-    hits: &mut HitMap,
-    input: &InputState,
-) {
-    ui.push_rect(rail, BG_WINDOW);
-    ui.push_line(
-        [rail.x + rail.w - 0.5, rail.y],
-        [rail.x + rail.w - 0.5, rail.y + rail.h],
-        1.0,
-        BORDER_SUBTLE,
-    );
-
-    // Adaptive sizing guarantees all 7 tools fit cleanly with ZERO clipping even at 960×600!
-    let top_pad = 6.0;
-    let bot_pad = 6.0;
-    let divider_extra = 10.0; // 2 subtle section dividers (5px each)
-    let avail_h = (rail.h - top_pad - bot_pad - divider_extra).max(120.0);
-    let btn_s = ((avail_h - 18.0) / 7.0).clamp(17.0, 28.0).floor();
-    let gap = ((avail_h - btn_s * 7.0) / 6.0).clamp(2.0, 5.0).floor();
-    let bx = rail.x + (rail.w - btn_s) * 0.5;
-    let mut y = rail.y + top_pad;
-
-    let mut hovered_tooltip: Option<(UiRect, &'static str)> = None;
-
-    // 1. Magnet (N)
-    let r1 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp1 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:tool_magnet",
-        r1,
-        Icon::Magnet,
-        if state.magnet_snap {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp1.hovered {
-        hovered_tooltip = Some((r1, "Magnet Snap (N)"));
-    }
-    if resp1.clicked {
-        state.magnet_snap = !state.magnet_snap;
-    }
-    y += btn_s + gap;
-
-    // 2. Keyframes (Shift+K)
-    let r2 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp2 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:tool_keyframes",
-        r2,
-        Icon::Keyframes,
-        if state.show_keyframes {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp2.hovered {
-        hovered_tooltip = Some((r2, "Show Keyframes (Shift+K)"));
-    }
-    if resp2.clicked {
-        state.show_keyframes = !state.show_keyframes;
-    }
-    y += btn_s + gap + 2.0;
-
-    ui.push_line(
-        [rail.x + 8.0, y],
-        [rail.x + rail.w - 8.0, y],
-        1.0,
-        BORDER_SUBTLE,
-    );
-    y += 3.0;
-
-    // 3. Pointer (V)
-    let r3 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp3 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:tool_pointer",
-        r3,
-        Icon::Pointer,
-        if state.active_tool == TimelineTool::Pointer {
-            ButtonTone::CrimsonOutline
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp3.hovered {
-        hovered_tooltip = Some((r3, "Pointer Tool (V)"));
-    }
-    if resp3.clicked {
-        state.active_tool = TimelineTool::Pointer;
-    }
-    y += btn_s + gap;
-
-    // 4. Cut (C)
-    let r4 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp4 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:tool_cut",
-        r4,
-        Icon::Cut,
-        if state.active_tool == TimelineTool::Cut {
-            ButtonTone::CrimsonOutline
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp4.hovered {
-        hovered_tooltip = Some((r4, "Cut / Razor (C)"));
-    }
-    if resp4.clicked {
-        state.active_tool = TimelineTool::Cut;
-    }
-    y += btn_s + gap + 2.0;
-
-    ui.push_line(
-        [rail.x + 8.0, y],
-        [rail.x + rail.w - 8.0, y],
-        1.0,
-        BORDER_SUBTLE,
-    );
-    y += 3.0;
-
-    // 5. Overwrite (Alt+O)
-    let r5 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp5 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:mode_overwrite",
-        r5,
-        Icon::Overwrite,
-        if state.collision_mode == CollisionMode::Overwrite {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp5.hovered {
-        hovered_tooltip = Some((r5, "Overwrite Mode (Alt+O)"));
-    }
-    if resp5.clicked {
-        state.collision_mode = CollisionMode::Overwrite;
-        state.show_toast("Collision: Overwrite (Alt+O)");
-    }
-    y += btn_s + gap;
-
-    // 6. Block (Alt+B)
-    let r6 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp6 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:mode_block",
-        r6,
-        Icon::Block,
-        if state.collision_mode == CollisionMode::Block {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp6.hovered {
-        hovered_tooltip = Some((r6, "Block Mode — No Overlap (Alt+B)"));
-    }
-    if resp6.clicked {
-        state.collision_mode = CollisionMode::Block;
-        state.show_toast("Collision: Block (Alt+B)");
-    }
-    y += btn_s + gap;
-
-    // 7. New Track (Alt+N)
-    let r7 = UiRect::new(bx, y, btn_s, btn_s);
-    let resp7 = draw_icon_button(
-        ui,
-        hits,
-        input,
-        "timeline:mode_new_track",
-        r7,
-        Icon::NewTrack,
-        if state.collision_mode == CollisionMode::NewTrack {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        10,
-    );
-    if resp7.hovered {
-        hovered_tooltip = Some((r7, "New Track Mode (Alt+N)"));
-    }
-    if resp7.clicked {
-        state.collision_mode = CollisionMode::NewTrack;
-        state.show_toast("Collision: New Track (Alt+N)");
-    }
-
-    // Crisp hover tooltip pill drawn on `overlay` right next to the tool rail
-    if let Some((anchor, label)) = hovered_tooltip {
-        let style = TextStyle::ui(11.0, TEXT_PRIMARY);
-        let (tw, _) = text.measure_line(label, style);
-        let tip_w = (tw + 16.0).clamp(90.0, 220.0);
-        let tip_h = 22.0;
-        let tip_y = (anchor.y + (anchor.h - tip_h) * 0.5)
-            .clamp(rail.y + 4.0, rail.y + rail.h - tip_h - 4.0);
-        let tip_r = UiRect::new(rail.x + rail.w + 6.0, tip_y, tip_w, tip_h);
-        overlay.push_shadow(tip_r, 6.0, 8.0, theme::hex_alpha(0x000000, 0.55));
-        overlay.push_rounded_rect(tip_r, BG_ELEVATED, 6.0, BORDER, 1.0);
-        text.draw_label(
-            overlay,
-            UiRect::new(tip_r.x + 8.0, tip_r.y, tip_r.w - 16.0, tip_r.h),
-            label,
-            style,
-        );
     }
 }
 

@@ -1541,6 +1541,34 @@ fn render_performance_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn pick_media_files_dialog(state: &EditorState) -> Option<Vec<std::path::PathBuf>> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Import Media Files")
+        .add_filter(
+            "Video & Audio",
+            &[
+                "mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "wmv",
+                "wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff",
+            ],
+        )
+        .add_filter("Videos", &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "wmv"])
+        .add_filter("Audio", &["wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff"])
+        .add_filter("All Files", &["*"]);
+    if let Some(root) = &state.project_root {
+        dialog = dialog.set_directory(root);
+    }
+    dialog.pick_files()
+}
+
+fn pick_media_folder_dialog(state: &EditorState) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title("Import Media Folder");
+    if let Some(root) = &state.project_root {
+        dialog = dialog.set_directory(root);
+    }
+    dialog.pick_folder()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_media_bin_tab(
     state: &mut EditorState,
     x: f32,
@@ -1552,7 +1580,7 @@ fn render_media_bin_tab(
     input: &mut InputState,
 ) -> f32 {
     // 1. Folder Breadcrumb + `+ Folder` button row
-    let add_folder_w = 78.0;
+    let add_folder_w = 92.0;
     let active_folder = state
         .active_media_folder_id
         .as_deref()
@@ -1605,8 +1633,8 @@ fn render_media_bin_tab(
         input,
         "inspector:media_add_folder",
         UiRect::new(x + w - add_folder_w, y, add_folder_w, 24.0),
-        "Folder",
-        Some(Icon::FolderPlus),
+        "New Folder",
+        None,
         if state.creating_media_folder {
             ButtonTone::Crimson
         } else {
@@ -1677,42 +1705,43 @@ fn render_media_bin_tab(
         y += 32.0;
     }
 
-    // 3. Quick file import row (imports directly into active folder if one is open!)
-    let imp_w = (w - 64.0).max(60.0);
-    let import_placeholder = if let Some(f) = &active_folder {
-        format!("Import into {}…", f.name)
-    } else {
-        "Path to video/audio…".to_string()
-    };
-    let imp_res = draw_text_input(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:media_import_input",
-        UiRect::new(x, y, imp_w, 28.0),
-        &mut state.media_path_edit,
-        &import_placeholder,
-        false,
-        state.time_sec,
-        6,
-    );
+    // 3. Native OS file/folder chooser import buttons (imports into active folder if open)
     let import_btn = draw_text_button(
         ui,
         text,
         hits,
         input,
         "inspector:media_import_btn",
-        UiRect::new(x + imp_w + 6.0, y, 58.0, 28.0),
-        "Import",
-        None,
+        UiRect::new(x, y, w, 28.0),
+        "Import Files…",
+        Some(Icon::Video),
+        ButtonTone::Crimson,
+        RADIUS_CONTROL,
+        6,
+    );
+    y += 32.0;
+    let folder_btn = draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:media_import_folder_btn",
+        UiRect::new(x, y, w, 28.0),
+        "Import Folder…",
+        Some(Icon::FolderPlus),
         ButtonTone::Filled,
         RADIUS_CONTROL,
         6,
     );
-    if imp_res.submitted || import_btn.clicked {
-        let p = state.media_path_edit.text.clone();
-        state.import_media_path(&p);
+    if import_btn.clicked {
+        if let Some(paths) = pick_media_files_dialog(state) {
+            state.import_media_paths(&paths);
+        }
+    }
+    if folder_btn.clicked {
+        if let Some(dir) = pick_media_folder_dialog(state) {
+            state.import_media_paths(&[dir]);
+        }
     }
     y += 36.0;
 

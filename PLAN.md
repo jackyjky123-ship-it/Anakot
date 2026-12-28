@@ -11,13 +11,13 @@
 
 ## 1. Goal
 
-Deliver a **one-file Linux download** for testers and a **safe, zero-reinstall in-app self-updater** backed by GitHub Releases (`https://github.com/jackyjky123-ship-it/anakot`):
+Deliver a **one-file Linux download** for testers and a **safe, zero-reinstall in-app self-updater** backed by GitHub Releases (`https://github.com/jackyjky123-ship-it/swichy_studio`):
 
 1. **Truly Portable Single-File Linux Download:**
    - Verified via `ldd`: `target/release/anakot` (22 MB) dynamically links **only** `libc`, `libm`, and `libgcc_s` (Vulkan/Wayland/X11 are loaded via `dlopen`).
    - Package both a standalone `anakot-linux-x86_64` executable and a clean `anakot-v<version>-linux-x86_64.tar.gz` archive + `SHA256SUMS.txt` + `latest.json` release manifest, plus an optional one-line Linux installer/desktop launcher script (`install-linux.sh`) and a GitHub Actions workflow (`.github/workflows/release-linux.yml`) so every version tag (`v0.1.0`, `v0.1.1`, ...) automatically builds and publishes downloadable Linux update artifacts.
 2. **In-App Self-Updater (User Always In Control):**
-   - On startup (non-blocking background check, throttled cleanly) and on-demand via **Header Menu → Check for Updates**, Anakot checks GitHub Releases (`https://api.github.com/repos/jackyjky123-ship-it/anakot/releases/latest`, overridable via `ANAKOT_UPDATE_URL` for local testing & custom feeds).
+   - On startup (non-blocking background check, throttled cleanly) and on-demand via **Header Menu → Check for Updates**, Anakot checks GitHub Releases (`https://api.github.com/repos/jackyjky123-ship-it/swichy_studio/releases/latest`, overridable via `ANAKOT_UPDATE_URL` for local testing & custom feeds).
    - If a newer semver release exists (`remote > current`), show an unobtrusive **Update Available (`vX.Y.Z`)** badge in the top header and an **Update Available** modal displaying version (`v0.1.0 → v0.2.0`), release notes, and download size, with explicit choices:
      - **`Update Now`**: downloads in background with live progress bar (and a **`Cancel`** button during download that cleanly aborts without touching the installed binary!), verifies SHA-256 digest before touching disk, atomically swaps the running binary via sibling temp file + backup `.bak` + `rename` (with automatic rollback on failure), and offers **`Restart Now`** (re-execs preserving `--project <dir>`) or **`Restart Later`**.
      - **`Later` / `Cancel`**: dismisses the dialog immediately without interrupting editing; the subtle header badge (`Update vX.Y.Z`) stays available whenever the user decides to update later.

@@ -7,7 +7,7 @@ use thiserror::Error;
 /// Default GitHub repository owner for Anakot Native releases.
 pub const DEFAULT_REPO_OWNER: &str = "jackyjky123-ship-it";
 /// Default GitHub repository name for Anakot Native releases.
-pub const DEFAULT_REPO_NAME: &str = "anakot";
+pub const DEFAULT_REPO_NAME: &str = "swichy_studio";
 /// Environment variable overriding the release manifest / GitHub Releases API URL.
 pub const UPDATE_URL_ENV: &str = "ANAKOT_UPDATE_URL";
 
@@ -18,7 +18,7 @@ pub struct UpdateConfig {
     pub current_version: String,
     /// GitHub repository owner (default: `"jackyjky123-ship-it"`).
     pub repo_owner: String,
-    /// GitHub repository name (default: `"anakot"`).
+    /// GitHub repository name (default: `"swichy_studio"`).
     pub repo_name: String,
     /// Optional explicit manifest/API URL override (defaults to `ANAKOT_UPDATE_URL` env var).
     pub manifest_url_override: Option<String>,

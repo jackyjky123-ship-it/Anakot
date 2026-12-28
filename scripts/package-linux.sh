@@ -14,7 +14,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 
 REPO_OWNER="${ANAKOT_REPO_OWNER:-jackyjky123-ship-it}"
-REPO_NAME="${ANAKOT_REPO_NAME:-anakot}"
+REPO_NAME="${ANAKOT_REPO_NAME:-swichy_studio}"
 OUT_DIR="$REPO_ROOT/dist"
 SKIP_BUILD=0
 VERSION_OVERRIDE="${ANAKOT_RELEASE_VERSION:-}"
@@ -32,7 +32,7 @@ Options:
   --version <semver>    Override release version (default: workspace version in Cargo.toml).
   --notes-file <path>   Read release notes markdown from file for dist/latest.json.
   --repo-owner <owner>  GitHub repo owner (default: jackyjky123-ship-it).
-  --repo-name <name>    GitHub repo name (default: anakot).
+  --repo-name <name>    GitHub repo name (default: swichy_studio).
   --out-dir <dir>       Output directory (default: ./dist).
   --skip-build          Reuse existing target/release/anakot without running cargo build.
   -h, --help            Show this help message.

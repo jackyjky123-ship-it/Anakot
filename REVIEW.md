@@ -589,3 +589,29 @@
 ### Verdict
 
 **PASS** — `feat/shrimply-ui-and-updater` (`aa5439c`) is ready for L to merge into `native-rust` and proceed to the Final Gate!
+
+
+---
+
+# Phase 5 + Phase 6 Final Gate — `native-rust` (`375bf46`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Workspace:** `/media/spiderweb/DATA/AiVideoEditor-native` (`native-rust` @ `375bf46`)
+- **Verdict:** **PASS**
+
+## Final Gate Verification Matrix
+
+| Gate Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **120 / 120 unit tests passed** across all 11 crates (`anakot-agents`: 8, `anakot-core`: 25, `anakot-editor`: 19, `anakot-export`: 5, `anakot-gpu`: 7, `anakot-media`: 6, `anakot-project`: 8, `anakot-slang-build`: 4, `anakot-tts`: 10, `anakot-ui`: 5, `anakot-updater`: 23), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| End-to-end merged snapshot (`--demo-modifiers`, 1440×900) | **PASS** | Rendered `/tmp/near-fg-mods.png` (434 KB) and inspected directly: razor-sharp HiDPI nearest-neighbor text, live GPU Slang modifiers active on stage, Shrimply contextual inspector & scrollbar clean; temp PNG deleted |
+| End-to-end merged snapshot (`--demo-update-modal`, 1440×900) | **PASS** | Rendered `/tmp/near-fg-upd.png` (345 KB) and inspected directly: crisp Update Available modal (`v0.1.0 → v0.2.0`), header `Update v0.2.0` pill, zero overlap; temp PNG deleted |
+| Headless `--tts-cli --status` (`DISPLAY` & `WAYLAND_DISPLAY` unset) | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Packaging scripts (`bash -n scripts/package-linux.sh scripts/install-linux.sh`) | **PASS** | Exit 0 (valid bash syntax) |
+| Repo hygiene & secret scan | **PASS** | Zero secrets/API keys matched in tracked files; zero tracked `dist/` or `target/` artifacts; clean working tree (`Cargo.lock` untracked only) |
+
+## Verdict
+
+**PASS** — Merged `native-rust` (`375bf46`) passes the Phase 5 + Phase 6 Final Gate and is cleared for Linux release build & packaging (`v0.1.0`).

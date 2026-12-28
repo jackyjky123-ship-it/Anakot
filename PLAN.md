@@ -186,3 +186,97 @@ Deliver a **one-file Linux download** for testers and a **safe, zero-reinstall i
    - Subtle Header Badge (`Update vX.Y.Z`) when dismissed via **Later / Cancel**.
    - Topmost click-through-protected **Update Modal**: `Update Now`, `Later`, `Skip Version`, live progress bar + mid-download `Cancel`, `Restart Now` / `Restart Later`, plus `--demo-update-modal` CLI flag for visual snapshot QA!
    - All existing Review 2 fixes preserved (`Bgra8Unorm`/`Rgba8Unorm`, `--tts-cli`, idle watcher wakeup, modal/dropdown click-through guards, zero overlap at 960×600).
+
+---
+
+## 7. Phase 7 (Approved, Local-Only): Full Clean-Room Shrimply Parity + GPU 3D Ray Tracing + User UX Overhaul
+
+> **Mode:** Local-only build & personal Linux installation (`scripts/install-linux.sh`) — **NO public push or release** without explicit user approval.
+> **Clean-room rule:** 100% original Rust + Slang code (zero GPL-3.0 code copied). Portable across Vulkan/Metal/DX12 via Slang compute shaders on `wgpu`.
+> **Team:**
+> - **Lead:** L (`t1p`) — planning, worktree orchestration, verification, merge
+> - **Architect (Core, GPU Ray Tracer, DSP, Expressions, CLI, Importers):** Light (`t25`, `opencode`)
+> - **Frontend (UX Overhaul, Apple Font, Stopwatch Keyframes, Media Folders, Timeline Overhaul, Ray Tracing UI):** Misa (`t26`, `agy` Gemini Neon High, `accept-edits`)
+> - **Tester & Reviewer:** Near (`t27`, `agy` Gemini Neon High)
+
+### 7.1 Wave A — Parallel Core/GPU Ray Tracing (Light) + User UX/Timeline Overhaul (Misa)
+
+#### Task 7A-1 — Light (`feat/phase7-raytrace-and-core`, worktree `/media/spiderweb/DATA/AiVideoEditor-light-modifiers`)
+**Owned files (ONLY Light edits these):**
+- `Cargo.toml`
+- `crates/anakot-core/**`
+- `crates/anakot-gpu/**`
+- `crates/anakot-export/**`
+- `crates/anakot-project/**`
+
+**Concrete Deliverables:**
+1. **Media Bin Folders & Smooth Edge-Clamped Timeline Collision (`anakot-core`):**
+   - Add `MediaFolder { id: String, name: String, parent_id: Option<String> }` on `ProjectManifest` (`#[serde(default)] media_folders: Vec<MediaFolder>`) and `#[serde(default)] folder_id: Option<String>` on `MediaAsset`, with CRUD helpers (`create_media_folder`, `rename_media_folder`, `delete_media_folder`, `move_media_to_folder`).
+   - Add `move_clips_smooth` / smooth edge-clamping for `CollisionMode::Block` in `timeline_edit.rs` so dragging a clip into a neighbor slides flush against the neighbor's start/end boundary instead of rejecting/freezing the drag (while keeping strict zero-overlap invariant on the same track).
+2. **Dynamic Property Expressions (`anakot-core/src/expressions.rs`):**
+   - Safe, sandboxed, fast math/time expression evaluator (zero arbitrary code execution, finite-output guarded):
+     - Variables: `t` (clip local sec), `T` (timeline sec), `dur` (clip duration), `fps`, `value` (static/keyframed base value), `pi`, `tau`.
+     - Functions: `sin`, `cos`, `tan`, `abs`, `min`, `max`, `clamp`, `lerp`, `smoothstep`, `pow`, `sqrt`, `floor`, `ceil`, `fract`, `mod`, `wiggle(freq, amp)`.
+   - Persist `#[serde(default)] pub expressions: Option<HashMap<String, String>>` on `Clip` and integrate into `evaluate_clip_property_at` + add `set_clip_expression` / `clear_clip_expression` helpers.
+3. **Real-Time Audio DSP Effects Engine (`anakot-core/src/audio_dsp.rs` + `anakot-export`):**
+   - Pure-Rust stereo `f32` PCM DSP processor executing all 13 `AudioModifierEffect` variants (`Gain`, `Pan`, `ParametricEq`, `Compressor`, `Limiter`, `NoiseGate`, `Filter` LowPass/HighPass/BandPass, `Reverb`, `Echo`, `PitchShift`, `StereoWidth`, `Denoise`, `LoudnessNormalize`) with NaN/Inf sanitization & safe soft-clipping.
+   - Wire audio modifier DSP evaluation into `anakot-export` (FFmpeg audio filter/PCM pipeline) with deterministic unit tests verifying observable RMS/spectral/delay/panning changes for every effect.
+4. **GPU 3D Ray Tracing / Path Tracer + Slang Denoiser (`anakot-core/src/scene3d.rs` + `anakot-gpu/shaders/raytracer.slang` + `shaders/denoise.slang` + `crates/anakot-gpu/src/raytracer.rs` + `anakot-export`):**
+   - `Scene3DData` (`#[serde(default)] pub scene3d: Option<Scene3DData>` on `Clip`, plus `StripType::Scene3D`):
+     - `Camera3D` (`position`, `target`, `up`, `fov_deg`, `aperture`, `focus_distance`)
+     - `Environment3D` (`sky_zenith`, `sky_horizon`, `ground_color`, `intensity`)
+     - `Light3D` (`Point`, `Area`, `Directional` with position/direction, color, intensity, radius)
+     - `Material3D` (`albedo`, `metallic`, `roughness`, `emission`, `emission_strength`, `ior`, `transmission`, `use_clip_texture`)
+     - `Object3D` (`Sphere`, `Box`, `Plane`, `MediaCard3D`, `TextCard3D`, `ObjMesh` with transform + material + optional OBJ triangle buffer & BVH acceleration)
+     - `RenderSettings3D` (`samples_per_frame`, `max_bounces`, `denoise_enabled`, `progressive_accumulation`)
+   - Pure-Slang GPU compute path tracer (`shaders/raytracer.slang` → WGSL via `anakot-slang-build`) + Slang edge-preserving A-Trous spatial denoiser (`shaders/denoise.slang`) with temporal accumulation buffer & motion/camera-change reset.
+   - Integrate `RayTracerPipeline` cleanly into `StageCompositor` (`anakot-gpu`) and `anakot-export` so 3D ray-traced clips render live on the preview stage AND export to video cleanly!
+   - Headless Vulkan tests verifying physically distinct ray-traced renders (diffuse vs mirror reflection vs emissive light vs glass transmission + denoiser pass + NaN sanitization + zero panic on `Bgra8Unorm`/`Rgba8Unorm`).
+
+**Light Done Criteria (Wave A):**
+- `cargo test --workspace` passes (with comprehensive unit & headless Vulkan GPU tests for MediaFolders, smooth `Block` clamping, Expressions, all 13 Audio DSP effects, and 3D Ray Tracer + Denoiser).
+- `cargo clippy --workspace --all-targets -- -D warnings` passes with 0 warnings.
+- Commit cleanly on `feat/phase7-raytrace-and-core` (no stray files, no edits to `anakot-ui` or `anakot-editor`).
+
+#### Task 7A-2 — Misa (`feat/phase7-ux-overhaul`, worktree `/media/spiderweb/DATA/AiVideoEditor-misa-phase6`)
+**Owned files (ONLY Misa edits these):**
+- `crates/anakot-ui/**`
+- `crates/anakot-editor/**`
+
+**Concrete Deliverables (All 4 Direct User-Requested Fixes):**
+1. **Apple Font (`SF Pro Display`):**
+   - Update `crates/anakot-ui/src/text.rs` to detect and prefer Apple's **`SF Pro Display`** (installed at `~/.local/share/fonts/SF-Pro-Display-Regular.otf`) with fallback chain `"SF Pro Display" → "SF Pro Text" → "SF Pro" → "Helvetica" → Family::SansSerif`, and `"JetBrainsMono Nerd Font" → Family::Monospace` for crisp tabular timecodes.
+2. **After Effects / Shrimply Stopwatch (`⏱`) Keyframe System:**
+   - Add crisp vector `Icon::Stopwatch` (clock face + top crown + hand) in `crates/anakot-ui/src/icons.rs`.
+   - Replace the plain diamond keyframe toggle on every animatable Transform & Modifier property in `ui_inspector.rs` with the **Stopwatch (`⏱`)** toggle:
+     - **OFF → ON:** Click stopwatch → lights up active crimson & inserts initial keyframe at playhead; dragging the slider at any other time auto-keys cleanly.
+     - **ON → OFF:** Click active stopwatch → disables animation on that property (removes its keyframes while preserving the current evaluated value as static base).
+     - When active, show compact **`< ◆ >`** controls right beside the stopwatch: jump to previous keyframe, toggle/add/remove keyframe at playhead (diamond lit when on a keyframe), jump to next keyframe.
+3. **Media Bin Folders (`+ Folder`):**
+   - In `ui_inspector.rs` Media Bin tab & `state.rs`: add **`+ Folder`** button, inline folder name creation/rename/delete, folder navigation breadcrumb (`All Media / <Folder>`), collapsible folder list, assign/move media items between folders, import directly into the active folder, and add media to timeline cleanly.
+4. **Timeline Overlap & Interaction Overhaul (`ui_timeline.rs`, `layout.rs`, `state.rs`):**
+   - **Zero-overlap default & smooth drag:** Default `collision_mode` to `CollisionMode::Block` and clamp dragged/trimmed clip edges smoothly flush against adjacent clips on the same track (never visually overlaps, never freezes/feels stuck!).
+   - **Working, non-clipping Left Tool Rail:** Compact spacing so all 7 tools (`Magnet N`, `Keyframes K`, `Pointer V`, `Cut C`, `Overwrite Alt+O`, `Block Alt+B`, `New Track Alt+N`) are always visible and clickable (even at `960×600`), with crisp hover tooltips showing name + keyboard shortcut.
+   - **Clean Non-Overlapping Track Headers:** Fix adaptive header width & icon spacing so Track Name (`V1`/`A1`), Visibility/Mute, Lock, and `+` Track buttons never overlap; synchronize mouse-wheel vertical scrolling over both headers and track lanes; enforce track lock visually & functionally (locked tracks cannot be dragged, trimmed, or cut).
+   - **Crisp Clip Interaction & Management:** Topmost/selected clip wins hit-testing; distinct hover highlights on left/right trim edges; safe corner transition handles (only interactive when clip width ≥ 44px so they never steal trim/move clicks on short clips); working `Cut (C)` laser line & click-split; compact **Timeline Action Bar** (`Split (S)`, `Duplicate (Ctrl+D)`, `Delete (Del)`, `Zoom - / + / Fit`) and a draggable **Horizontal Scrollbar** at the bottom of the tracks pane.
+
+**Misa Done Criteria (Wave A):**
+- `cargo test --workspace` passes (including unit/integration tests for SF Pro font resolution fallback, Stopwatch ON/auto-key/OFF/`< ◆ >` nav, Media Bin folder CRUD & move, smooth non-overlapping timeline drag/trim/cut/lock/zoom/scrollbar).
+- `cargo clippy --workspace --all-targets -- -D warnings` passes with 0 warnings.
+- Visual snapshot verification at `1440×900` and `960×600` (inspecting SF Pro font sharpness, Stopwatch icons, Media Bin folders, clean non-overlapping timeline & tool rail, then deleting `/tmp` PNGs).
+- Commit cleanly on `feat/phase7-ux-overhaul`.
+
+---
+
+### 7.2 Wave B — Full Shrimply Parity Integration (After Wave A Merges)
+
+- **Light (`feat/phase7b-cli-importers-scenes`):**
+  1. **Programmatic CLI & Headless Render API** (`anakot render --project ... -o out.mp4`, `anakot cli ...` JSON timeline ops, `anakot schema`, `--dry-run`, `anakot bench`).
+  2. **Cross-NLE Project Importers** (`crates/anakot-project/src/importers.rs`): `.fcpxml`, `.otio`, `.prproj`, `.drp`/`.drt`, `.kdenlive` → `ProjectManifest`.
+  3. **Optional External Scene Clips** (`Blender .blend` & `Manim` scene rendering on timeline tracks when local tools are installed, with graceful clear status if not installed).
+- **Misa (`feat/phase7b-raytrace-and-parity-ui`):**
+  1. **3D Ray Tracing Inspector & Interactive Viewport Camera Controls:** Add `+ 3D Ray-Traced Scene` clip action, full Scene3D Inspector (Camera, Sky/HDRI, Lights CRUD, Objects CRUD + `.obj` loader, PBR Material sliders/swatches, Samples/Bounces/Denoiser toggle), and viewport orbit/pan/zoom gizmo.
+  2. **Property Expression Editor (`fx` pill):** Click `fx` next to any Stopwatch property to enter/test formulas (`sin(t * 2.0) * 50.0`, `wiggle(3, 10)`) with live syntax validation.
+  3. **Wire Persisted Media Folders & Smooth Core Clamping** from Light's Wave A `anakot-core` APIs + **Import NLE Project** dialog (`.fcpxml`/`.otio`/`.prproj`/`.drp`/`.kdenlive`) + **Blender/Manim** clip picker.
+- **Local PC Installation (After Final Gate PASS):**
+  - Build release binary (`scripts/package-linux.sh`) and install locally on user's machine (`scripts/install-linux.sh`) — strictly local, no push or public release.

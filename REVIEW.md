@@ -308,3 +308,284 @@
 | Release 1440×900 AI streaming snapshot | **PASS** | Saved `/tmp/anakot-final-gate.png` (510 KB); visually verified crisp across all 5 zones, Live Code Preview, audio title strips, waveforms, and stereo dB meter |
 | Live Vulkan/X11 release launch (`DISPLAY=:0`) | **PASS** | `timeout 2s ./target/release/anakot --width 1280 --height 720` ran cleanly (exit `124`, zero `wgpu` validation errors or panics) |
 | `main` branch safety | **PASS** | `/media/spiderweb/DATA/AiVideoEditor` remains untouched on `main` (`c3ccea1`) |
+
+
+---
+
+# Phase 5 Review 1 — Light (`feat/linux-updater-core` @ `94a0856`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-updater` (`feat/linux-updater-core` @ `94a0856`, base `native-rust` @ `96eedca`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Phase 5 Sections 1–3)
+- **Verdict:** **FAIL** (1 HIGH security bug, 1 MEDIUM CI workflow bug, 2 LOW edge cases; core updater engine, pure-Rust `.tar.gz` extractor, atomic swap/rollback, and packaging scripts are otherwise solid)
+
+## Verification Summary
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **98 / 98 tests passed** (78 existing + 20 new `anakot-updater` tests covering SemVer, manifest/GitHub API parsing, pure-Rust `.tar.gz`, atomic swap + `.bak` rollback, read-only dir detection, mid-download cancel, bad SHA-256 rejection, `skip_version`, and `--project` restart arg preservation) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 Rust/clippy warnings (only expected Cargo manifest note `unused workspace dependency anakot-updater` until Task 2 wires `anakot-editor`) |
+| File ownership & hygiene | **PASS** | Strictly 14 owned files (`Cargo.toml`, `crates/anakot-updater/**`, `scripts/package-linux.sh`, `scripts/install-linux.sh`, `.github/workflows/release-linux.yml`). Zero `dist/` artifacts committed, zero secrets/API keys, `main` untouched |
+| End-to-end `package-linux.sh` + `install-linux.sh` sandbox run | **PASS (with LOW-2)** | Produced 16 MB stripped `anakot-linux-x86_64`, 6.6 MB `anakot-v0.1.0-linux-x86_64.tar.gz`, valid `SHA256SUMS.txt` (`sha256sum -c` OK), and `latest.json` parsed cleanly by `anakot_updater::parse_release_payload`. Pure-Rust `extract_binary_from_tar_gz` extracted `anakot` with matching SHA-256. `install-linux.sh` install & `--uninstall` succeeded |
+| `wait_cancelled` Tokio `Notify` race check | **PASS (verified)** | Empirically tested `notify.notified()` followed by `notify.notify_waiters()` before `.await`; Tokio 1.x captures the waiter generation on creation so wakeup is preserved |
+
+## Findings
+
+### [HIGH-1] Loopback URL prefix check allows spoofed remote hosts to bypass HTTPS enforcement and proxy settings
+- **Files:**
+  - `crates/anakot-updater/src/manifest.rs:24-27` (`validate_download_url`)
+  - `crates/anakot-updater/src/handle.rs:240-247` (`is_loopback_url`)
+- **Steps to repeat:**
+  Call `anakot_updater::manifest::validate_download_url(url, false)` with:
+  - `http://localhost.attacker.com/anakot-linux-x86_64`
+  - `http://127.0.0.1.attacker.com/anakot-linux-x86_64`
+  - `http://localhost@attacker.com/anakot-linux-x86_64`
+  - `http://[::1].attacker.com/anakot-linux-x86_64`
+- **Expected result:** All four non-loopback `http://` URLs are rejected with `UpdateError::InvalidManifest` (HTTPS required), and `is_loopback_url` returns `false` so `build_http_client` does not disable the user's HTTP proxy.
+- **Actual result:** Empirically verified that all four return `Ok(())` because both functions only check `starts_with("http://localhost")` / `starts_with("http://127.0.0.1")` / `starts_with("http://[::1]")` without parsing the host boundary (or rejecting userinfo `@`).
+- **Required fix:** Parse the URL host with `reqwest::Url::parse` (already in dependencies) in a single shared `is_loopback_url` helper: verify `scheme()` is `http`/`https`, `username().is_empty()`, `password().is_none()`, and `host_str()` is strictly `Some("localhost" | "127.0.0.1" | "[::1]")`. Add regression tests for the four spoofed URLs above.
+
+### [MEDIUM-1] GitHub Actions expression injection and `v`-prefix tag mismatch in release workflow
+- **File:** `.github/workflows/release-linux.yml:83-87, 109-119`
+- **Steps to repeat:**
+  1. Inspect lines 83–84 (`elif [[ -n "${{ inputs.tag }}" ]]; then RELEASE_TAG="${{ inputs.tag }}"`) and line 109 (`TAG="${{ inputs.tag }}"`): untrusted workflow input is interpolated directly into `run:` bash scripts instead of being passed via `env:`.
+  2. Trace a manual `workflow_dispatch` run with `inputs.tag = "0.2.0"` (without leading `v`): line 87 runs `./scripts/package-linux.sh --version "0.2.0"`, which writes `"tag": "v0.2.0"` and `"url": ".../releases/download/v0.2.0/anakot-linux-x86_64"` into `dist/latest.json`, while lines 109–119 create/upload the GitHub Release under tag `0.2.0` (no `v`).
+- **Expected result:** Workflow inputs are passed via `env:` (no shell interpolation), and `inputs.tag` is normalized to `v${INPUT_TAG#v}` so the GitHub Release tag and the `latest.json` download URL always match.
+- **Actual result:** Direct `${{ inputs.tag }}` bash interpolation, and non-`v`-prefixed manual tags produce a `latest.json` whose download URL 404s.
+
+### [LOW-1] Upfront writability check does not resolve symlinks before checking target directory
+- **File:** `crates/anakot-updater/src/handle.rs:473-475` (`run_download_and_install_async` / `resolve_target_exe`)
+- **Steps to repeat:** Create a symlink inside a `0o555` directory pointing to a real binary inside a `0o755` writable directory, set `config.target_exe_override = Some(symlink_path)`, and call `start_download_and_install`.
+- **Expected result:** Because `atomic_install_binary` (`crates/anakot-updater/src/installer.rs:88`) resolves symlinks first, the upfront writability check and `.tmp` download directory should also target the canonicalized binary path.
+- **Actual result:** Empirically verified that `ensure_install_dir_writable` checks the symlink's parent directory and immediately fails with `ReadOnlyInstallDir` (and inversely, a symlink in a writable dir pointing to a read-only target would download the entire binary into the wrong directory before failing on install).
+- **Required fix:** Canonicalize existing symlinks in `resolve_target_exe` (matching `installer.rs:88`) before calling `ensure_install_dir_writable` and choosing `download_tmp`.
+
+### [LOW-2] Unquoted `Exec=` path in generated desktop launcher
+- **File:** `scripts/install-linux.sh:111`
+- **Steps to repeat:** Run `./install-linux.sh --prefix-bin "$HOME/my bin/bin"` and inspect `~/.local/share/applications/anakot.desktop`.
+- **Expected result:** `Exec="/.../my bin/bin/anakot" %U` (quoted per FreeDesktop Desktop Entry spec when paths may contain spaces).
+- **Actual result:** Empirically verified it writes `Exec=/.../my bin/bin/anakot %U` without quotes, breaking desktop launcher execution when the install path contains spaces.
+
+---
+
+## Phase 5 Review 1 — Round 2 (`60a1a85`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Diff inspected:** `git diff 94a0856..60a1a85` in `/media/spiderweb/DATA/AiVideoEditor-light-updater`
+- **File ownership (`native-rust...60a1a85`):** Strictly 14 owned files (`Cargo.toml`, `crates/anakot-updater/**`, `scripts/package-linux.sh`, `scripts/install-linux.sh`, `.github/workflows/release-linux.yml`). Zero `dist/` artifacts, zero secrets, `main` untouched.
+- **Verification commands:**
+  - `cargo test --workspace`: **101 / 101 passed** (78 existing + **23** `anakot-updater` tests, +3 new regression tests), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 Rust/clippy warnings** (exit 0; only expected Cargo manifest unused-workspace-dependency note until Task 2 wires `anakot-editor`).
+  - `bash -n scripts/package-linux.sh scripts/install-linux.sh`: **PASS**.
+  - Live `install-linux.sh` run with `--prefix-bin "$TMP/home/my bin/100%\$dir/bin"`: generated `Exec="/tmp/.../my bin/100%%\$dir/bin/anakot" %U` (valid FreeDesktop quoting & escaping) and uninstalled cleanly.
+  - Live regex check against `.github/workflows/release-linux.yml` tag validator: normalizes `0.2.0` -> `v0.2.0` / `0.2.0`, accepts `v0.2.0-rc.1`, rejects `$(id)` and `v0.2.0; echo pwn`.
+
+### Finding Resolution Matrix
+
+- **[HIGH-1] Strict URL host & userinfo validation — RESOLVED:** Shared `is_loopback_url` and `validate_download_url` in `crates/anakot-updater/src/manifest.rs` parse URLs via `reqwest::Url::parse`, reject embedded userinfo (`user@host`), and strictly match `host_str()` against `localhost` / `127.0.0.1` / `[::1]`. `handle.rs` also drops the over-broad `manifest_url_override.is_some()` HTTP bypass, rejects redirects containing userinfo, and checks exact `api.github.com` host. Covered by `manifest::tests::rejects_spoofed_loopback_and_userinfo_urls`.
+- **[MEDIUM-1] GitHub Actions `env:` passing & normalized semver tag — RESOLVED:** `.github/workflows/release-linux.yml` passes `github.event.inputs.tag` and `github.ref` strictly via `env:`, validates against `^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, and exports normalized `RELEASE_VERSION` + `RELEASE_TAG="v${VERSION}"` to `$GITHUB_ENV` so `package-linux.sh` (`latest.json` download URL) and `gh release create/upload` always use the exact same `v`-prefixed tag.
+- **[LOW-1] Symlink resolution before upfront writability check — RESOLVED:** Shared `resolve_executable_target` in `crates/anakot-updater/src/installer.rs` is called by `resolve_target_exe`, `ensure_install_dir_writable`, and `atomic_install_binary`. Covered by `installer::tests::ensure_install_dir_writable_resolves_symlink_to_readonly_real_target` and `handle::tests::mock_server_symlink_in_readonly_dir_updates_writable_real_target`.
+- **[LOW-2] FreeDesktop `Exec=` quoting in `install-linux.sh` — RESOLVED:** `escape_desktop_exec_arg` escapes `\`, `"`, `$`, `` ` ``, and `%` (`%%`) and quotes the binary path in `Exec="..." %U`.
+
+### Verdict
+
+**PASS** — `feat/linux-updater-core` (`60a1a85`) is ready for L to merge into `native-rust` so Misa can proceed with Phase 5 Task 2!
+
+
+---
+
+# Phase 6 Review 1 — Light (`feat/shrimply-modifiers-gpu` @ `ebc0660`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-modifiers` (`feat/shrimply-modifiers-gpu` @ `ebc0660`, base `native-rust` @ `6efaa46`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 6.1 & 6.2)
+- **Verdict:** **FAIL** (2 HIGH, 2 MEDIUM — all empirically reproduced; crisp glyph pipeline, 41-modifier catalog, Slang→WGSL compilation, ping-pong resize, and pipe export wiring are otherwise strong)
+
+## Verification Summary
+
+| Check | Result | Notes |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | All workspace tests passed (`anakot-core`: 23, `anakot-gpu`: 5, `anakot-export`: 5, `anakot-updater`: 23, etc.; 0 failed) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 Rust/clippy warnings (only expected Cargo manifest note `unused workspace dependency anakot-updater` until Task 2B wires `anakot-editor`) |
+| File ownership (`native-rust...ebc0660`) | **PASS** | Strictly 14 owned files across `crates/anakot-core/**`, `crates/anakot-gpu/**`, and `crates/anakot-export/**`; zero edits to `anakot-ui`, `anakot-editor`, or `anakot-updater` |
+| Clean-room & secret hygiene | **PASS** | Zero GPL code copied, zero secrets/API keys, `main` untouched |
+| Crisp glyph sampling (`ui_sdf.slang` + `ui_batch.rs`) | **PASS** | Dedicated `FilterMode::Nearest` glyph atlas sampler + `FilterMode::Linear` external stage/image sampler; glyph quads use 0px pad and bypass SDF `outer_a` fade; `aa = 0.5 / scale`. Verified by `phase6_nearest_glyph_rendering_has_zero_bilinear_blur_and_no_edge_sdf_fade` |
+| `ModifierPipeline` ping-pong + resize | **PASS** | Empirically verified 0, 1, 2, 3, and 4 chained modifiers across dynamic resizes (`64×32` → `128×64` → `48×48` → `96×54`) with zero wgpu validation errors |
+| Legacy `Clip` JSON compatibility | **PASS** | Empirically verified minimal legacy Clip JSON (no `visualModifiers`, `audioModifiers`, `transitions`, legacy `introTransition` without `preset`/`linked`) deserializes cleanly |
+| `pipe_export.rs` parity | **PASS** | Evaluates `ClipTransitions` + `evaluate_visual_modifiers_at` per frame and produces valid MP4 (`wgpu_pipe_exports_clip_with_visual_modifiers_cleanly`) |
+
+## Findings
+
+### [HIGH-1] `set_intro_outro_transition` and `split_at_playhead` leave `clip.transitions` stale (and `split_at_playhead` skips modifier keyframes)
+- **File:** `crates/anakot-core/src/timeline_edit.rs:629-665, 810-832`
+- **Steps to repeat:**
+  1. Call `set_clip_transitions(manifest, "clip-scene-1", ClipTransitions { intro: CrashZoom(0.6s), outro: Pixelate(0.5s), .. })`.
+  2. Call `set_intro_outro_transition(manifest, "clip-scene-1", TransitionPlacement::Intro, TransitionKind::SlideLeft, 0.4)` (as timeline corner drag handles do), then inspect `ClipTransitions::from_clip(clip)`.
+  3. On a clip with `clip.transitions = Some(...)` (and keyframed `visual_modifiers[i].keyframes`), call `split_at_playhead(manifest, 1.5, Some(&["clip-scene-1"]))` and inspect `ClipTransitions::from_clip(left)` and `ClipTransitions::from_clip(right)`.
+- **Expected result:**
+  - `set_intro_outro_transition` updates `clip.transitions` (or keeps it synced with `intro_transition`/`outro_transition`) so `ClipTransitions::from_clip` reflects `SlideLeft (0.4s)`.
+  - `split_at_playhead` clears `left.transitions.outro` (`None`), clears `right.transitions.intro` (`None`), unlinks `linked` on both halves (so `normalize_manifest` cannot re-copy intro over outro), and partitions/shifts `visual_modifiers[i].keyframes` and `audio_modifiers[i].keyframes` across the split point just like `clip.keyframes`.
+- **Actual result:** Empirically reproduced:
+  - After `set_intro_outro_transition(Intro, SlideLeft, 0.4)`, `ClipTransitions::from_clip(clip)` still returns `intro = CrashZoom, dur = 0.6` (corner drags silently ignored by GPU preview & export!).
+  - After `split_at_playhead`, `left.transitions.outro` stays `Pixelate` and `right.transitions.intro` stays `CrashZoom` even though legacy `outro_transition`/`intro_transition` were cleared to `None`, and modifier keyframes are duplicated un-shifted onto both halves.
+
+### [HIGH-2] `ModifierPipeline` uploads unsanitized `NaN`/`Inf` parameters to `modifiers.slang`, corrupting rendered frames to black
+- **File:** `crates/anakot-gpu/src/modifiers.rs:251-266, 403-647` (`encode_passes`, `push_effect_passes`)
+- **Steps to repeat:** Pass a `VisualModifier::new("nasty", VisualModifierEffect::ColorCorrection { exposure: f32::NAN, brightness: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0 })` (or non-finite `time_sec`) directly to `StageCompositor::render_scene_with_modifiers_to_rgba8` / `ModifierPipeline::apply`.
+- **Expected result:** `ModifierPipeline` sanitizes each modifier effect (`effect.sanitize()`) and guards `time_sec` (`if time_sec.is_finite() { time_sec } else { 0.0 }`) before packing GPU uniforms, so malformed/NaN parameters can never corrupt GPU output.
+- **Actual result:** Empirically reproduced on Vulkan/wgpu: `ColorCorrection(exposure = NaN)` wiped the entire `64×32` frame to solid black (`0 / 2048` non-zero RGB pixels vs `2048 / 2048` baseline). `Posterize(levels = 0 / NaN)` also collapsed `2038 / 2048` pixels because `push_effect_passes` forwarded raw values without calling `effect.sanitize()`.
+
+### [MEDIUM-1] `set_param` / `update_*_modifier_param` silently accepts `NaN`/`Infinity` and resets the parameter to default instead of rejecting
+- **File:** `crates/anakot-core/src/modifiers.rs:1977-2185, 2557-2665` (`VisualModifierEffect::set_param`, `AudioModifierEffect::set_param`)
+- **Steps to repeat:** Add `VisualModifierEffect::Pixelate { block_size: 24.0 }`, then call `update_visual_modifier_param(manifest, clip_id, mod_id, "block_size", ModifierParamValue::Float(f32::NAN))`.
+- **Expected result:** Non-finite `Float` values (and non-finite `Color` channel floats) are rejected (`set_param` returns `false`, `update_*_modifier_param` returns `Err(TimelineEditError::InvalidOperation(_))`) leaving the previous value (`24.0`) intact.
+- **Actual result:** Empirically reproduced: returned `Ok(())` and silently clobbered `block_size` from `24.0` to the default `10.0` (and for `Choice` on `ShapeMask`, `NaN` silently coerces to `0 = Rect`).
+
+### [MEDIUM-2] `StageCompositor::render_scene_with_preset_and_modifiers_to_rgba8` panics on `Bgra8Unorm` compositors
+- **File:** `crates/anakot-gpu/src/compositor.rs:836`
+- **Steps to repeat:** Create `StageCompositor::new(&ctx, wgpu::TextureFormat::Bgra8Unorm)` (the standard Linux X11 Vulkan swapchain format) and call `render_scene_with_modifiers_to_rgba8`.
+- **Expected result:** Creates the offscreen target matching `self.target_format` (and swizzles `BGRA -> RGBA` on readback if `Bgra8Unorm`/`Bgra8UnormSrgb`) so readback succeeds cleanly regardless of `target_format`.
+- **Actual result:** Empirically reproduced wgpu validation panic: `Incompatible color attachments at indices [0]: the RenderPass uses textures with formats [Some(Rgba8Unorm)] but the RenderPipeline with 'compositor-pipeline' label uses attachments with formats [Some(Bgra8Unorm)]`.
+
+---
+
+## Phase 6 Review 1 — Round 2 (`7043075`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Diff inspected:** `git diff ebc0660..7043075` in `/media/spiderweb/DATA/AiVideoEditor-light-modifiers`
+- **File ownership (`native-rust...7043075`):** Strictly 14 owned files across `crates/anakot-core/**`, `crates/anakot-gpu/**`, and `crates/anakot-export/**`; zero edits to `anakot-ui`, `anakot-editor`, or `anakot-updater`.
+- **Verification commands:**
+  - `cargo test --workspace`: **111 / 111 passed** (+4 new Round 2 regression tests across `anakot-core` and `anakot-gpu`), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 Rust/clippy warnings** (exit 0; only expected Cargo manifest note for `anakot-updater` until Task 2B wires `anakot-editor`).
+  - Re-ran empirical scratch harness against `7043075`: confirmed all 4 previous reproductions now pass cleanly (including Vulkan/wgpu `ColorCorrection(exposure=NaN)` returning exact baseline pixels and `Bgra8Unorm` readback succeeding with true RGBA8 order).
+
+### Finding Resolution Matrix
+
+- **[HIGH-1] `clip.transitions` sync & split modifier keyframes — RESOLVED:** `set_intro_outro_transition` in `crates/anakot-core/src/timeline_edit.rs` now syncs `clip.transitions` (honoring `linked`), and `split_at_playhead` clears `left.transitions.outro` / `right.transitions.intro`, unlinks both halves, and partitions/rebases `visual_modifiers[i].keyframes` and `audio_modifiers[i].keyframes` via shared `partition_keyframe_map`. Covered by `timeline_edit::tests::phase6_review1_high1_transitions_sync_and_split_modifier_keyframes`.
+- **[HIGH-2] `NaN`/`Inf` GPU uniform sanitization — RESOLVED:** `ModifierPipeline::encode_passes` clones & sanitizes every `VisualModifierEffect` and scrubs `time_sec`, `ModifierUniformGpu::sanitize_non_finite` scrubs every uploaded uniform field before `write_buffer`, and `StageCompositor` guards non-finite `time_sec` and transition `progress`. Covered by `anakot_gpu::tests::phase6_review1_high2_nan_and_inf_modifier_params_never_blackout_frame`.
+- **[MEDIUM-1] `set_param` non-finite rejection without mutation — RESOLVED:** Both `VisualModifierEffect::set_param` and `AudioModifierEffect::set_param` reject `NaN`/`±Infinity` float and color values upfront (returning `false` / `Err(InvalidOperation)` without mutating existing state). Covered by `modifiers::tests::phase6_review1_medium1_set_param_rejects_non_finite_without_mutating`.
+- **[MEDIUM-2] `Bgra8Unorm` offscreen readback swizzle — RESOLVED:** `StageCompositor::render_scene_with_preset_and_modifiers_to_rgba8` allocates the offscreen target using `self.target_format`, and `GpuContext::readback_rgba8` swizzles `BGRA -> RGBA` for `Bgra8Unorm`/`Bgra8UnormSrgb` targets. Covered by `anakot_gpu::tests::phase6_review1_medium2_bgra8_compositor_readback_returns_valid_rgba8`.
+
+### Verdict
+
+**PASS** — `feat/shrimply-modifiers-gpu` (`7043075`) is ready for L to merge into `native-rust` so Misa can proceed with Phase 6 Task 2B!
+
+
+
+
+
+
+---
+
+# Phase 6 Review 2 — Misa (`feat/shrimply-ui-and-updater` @ `46951d2`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (`feat/shrimply-ui-and-updater` @ `46951d2`, base `native-rust` @ `c4ee07b`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Sections 4, 5, 6.1, 6.3)
+- **Verdict:** **FAIL** (3 HIGH bugs, 2 MEDIUM bugs, 2 LOW polish notes — HiDPI razor-sharp text & atlas, live GPU modifiers, visual snapshots at 1440×900 & 960×600, live Vulkan/X11 launch, `--tts-cli`, and Phase 5 updater UI layout are otherwise very strong)
+
+## Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly 12 owned files under `crates/anakot-ui/**` and `crates/anakot-editor/**`; zero edits to Light's crates or `main`; zero secrets/API keys in diff. (`?? Cargo.lock` appears untracked after cargo runs because root `.gitignore` does not list `Cargo.lock`.) |
+| `cargo test --workspace` | **PASS** | **116 / 116 passed** across all 11 crates (`anakot-ui`: 5, `anakot-editor`: 15, `anakot-updater`: 23, `anakot-core`: 25, `anakot-gpu`: 7, etc.), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| Visual PNG snapshot audit (`base`, `--demo-modifiers`, `--demo-update-modal` at `1440×900` & `960×600`) | **PASS** | All 6 PNGs inspected directly at high resolution and deleted from `/tmp` afterwards: razor-sharp HiDPI nearest-neighbor text, zero atlas/UV glitches, crisp 1px borders, visible GPU modifier output on stage (`--demo-modifiers`), clean Update Available modal & header badge, and zero header/transport overlap at `960×600` |
+| HiDPI text rasterizer & deferred atlas reset (`anakot-ui/src/text.rs`) | **PASS** | Pre-allocated `2048×2048` RGBA8 atlas, physical-pixel snapping, exact `[ax..ax+gw]` UVs with zero extra padding, deferred `needs_reset_next_frame` reset strictly inside `begin_frame()` |
+| Live Vulkan/X11 window + local mock HTTP update server (`DISPLAY=:0`, `ANAKOT_UPDATE_URL`) | **PASS** | Launched cleanly on `Bgra8Unorm` swapchain with zero `wgpu` validation errors/panics for full 3s run and fetched `/latest.json` from local mock HTTP server automatically on startup |
+| Headless `--tts-cli --status` (`DISPLAY` & `WAYLAND_DISPLAY` unset) | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Functional & edge-case audit (Inspector + Updater) | **FAIL** | 3 HIGH + 2 MEDIUM concrete bugs found below |
+
+---
+
+## Findings (Ranked by Severity)
+
+### [HIGH-1] Scrolled-off Inspector buttons leak clicks into the Timeline and pinned Inspector tabs
+- **Files:**
+  - `crates/anakot-editor/src/ui_inspector.rs:1061-1142` (`render_inspector`)
+  - `crates/anakot-editor/src/ui_inspector.rs:2300-2525, 2670-2890` (modifier stack & tab controls)
+  - `crates/anakot-ui/src/widgets.rs:110-250` (`draw_icon_button`, `draw_text_button`, `draw_text_input`, `draw_segmented_tabs`)
+- **Steps to repeat:**
+  1. Launch with `--demo-modifiers` at `1440×900` (`insp_rect` ends at `y = 610`, where the Timeline begins; `inspector_scroll_y = 0`).
+  2. Click on the Timeline area below the Inspector around `x = 180..276, y = 624..675` (over the Timeline ruler / `V2` track lane).
+  3. Alternatively, scroll the Inspector down (`inspector_scroll_y = 160.0`) so `Reset Transform`, `Transitions` buttons, or modifier `Delete`/`Reset` buttons scroll up behind the pinned `Effect | Source | Info` tabs (`y = 50..80`), then click the `Source` or `Info` tab.
+- **Expected result:** Only controls visibly inside `scroll_view` can receive clicks; clicking on the Timeline or on the pinned Inspector tabs never triggers visually clipped/scrolled-off Inspector buttons.
+- **Actual result:** `render_inspector` clips GPU drawing via `ui.push_clip(scroll_view)`, but passes the unmasked `input` directly into `render_video_clip_effect_tab` / `render_audio_clip_effect_tab` / `render_clip_text_tab` / `render_clip_source_tab` / `render_media_bin_tab`. While custom hit checks (`en_hov`, `chev_hov`, sliders) guard with `scroll_view.contains(...)`, standard widgets (`draw_icon_button`, `draw_text_button`, `draw_text_input`, `draw_segmented_tabs`) do not. Because `render_inspector` executes before `render_timeline`, clicking the Timeline below the Inspector silently fires clipped modifier buttons (`inspector:add_visual_modifier`, `inspector:vmod_del`, `inspector:vmod_rst`, `inspector:vmod_down`), and clicking pinned tabs when scrolled fires scrolled-up Inspector buttons.
+- **Required fix:** Inside `render_inspector`, before rendering the scrollable body, build a `scroll_input` mask when `!scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])` that clears `mouse_pressed`, `right_pressed`, `double_clicked`, and `wheel_delta` (while keeping `mouse_down` during active slider drags so off-pane dragging stays smooth, and syncing back `focused_field`). Add a regression test asserting that clicking on the Timeline or pinned tabs cannot trigger scrolled-off Inspector buttons.
+
+### [HIGH-2] `+ Add Modifier` / `+ Add FX` popover cannot scroll, making 22/28 Visual Modifiers and 6/13 Audio Effects unreachable by browsing
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:283-358` (`render_add_modifier_popover`) & `crates/anakot-editor/src/renderer.rs:124-127`
+- **Steps to repeat:**
+  1. Select a Video clip, click `+ Add Mod` (`All` category = 28 modifiers, `Stylize` = 9, `Color` = 7), and scroll the mouse wheel over the popover list.
+  2. Select an Audio clip, click `+ Add FX` (13 audio effects), and scroll the mouse wheel over the popover list.
+- **Expected result:** The popover list scrolls smoothly via mouse wheel with a scrollbar indicator so all 28 visual modifiers and all 13 audio effects are browsable and clickable without memorizing exact search names, and wheel events over the popover do not scroll panels underneath.
+- **Actual result:** `list_r` is `~250px` tall (`pop_h = 388.0` minus header, search input, and 2 rows of category pills), showing only 6 rows (`40px` each). `ly` is hardcoded to `list_r.y` with zero scroll state and zero wheel handling, permanently clipping items 7..28 under `All`, `Threshold` under `Color`, `Pixelate`/`Halftone`/`Scanlines / CRT` under `Stylize`, and `Reverb`/`Echo`/`Pitch Shift`/`Stereo Width`/`Denoise`/`Loudness Normalize` under Audio FX. Wheel events over the popover also pass through to underlying panels because `render_add_modifier_popover` only returns `true` on `mouse_pressed`.
+- **Required fix:** Add `add_modifier_scroll_y: f32` (reset on open, search change, or category filter change), handle `input.wheel_delta[1]` when `pop_r.contains(input.mouse_pos)` and consume wheel events on `renderer.rs` when over an open popover, offset `ly = list_r.y - state.add_modifier_scroll_y`, and draw a scrollbar thumb when content exceeds `list_r.h`. Add a regression test verifying scrolling to and clicking bottom visual & audio modifiers.
+
+### [HIGH-3] Keyframed Transform and Modifier sliders are frozen on drag (never update or upsert keyframes)
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:1921-1934, 3775-3890, 3958-4035` (`render_transform_card`, `draw_keyframeable_clip_slider`, `apply_clip_float_prop`, `render_modifier_param_control`)
+- **Steps to repeat:**
+  1. Select `clip-scene-1` at `local_t = 1.25s` and click the Keyframe diamond (`◆`) on `Opacity` (or `Position X`, `Scale X`, or `Color Correction -> Exposure`).
+  2. Either drag that slider at `local_t = 1.25s`, or scrub to `local_t = 2.5s` and drag the slider to a new value to animate between two keyframes.
+- **Expected result:** Dragging the slider updates the keyframe at `local_t` (or inserts/auto-keys a new keyframe at `local_t` when the property already has a keyframe track), updating both the slider readout and the live GPU preview immediately.
+- **Actual result:** `apply_clip_float_prop` and `update_visual_modifier_param`/`update_audio_modifier_param` only mutate the static base field and never update `clip.keyframes` or `modifier.keyframes`. On the very next frame, `evaluate_clip_property_at(clip, path, local_t)` sees the existing keyframe track and returns the unchanged keyframe value, snapping the slider immediately back and making it impossible to animate any property with 2+ distinct keyframe values via the UI.
+- **Required fix:** When a property/modifier param already has a keyframe track (`clip.keyframes` / `vmod.keyframes` / `amod.keyframes` has entries for that path/key), dragging its slider must upsert the keyframe at `local_t` (updating any keyframe within `0.005s` or inserting one at `local_t` while keeping keyframes sorted, committed via `finalize_drag` on release). Add a regression test verifying 2-keyframe animation (`t1 -> v1`, `t2 -> v2`) via slider drag + `evaluate_clip_property_at`.
+
+### [MEDIUM-1] Early `return` in modifier stack actions truncates `inspector_content_h` and jumps scroll position
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:2408-2525` (`render_visual_modifier_stack`) and `2777-2890` (`render_audio_clip_effect_tab`)
+- **Steps to repeat:** Stack 3+ visual (or audio) modifiers, scroll the Inspector down (`inspector_scroll_y > 150.0`), and click Enable toggle, Reset, Move Up, or Move Down on modifier #1 or #2.
+- **Expected result:** All subsequent modifier cards remain rendered with stable `inspector_content_h` and unchanged `inspector_scroll_y`.
+- **Actual result:** Each action immediately executes `return y + card_h + 8.0;`, aborting the loop over remaining modifiers for that frame. That causes remaining cards to blink out for 1 frame and writes a truncated `state.inspector_content_h`, clamping `state.inspector_scroll_y` upward on the next frame.
+- **Required fix:** Record the triggered modifier action (`Option<ModAction>`) and apply/commit it after the loop finishes so `end_y` and `inspector_content_h` remain accurate every frame.
+
+### [MEDIUM-2] Fast startup update check can be stranded in `mpsc` channel when idle
+- **Files:**
+  - `crates/anakot-editor/src/ui_updater.rs:60-90` (`UpdaterUiState::with_config`, `is_busy`)
+  - `crates/anakot-editor/src/app.rs:368-396` (`about_to_wait`)
+- **Steps to repeat:** Launch `anakot` in demo mode (no `ProjectWatcher`) against a fast local `ANAKOT_UPDATE_URL` where the background check finishes and drops `AtomicFlagGuard` (`handle.is_busy() == false`) between `RedrawRequested` (`state.tick`) and `about_to_wait`.
+- **Expected result:** The `CheckFinished` event is always drained promptly and opens the Update Available modal without requiring mouse movement.
+- **Actual result:** `with_config` leaves `phase = UpdaterUiPhase::Idle` when `enable_startup_check = true`. Once the check thread pushes `CheckFinished` and clears `checking`, `handle.is_busy()` returns `false`. When `has_background_watchers()` is `false`, `about_to_wait` enters `ControlFlow::Wait` without calling `poll_background_events()`, leaving the event unread until user input.
+- **Required fix:** Track `startup_check_pending: bool` on `UpdaterUiState` (set `true` on startup check, cleared on `UpdateEvent::CheckFinished`, included in `is_busy()`), and also drain `if self.state.poll_background_events() { request_redraw(); }` before entering `ControlFlow::Wait`.
+
+### [LOW-1] Non-blocking polish notes
+1. **Update modal `×` button during `Verifying`/`Installing` (`ui_updater.rs:514-530`):** Backdrop click and `Escape` properly prevent dismissal during `Verifying`/`Installing`, but clicking the top-right `×` button still closes the modal during atomic install. Guard `modal:update_close` with the same `!matches!(Verifying | Installing)` check.
+2. **Clip-level `TextStripData` preview fidelity (`ui_preview.rs:437-450`):** `render_preview_stage_overlay` renders `clip.text` with hardcoded `TEXT_PRIMARY`, `bold: true`, and `TextAlign::Center` (and only when a `MotionScene` is also active), ignoring the Text tab's color, alignment, bold/font, outline, shadow, and background box settings.
+
+---
+
+## Verdict
+
+**FAIL** — Please fix **HIGH-1**, **HIGH-2**, **HIGH-3**, **MEDIUM-1**, and **MEDIUM-2** (and optionally LOW-1) on `feat/shrimply-ui-and-updater` with targeted regression tests and request Phase 6 Review 2 Round 2.
+
+
+---
+
+## Phase 6 Review 2 — Round 2 (`aa5439c`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Diff inspected:** `git diff 46951d2..aa5439c` in `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (7 files in `crates/anakot-editor/src/**`)
+- **File ownership (`c4ee07b..aa5439c`):** Strictly 12 owned files across `crates/anakot-ui/**` and `crates/anakot-editor/**`; zero edits to Light's crates or `main`; zero secrets.
+- **Verification commands:**
+  - `cargo test --workspace`: **120 / 120 passed** (+4 new Round 2 regression tests in `anakot-editor`, bringing `anakot-editor` to 19 tests), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 warnings**, exit 0.
+  - Built `anakot-editor` binary at `aa5439c`: `--snapshot /tmp/near-p6-r2-mods.png --width 1440 --height 900 --demo-modifiers` succeeded (temp PNG deleted immediately) and headless `env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/anakot --tts-cli --status` exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}`.
+
+### Finding Resolution Matrix
+
+- **[HIGH-1] Scrolled-off Inspector click mask — RESOLVED:** `render_inspector` (`crates/anakot-editor/src/ui_inspector.rs:1083-1174`) masks `mouse_pressed`, `right_pressed`, `double_clicked`, and `wheel_delta` when the pointer is outside `scroll_view` (while preserving `mouse_down`/`mouse_pos` for off-pane drags and syncing `focused_field`/`keys_pressed` back for keyboard typing). Covered by `tests::phase6_review2_high1_scrolled_off_inspector_buttons_never_leak_clicks`.
+- **[HIGH-2] Scrollable `+ Add Modifier` / `+ Add FX` popover & wheel consumption — RESOLVED:** Added `EditorState::add_modifier_scroll_y` (`state.rs:197`), wheel scroll handling + scrollbar thumb + `row_r.intersect(list_r)` clipped hit rects in `render_add_modifier_popover` (`ui_inspector.rs:219-460`), scroll reset on open/search/category/select, and `input.wheel_delta = [0.0, 0.0]` consumption in `renderer.rs:136`. Covered by `tests::phase6_review2_high2_add_modifier_popover_scrolls_to_bottom_visual_and_audio_items` (reaches bottom `scanlines_crt` and `loudness_normalize` cleanly without scrolling underlying Inspector).
+- **[HIGH-3] Keyframed Transform & Modifier sliders upsert keyframes on drag — RESOLVED:** Added `upsert_keyframe_in_vec` and wired `apply_clip_float_prop` + `apply_modifier_float_param` (`ui_inspector.rs:3818-4000, 4154-4176, 4368-4427`) to update existing keyframes within `0.005s` or auto-insert sorted keyframes at `local_t` whenever a property/modifier parameter has a keyframe track (with clean Undo/Redo commit on release via `finalize_drag`). Covered by `tests::phase6_review2_high3_keyframed_transform_and_modifier_sliders_upsert_keyframes_on_drag` (2-keyframe `transform.opacity` & `ColorCorrection.exposure` animation + midpoint interpolation).
+- **[MEDIUM-1] Deferred modifier stack actions without truncating `inspector_content_h` — RESOLVED:** Replaced early `return`s in `render_visual_modifier_stack` and `render_audio_clip_effect_tab` (`ui_inspector.rs:2431-2633, 2877-3066`) with `DeferredModAction` applied after the full card layout loop completes, preserving `inspector_content_h` and `inspector_scroll_y`. Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+- **[MEDIUM-2] `startup_check_pending` + pre-`Wait` poll drain — RESOLVED:** Added `UpdaterUiState::startup_check_pending` (`ui_updater.rs:56, 84, 91, 241`, kept in `is_busy()` until `UpdateEvent::CheckFinished`) and pre-`Wait` `poll_background_events()` drain in `AnakotApp::about_to_wait` (`app.rs:387-393`). Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+- **[LOW-1] Update modal `×` guard & standalone styled `TextStripData` preview — RESOLVED:** Gated `modal:update_close` (`×`) behind `!matches!(Verifying | Installing)` (`ui_updater.rs:416-431`), and updated `render_preview_stage_overlay` (`ui_preview.rs:356-632`) to render standalone and overlaid `TextStripData` clips with hex color (`parse_hex_rgba`), align, bold/monospace, line height, background box, shadow, outline, and keyframed opacity/position. Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+
+### Verdict
+
+**PASS** — `feat/shrimply-ui-and-updater` (`aa5439c`) is ready for L to merge into `native-rust` and proceed to the Final Gate!

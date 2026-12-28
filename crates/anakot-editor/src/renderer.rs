@@ -3,7 +3,7 @@
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
 use crate::state::{ActiveDrag, EditorState};
-use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline};
+use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater};
 use anakot_gpu::{GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer};
 use anakot_ui::theme::{
     self, ACCENT_CRIMSON, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
@@ -68,6 +68,9 @@ impl StudioRenderer {
             state.stage_aspect(),
         );
 
+        self.text.set_scale_factor(scale_factor);
+        self.text.begin_frame();
+
         self.ui_base
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.ui_overlay
@@ -76,7 +79,8 @@ impl StudioRenderer {
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
 
         // Modal & floating dropdown input interception (BEFORE underlying panels!).
-        let modal_open = state.show_export_modal || state.show_shortcuts_modal;
+        let modal_open =
+            state.updater.modal_open || state.show_export_modal || state.show_shortcuts_modal;
 
         let mut masked_input = input.clone();
         if modal_open {
@@ -87,19 +91,29 @@ impl StudioRenderer {
             masked_input.wheel_delta = [0.0, 0.0];
             masked_input.keys_pressed.clear();
         } else {
-            // Render & handle any open floating dropdown on `ui_overlay` BEFORE underlying
+            // Render & handle any open floating dropdown/popover on `ui_overlay` BEFORE underlying
             // panels so option selection & outside-click dismissal never click through.
-            let mut popover_consumed = false;
-            if let Some(insp_rect) = layout.inspector {
-                if ui_inspector::render_fps_dropdown_popover(
-                    state,
-                    insp_rect,
-                    &mut self.ui_overlay,
-                    &mut self.text,
-                    &mut self.hits,
-                    input,
-                ) {
-                    popover_consumed = true;
+            let mut popover_consumed = ui_header::render_header_menu_popover(
+                state,
+                layout.header,
+                &mut self.ui_overlay,
+                &mut self.text,
+                &mut self.hits,
+                input,
+            );
+            if !popover_consumed {
+                if let Some(insp_rect) = layout.inspector {
+                    if ui_inspector::render_inspector_popovers(
+                        state,
+                        insp_rect,
+                        layout.window,
+                        &mut self.ui_overlay,
+                        &mut self.text,
+                        &mut self.hits,
+                        input,
+                    ) {
+                        popover_consumed = true;
+                    }
                 }
             }
             if !popover_consumed {
@@ -191,15 +205,34 @@ impl StudioRenderer {
             &mut self.text,
         );
 
-        // 7. Export / Keyboard Shortcuts modals (rendered on `ui_overlay` with real `input`)
-        if state.show_export_modal {
+        // 7. Topmost Update / Export / Keyboard Shortcuts modals (rendered on `ui_overlay`).
+        // If a modal was freshly opened by a button click during THIS frame (`!modal_open`),
+        // suppress `mouse_pressed` so the opening click cannot immediately trigger backdrop dismiss.
+        let mut fresh_modal_input = input.clone();
+        fresh_modal_input.mouse_pressed = false;
+        fresh_modal_input.mouse_down = false;
+        let modal_input: &mut InputState = if modal_open {
+            input
+        } else {
+            &mut fresh_modal_input
+        };
+        if state.updater.modal_open {
+            ui_updater::render_update_modal(
+                &mut state.updater,
+                layout.window,
+                &mut self.ui_overlay,
+                &mut self.text,
+                &mut self.hits,
+                modal_input,
+            );
+        } else if state.show_export_modal {
             render_export_modal(
                 state,
                 layout.window,
                 &mut self.ui_overlay,
                 &mut self.text,
                 &mut self.hits,
-                input,
+                modal_input,
             );
         } else if state.show_shortcuts_modal {
             render_shortcuts_modal(
@@ -208,7 +241,7 @@ impl StudioRenderer {
                 &mut self.ui_overlay,
                 &mut self.text,
                 &mut self.hits,
-                input,
+                modal_input,
             );
         }
 
@@ -238,6 +271,10 @@ impl StudioRenderer {
             self.stage_target = ctx.create_offscreen_target(desired_sw, desired_sh);
         }
 
+        // Record UI primitive telemetry for the Inspector Performance tab.
+        state.last_draw_primitives =
+            self.ui_base.primitive_count() + self.ui_overlay.primitive_count();
+
         // Single command encoder for the entire frame (zero CPU readback!).
         let mut encoder = ctx
             .device()
@@ -245,15 +282,16 @@ impl StudioRenderer {
                 label: Some("anakot-studio-frame"),
             });
 
-        // Pass A: Render active MotionScene into offscreen stage texture.
-        if let Some((_clip, scene, local_t, trans)) = state.active_stage_scene() {
-            self.compositor.render_scene(
+        // Pass A: Render active MotionScene + live 29-preset transitions + GPU VisualModifiers.
+        if let Some((_clip, scene, local_t, trans, mods)) = state.active_stage_scene() {
+            self.compositor.render_scene_with_preset_and_modifiers(
                 ctx,
                 &mut encoder,
-                &self.stage_target.view,
+                &self.stage_target,
                 scene,
                 local_t,
                 trans,
+                &mods,
             );
         } else {
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -399,9 +437,9 @@ fn finalize_drag(state: &mut EditorState) {
         ActiveDrag::MoveClips { initial_manifest, .. }
         | ActiveDrag::TrimClip { initial_manifest, .. }
         | ActiveDrag::TransitionHandle { initial_manifest, .. }
-        | ActiveDrag::InspectorOpacity { initial_manifest, .. }
-        | ActiveDrag::InspectorScale { initial_manifest, .. }
-        | ActiveDrag::InspectorVolume { initial_manifest, .. }
+        | ActiveDrag::InspectorClipFloat { initial_manifest, .. }
+        | ActiveDrag::InspectorVisualModParam { initial_manifest, .. }
+        | ActiveDrag::InspectorAudioModParam { initial_manifest, .. }
             if state.manifest != initial_manifest =>
         {
             let committed = state.manifest.clone();
@@ -530,7 +568,7 @@ fn render_shortcuts_modal(
 ) {
     overlay.push_rect(win, theme::hex_alpha(0x000000, 0.55));
     let mw = 440.0_f32.min(win.w - 40.0);
-    let mh = 336.0;
+    let mh = 360.0_f32.min(win.h - 32.0);
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
     hits.register("modal:shortcuts_backdrop", win, 55);
     hits.register("modal:shortcuts_card", mr, 58);
@@ -573,6 +611,7 @@ fn render_shortcuts_modal(
         ("Del / Shift+Del", "Delete / Ripple delete selected"),
         ("Ctrl+D", "Duplicate selected clip"),
         ("Ctrl+Z / Shift+Z", "Undo / Redo"),
+        ("Ctrl+Shift+C / V", "Copy / Replace clip properties & modifiers"),
         ("Alt+O / B / N", "Collision: Overwrite / Block / New Track"),
         ("Ctrl+1 / 2 / 3", "Toggle Inspector / Timeline / AI Co-Editor"),
         ("Ctrl+E / F", "Export modal / Fullscreen preview"),

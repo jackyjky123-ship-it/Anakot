@@ -3,14 +3,18 @@
 //! timeline interactions, inspector fields, and AI co-editor integration.
 
 use crate::chat::{ChatUiState, LandedSceneChip};
+use crate::ui_updater::UpdaterUiState;
 use anakot_core::{
-    box_select_clips, compute_snap, create_demo_project, delete_clips, duplicate_clips,
-    move_clips, normalize_manifest, ripple_delete, ripple_trim_to_playhead,
-    set_intro_outro_transition, split_at_playhead, trim_clip, Clip, CollisionMode, HistoryStack,
+    add_visual_modifier, box_select_clips, compute_snap, copy_modifiers, create_demo_project,
+    delete_clips, duplicate_clips, evaluate_visual_modifiers_at, move_clips, normalize_manifest,
+    paste_modifiers, replace_clip_properties, ripple_delete, ripple_trim_to_playhead,
+    set_clip_transitions, set_intro_outro_transition, split_at_playhead, trim_clip, Clip,
+    ClipTransitions, CollisionMode, EasingType, HistoryStack, ModifierCategory, ModifierClipboard,
     MotionScene, ProjectManifest, RationalTime, RippleTrimSide, SnapQuery, TimelineTool, Track,
-    TrackKind, TransitionKind, TransitionPlacement, TrimEdge,
+    TrackKind, TransitionKind, TransitionPlacement, TransitionPreset, TrimEdge, VisualModifier,
+    VisualModifierEffect,
 };
-use anakot_gpu::{ActiveTransition, UiRect};
+use anakot_gpu::{ActiveTransitionPreset, UiRect};
 use anakot_media::import_media_files;
 use anakot_project::{
     open_project, read_motion_scenes, suppress_manifest, write_project_file, ProjectWatchEvent,
@@ -23,20 +27,45 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-/// Idle inspector tabs (when no clip is selected).
+/// Idle inspector tabs (when no clip or track is selected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorIdleTab {
     Project,
     Info,
+    Performance,
     MediaBin,
 }
 
-/// Clip inspector tabs (when one or more clips are selected).
+/// Clip inspector tabs (contextual: Video/Audio use Effect|Source|Info; Text uses Text|Effect|Source).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorClipTab {
     Effect,
     Source,
+    Info,
     Text,
+}
+
+/// Unified float slider target for smooth pointer-captured Inspector dragging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorFloatProp {
+    PosX,
+    PosY,
+    ScaleX,
+    ScaleY,
+    Rotation,
+    Opacity,
+    Volume,
+    Pan,
+    FadeIn,
+    FadeOut,
+    Speed,
+    IntroDuration,
+    OutroDuration,
+    TextSize,
+    OutlineWidth,
+    ShadowBlur,
+    LetterSpacing,
+    LineHeight,
 }
 
 /// Media bin entry shown in the left Inspector -> Media Bin tab.
@@ -71,16 +100,21 @@ pub enum ActiveDrag {
         placement: TransitionPlacement,
         initial_manifest: ProjectManifest,
     },
-    InspectorOpacity {
+    InspectorClipFloat {
         clip_id: String,
+        prop: InspectorFloatProp,
         initial_manifest: ProjectManifest,
     },
-    InspectorScale {
+    InspectorVisualModParam {
         clip_id: String,
+        mod_id: String,
+        param_key: &'static str,
         initial_manifest: ProjectManifest,
     },
-    InspectorVolume {
+    InspectorAudioModParam {
         clip_id: String,
+        mod_id: String,
+        param_key: &'static str,
         initial_manifest: ProjectManifest,
     },
     MarqueeSelect {
@@ -101,6 +135,13 @@ pub enum ActiveDrag {
 }
 
 type TtsJobResult = Result<(String, f64, Vec<f32>), String>;
+pub type ActiveStageScene<'a> = (
+    &'a Clip,
+    &'a MotionScene,
+    f64,
+    Option<ActiveTransitionPreset>,
+    Vec<VisualModifier>,
+);
 
 /// Complete studio state shared across layout, UI panels, preview, and tests.
 pub struct EditorState {
@@ -118,6 +159,8 @@ pub struct EditorState {
     pub is_playing: bool,
     pub playback_speed: f64,
     pub live_fps: f32,
+    pub frame_time_ms: f32,
+    pub last_draw_primitives: usize,
     pub show_guides: bool,
     pub time_sec: f32,
 
@@ -143,6 +186,22 @@ pub struct EditorState {
     // Inspector & header editing
     pub idle_tab: InspectorIdleTab,
     pub clip_tab: InspectorClipTab,
+    pub inspector_scroll_y: f32,
+    pub inspector_content_h: f32,
+    pub selected_track_id: Option<String>,
+    pub track_solo_id: Option<String>,
+    pub collapsed_modifiers: HashSet<String>,
+    pub modifier_clipboard: Option<ModifierClipboard>,
+    pub show_add_modifier_menu: bool,
+    pub add_modifier_is_audio: bool,
+    pub modifier_search_edit: TextEditState,
+    pub modifier_category_filter: Option<ModifierCategory>,
+    pub open_transition_picker: Option<TransitionPlacement>,
+    pub show_blend_menu: bool,
+    pub show_easing_menu: Option<TransitionPlacement>,
+    pub show_header_menu: bool,
+    pub text_letter_spacing: f32,
+    pub text_line_height: f32,
     pub editing_header_title: bool,
     pub header_title_edit: TextEditState,
     pub project_name_edit: TextEditState,
@@ -169,8 +228,9 @@ pub struct EditorState {
     // Audio stereo meter (left, right, left_peak, right_peak) in 0..=1
     pub stereo_meter: [f32; 4],
 
-    // Right AI Co-Editor
+    // Right AI Co-Editor & Phase 5 Self-Updater
     pub chat: ChatUiState,
+    pub updater: UpdaterUiState,
 }
 
 impl EditorState {
@@ -278,6 +338,8 @@ impl EditorState {
             is_playing: false,
             playback_speed: 1.0,
             live_fps: 60.0,
+            frame_time_ms: 16.6,
+            last_draw_primitives: 0,
             show_guides: false,
             time_sec: 0.0,
             follow_ai: true,
@@ -297,6 +359,22 @@ impl EditorState {
             marquee_rect: None,
             idle_tab: InspectorIdleTab::Project,
             clip_tab: InspectorClipTab::Effect,
+            inspector_scroll_y: 0.0,
+            inspector_content_h: 0.0,
+            selected_track_id: None,
+            track_solo_id: None,
+            collapsed_modifiers: HashSet::new(),
+            modifier_clipboard: None,
+            show_add_modifier_menu: false,
+            add_modifier_is_audio: false,
+            modifier_search_edit: TextEditState::new("", false),
+            modifier_category_filter: None,
+            open_transition_picker: None,
+            show_blend_menu: false,
+            show_easing_menu: None,
+            show_header_menu: false,
+            text_letter_spacing: 0.0,
+            text_line_height: 1.2,
             editing_header_title: false,
             header_title_edit,
             project_name_edit,
@@ -321,6 +399,7 @@ impl EditorState {
             export_rx: None,
             stereo_meter: [0.34, 0.29, 0.56, 0.51],
             chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
+            updater: UpdaterUiState::new(probe_providers, std::env::args().skip(1).collect()),
         }
     }
 
@@ -339,6 +418,7 @@ impl EditorState {
     pub fn has_background_watchers(&self) -> bool {
         self.watch_rx.is_some()
             || self.chat.has_pending_provider_probe()
+            || self.updater.is_busy()
             || self.tts_rx.is_some()
             || self.export_rx.is_some()
     }
@@ -366,6 +446,10 @@ impl EditorState {
             self.playhead_sec,
             &self.selected_clip_ids,
         ) {
+            dirty = true;
+        }
+
+        if self.updater.poll_events() {
             dirty = true;
         }
 
@@ -505,8 +589,127 @@ impl EditorState {
         self.selected_clip_ids.clear();
         if let Some(id) = clip_id {
             self.selected_clip_ids.push(id);
+            self.selected_track_id = None;
+            self.inspector_scroll_y = 0.0;
+            // Auto-switch to Text tab for Caption/Text clips, Effect tab otherwise.
+            if let Some(c) = self.primary_selected_clip() {
+                let is_text = c.kind == TrackKind::Caption || c.text.is_some();
+                if is_text {
+                    self.clip_tab = InspectorClipTab::Text;
+                } else if self.clip_tab == InspectorClipTab::Text {
+                    self.clip_tab = InspectorClipTab::Effect;
+                }
+            }
         }
         self.sync_inspector_fields();
+    }
+
+    pub fn select_track(&mut self, track_id: Option<String>) {
+        self.selected_clip_ids.clear();
+        self.selected_track_id = track_id;
+        self.inspector_scroll_y = 0.0;
+    }
+
+    pub fn selected_track(&self) -> Option<&Track> {
+        let tid = self.selected_track_id.as_deref()?;
+        self.manifest.tracks.iter().find(|t| t.id == tid)
+    }
+
+    pub fn copy_selected_modifiers(&mut self) {
+        let Some(cid) = self.selected_clip_ids.first().cloned() else {
+            return;
+        };
+        if let Ok(cb) = copy_modifiers(&self.manifest, &cid) {
+            self.modifier_clipboard = Some(cb);
+            self.show_toast("Copied clip modifiers & properties");
+        }
+    }
+
+    pub fn paste_selected_modifiers(&mut self) {
+        let (Some(cid), Some(cb)) = (
+            self.selected_clip_ids.first().cloned(),
+            self.modifier_clipboard.clone(),
+        ) else {
+            return;
+        };
+        let mut next = self.manifest.clone();
+        if let Ok(ids) = paste_modifiers(&mut next, &cid, &cb) {
+            self.commit_manifest(next);
+            self.show_toast(format!("Pasted {} modifier(s)", ids.len()));
+        }
+    }
+
+    pub fn replace_selected_clip_properties(&mut self) {
+        let (Some(cid), Some(cb)) = (
+            self.selected_clip_ids.first().cloned(),
+            self.modifier_clipboard.clone(),
+        ) else {
+            return;
+        };
+        let mut next = self.manifest.clone();
+        if replace_clip_properties(&mut next, &cid, &cb).is_ok() {
+            self.commit_manifest(next);
+            self.show_toast("Replaced clip properties (Ctrl+Shift+V)");
+        }
+    }
+
+    /// Seed a realistic multi-modifier stack on `clip-scene-1` for `--demo-modifiers`
+    /// visual snapshot QA (renders live GPU effects + stacked Inspector modifier cards).
+    pub fn seed_demo_modifiers(&mut self) {
+        let mut next = self.manifest.clone();
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::ColorCorrection {
+                exposure: 0.18,
+                brightness: 0.04,
+                contrast: 1.18,
+                saturation: 1.25,
+                temperature: 0.12,
+                tint: 0.0,
+                hue: 0.0,
+            },
+        );
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::Vignette {
+                intensity: 0.45,
+                softness: 0.55,
+                roundness: 1.0,
+            },
+        );
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::GlowBloom {
+                threshold: 0.65,
+                intensity: 0.55,
+                radius: 8.0,
+            },
+        );
+        let _ = set_clip_transitions(
+            &mut next,
+            "clip-scene-1",
+            ClipTransitions {
+                intro: TransitionPreset::CrashZoom,
+                intro_duration: 0.45,
+                intro_easing: EasingType::EaseOut,
+                outro: TransitionPreset::Dissolve,
+                outro_duration: 0.5,
+                outro_easing: EasingType::EaseInOut,
+                linked: false,
+            },
+        );
+        self.commit_manifest(next);
+        self.select_single_clip(Some("clip-scene-1".to_string()));
+        self.clip_tab = InspectorClipTab::Effect;
+        // Collapse the 3rd modifier so the first two show crisp live sliders cleanly.
+        if let Some(c) = self.primary_selected_clip() {
+            if let Some(m3) = c.visual_modifiers.get(2) {
+                self.collapsed_modifiers.insert(m3.id.clone());
+            }
+        }
     }
 
     pub fn primary_selected_clip(&self) -> Option<&Clip> {
@@ -618,6 +821,7 @@ impl EditorState {
         if dt > 0.001 {
             let inst_fps = (1.0 / dt).clamp(1.0, 240.0);
             self.live_fps = self.live_fps * 0.9 + inst_fps * 0.1;
+            self.frame_time_ms = self.frame_time_ms * 0.85 + (dt * 1000.0) * 0.15;
         }
 
         if self.is_playing {
@@ -713,8 +917,9 @@ impl EditorState {
     }
 
     /// Resolve the highest-channel visible clip with a [`MotionScene`] at
-    /// `self.playhead_sec`, along with its local time and active intro/outro transition.
-    pub fn active_stage_scene(&self) -> Option<(&Clip, &MotionScene, f64, Option<ActiveTransition>)> {
+    /// `self.playhead_sec`, along with its local time, active 29-preset transition,
+    /// and keyframe-evaluated live GPU [`VisualModifier`] stack.
+    pub fn active_stage_scene(&self) -> Option<ActiveStageScene<'_>> {
         let t = self.playhead_sec;
         let mut best: Option<(i32, &Clip, &MotionScene)> = None;
 
@@ -746,31 +951,39 @@ impl EditorState {
         let (_, clip, scene) = best?;
         let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
 
-        // Compute active intro or outro transition progress.
+        // Compute active intro or outro transition preset with easing.
+        let tr_cfg = ClipTransitions::from_clip(clip);
         let mut active_trans = None;
-        if let Some(intro) = &clip.intro_transition {
-            if intro.duration > 0.001 && local_t < intro.duration {
-                active_trans = Some(ActiveTransition {
-                    kind: intro.kind,
-                    placement: TransitionPlacement::Intro,
-                    progress: (local_t / intro.duration).clamp(0.0, 1.0) as f32,
+        if tr_cfg.intro != TransitionPreset::None
+            && tr_cfg.intro_duration > 0.001
+            && local_t < tr_cfg.intro_duration
+        {
+            let raw = (local_t / tr_cfg.intro_duration).clamp(0.0, 1.0);
+            let eased = anakot_core::eval_easing(tr_cfg.intro_easing, raw).clamp(0.0, 1.0);
+            active_trans = Some(ActiveTransitionPreset {
+                preset: tr_cfg.intro,
+                placement: TransitionPlacement::Intro,
+                progress: eased as f32,
+            });
+        }
+        if active_trans.is_none()
+            && tr_cfg.outro != TransitionPreset::None
+            && tr_cfg.outro_duration > 0.001
+        {
+            let remaining = clip.duration - local_t;
+            if remaining < tr_cfg.outro_duration {
+                let raw = (remaining / tr_cfg.outro_duration).clamp(0.0, 1.0);
+                let eased = anakot_core::eval_easing(tr_cfg.outro_easing, raw).clamp(0.0, 1.0);
+                active_trans = Some(ActiveTransitionPreset {
+                    preset: tr_cfg.outro,
+                    placement: TransitionPlacement::Outro,
+                    progress: eased as f32,
                 });
             }
         }
-        if active_trans.is_none() {
-            if let Some(outro) = &clip.outro_transition {
-                let remaining = clip.duration - local_t;
-                if outro.duration > 0.001 && remaining < outro.duration {
-                    active_trans = Some(ActiveTransition {
-                        kind: outro.kind,
-                        placement: TransitionPlacement::Outro,
-                        progress: (remaining / outro.duration).clamp(0.0, 1.0) as f32,
-                    });
-                }
-            }
-        }
 
-        Some((clip, scene, local_t, active_trans))
+        let evaluated_mods = evaluate_visual_modifiers_at(clip, local_t);
+        Some((clip, scene, local_t, active_trans, evaluated_mods))
     }
 
     // -----------------------------------------------------------------------

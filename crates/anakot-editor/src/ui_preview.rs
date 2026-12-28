@@ -8,7 +8,7 @@
 
 use crate::state::{ActiveDrag, EditorState};
 use anakot_core::{
-    evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign, TransitionKind,
+    evaluate_clip_property_at, evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
@@ -353,33 +353,27 @@ pub fn render_preview_stage_overlay(
 ) {
     overlay.push_clip(stage);
 
-    if let Some((clip, scene, local_t, trans)) = state.active_stage_scene() {
+    if let Some((clip, scene, local_t, trans, _mods)) = state.active_stage_scene() {
         let frame = evaluate_scene(scene, local_t);
         let sx = stage.w / frame.width.max(1) as f32;
         let sy = stage.h / frame.height.max(1) as f32;
 
-        // Match StageCompositor transition opacity & slide offset for crisp text layers.
+        // Evaluate keyframed clip transform opacity & position offset.
+        let clip_opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+            .unwrap_or(clip.transform.opacity) as f32;
+        let clip_dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x) as f32)
+            * sx;
+        let clip_dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y) as f32)
+            * sy;
+
+        // Match StageCompositor 29-preset transition opacity & slide offset for crisp text layers.
         let (trans_alpha, trans_dx, trans_dy) = match trans {
             None => (1.0_f32, 0.0_f32, 0.0_f32),
-            Some(tr) => {
-                let p = tr.progress.clamp(0.0, 1.0);
-                let inv = 1.0 - p;
-                match tr.kind {
-                    TransitionKind::None => (1.0, 0.0, 0.0),
-                    TransitionKind::Fade
-                    | TransitionKind::Dissolve
-                    | TransitionKind::ZoomIn
-                    | TransitionKind::ZoomOut => (p, 0.0, 0.0),
-                    TransitionKind::SlideLeft => (p.sqrt(), inv * stage.w, 0.0),
-                    TransitionKind::SlideRight => (p.sqrt(), -inv * stage.w, 0.0),
-                    TransitionKind::SlideUp => (p.sqrt(), 0.0, inv * stage.h),
-                    TransitionKind::SlideDown => (p.sqrt(), 0.0, -inv * stage.h),
-                    TransitionKind::WipeLeft
-                    | TransitionKind::WipeRight
-                    | TransitionKind::WipeUp
-                    | TransitionKind::WipeDown => (p.sqrt(), 0.0, 0.0),
-                }
-            }
+            Some(tr) => tr
+                .preset
+                .evaluate_overlay_transform(tr.progress, stage.w, stage.h),
         };
 
         for prim in &frame.primitives {
@@ -392,14 +386,14 @@ pub fn render_preview_stage_overlay(
                 line_height,
             } = &prim.kind
             {
-                let rx = stage.x + prim.bounds[0] * sx + trans_dx;
-                let ry = stage.y + prim.bounds[1] * sy + trans_dy;
+                let rx = stage.x + prim.bounds[0] * sx + trans_dx + clip_dx;
+                let ry = stage.y + prim.bounds[1] * sy + trans_dy + clip_dy;
                 let rw = (prim.bounds[2] * sx).max(20.0);
                 let rh = (prim.bounds[3] * sy).max(16.0);
                 let scaled_fs = (*font_size * sy * prim.scale[1]).clamp(8.0, 120.0);
                 let scaled_lh = (scaled_fs * *line_height).max(scaled_fs + 2.0);
                 let mut col = *color;
-                col[3] *= prim.opacity * (clip.transform.opacity as f32) * trans_alpha;
+                col[3] *= prim.opacity * clip_opacity * trans_alpha;
                 if col[3] <= 0.01 {
                     continue;
                 }

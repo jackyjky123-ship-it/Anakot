@@ -426,6 +426,7 @@ fn render_tracks_and_clips(
     let mut track_rects: Vec<(String, TrackKind, UiRect)> = Vec::with_capacity(tracks_sorted.len());
     let mut toggle_track_idx: Option<(String, TrackKind)> = None;
     let mut add_track_kind: Option<TrackKind> = None;
+    let mut clicked_track_select: Option<String> = None;
 
     ui.push_clip(headers_rect);
     for (idx, tr) in tracks_sorted.iter().enumerate() {
@@ -443,8 +444,19 @@ fn render_tracks_and_clips(
         };
 
         // Compact track header row: [V2] [Eye/Speaker] [+] [Video/Mic]
-        ui.push_rect(hdr_r, theme::hex(0x181820));
-        ui.push_rect(UiRect::new(hdr_r.x, hdr_r.y + 2.0, 3.0, hdr_r.h - 4.0), accent);
+        let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
+        ui.push_rect(
+            hdr_r,
+            if is_selected_track {
+                theme::hex(0x232330)
+            } else {
+                theme::hex(0x181820)
+            },
+        );
+        ui.push_rect(
+            UiRect::new(hdr_r.x, hdr_r.y + 2.0, if is_selected_track { 4.0 } else { 3.0 }, hdr_r.h - 4.0),
+            if is_selected_track { ACCENT_CRIMSON_BRIGHT } else { accent },
+        );
         ui.push_line(
             [hdr_r.x, hdr_r.y + hdr_r.h],
             [hdr_r.x + hdr_r.w, hdr_r.y + hdr_r.h],
@@ -452,11 +464,17 @@ fn render_tracks_and_clips(
             BORDER_SUBTLE,
         );
 
+        let name_hit = UiRect::new(hdr_r.x + 4.0, hdr_r.y, 42.0, hdr_r.h);
+        hits.register(format!("track:select:{}", tr.id), name_hit, 10);
+        if name_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
+            clicked_track_select = Some(tr.id.clone());
+        }
+
         text.draw_label(
             ui,
             UiRect::new(hdr_r.x + 10.0, hdr_r.y, 34.0, hdr_r.h),
             &tr.name,
-            TextStyle::mono(12.0, accent),
+            TextStyle::mono(12.0, if is_selected_track { TEXT_PRIMARY } else { accent }),
         );
 
         let icon_s = 24.0;
@@ -527,6 +545,9 @@ fn render_tracks_and_clips(
     }
     ui.pop_clip();
 
+    if let Some(tid) = clicked_track_select {
+        state.select_track(Some(tid));
+    }
     if let Some((tid, kind)) = toggle_track_idx {
         let mut next = state.manifest.clone();
         if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == tid) {

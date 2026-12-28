@@ -15,6 +15,7 @@ mod ui_header;
 mod ui_inspector;
 mod ui_preview;
 mod ui_timeline;
+mod ui_updater;
 
 use crate::app::AnakotApp;
 use crate::renderer::StudioRenderer;
@@ -27,6 +28,8 @@ struct CliArgs {
     width: u32,
     height: u32,
     demo_ai_streaming: bool,
+    demo_update_modal: bool,
+    demo_modifiers: bool,
 }
 
 /// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
@@ -49,6 +52,8 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         width: 1440,
         height: 900,
         demo_ai_streaming: false,
+        demo_update_modal: false,
+        demo_modifiers: false,
     };
 
     while let Some(arg) = args.next() {
@@ -76,13 +81,19 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-ai-streaming" => {
                 cli.demo_ai_streaming = true;
             }
+            "--demo-update-modal" => {
+                cli.demo_update_modal = true;
+            }
+            "--demo-modifiers" => {
+                cli.demo_modifiers = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "Anakot Studio — Pure-Rust wgpu + Slang NLE & Real-Time AI Co-Editor\n\
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming]\n\
+                       anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers]\n\
                        anakot --tts-cli [--status | --project-root <dir> --text <string> ...]\n"
                 );
                 std::process::exit(0);
@@ -119,6 +130,14 @@ fn main() {
     if cli.demo_ai_streaming {
         state.chat.seed_demo_streaming_state();
         state.ai_pulse_clips.insert("clip-scene-2".into(), 0.9);
+    }
+
+    if cli.demo_modifiers {
+        state.seed_demo_modifiers();
+    }
+
+    if cli.demo_update_modal {
+        state.updater.seed_demo_update_modal();
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -467,5 +486,247 @@ mod tests {
             obj.motion_module.as_deref(),
             Some("motion/scene-1-hook.motion.json")
         );
+    }
+
+    #[test]
+    fn phase5_update_modal_states_and_clickthrough_guard() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+
+        // Warm-up to get underlying transport play button coordinates.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+
+        // Open demo Update Available modal.
+        state.updater.seed_demo_update_modal();
+        let mut idle_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle_in, 1440.0, 900.0, 1.0);
+        for key in [
+            "modal:update_backdrop",
+            "modal:update_card",
+            "modal:update_now",
+            "modal:update_later",
+            "modal:update_skip",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing update modal target `{key}`"
+            );
+        }
+
+        // Click on the backdrop right above transport play button -> must NOT toggle playback!
+        let mut click_backdrop = InputState::new();
+        click_backdrop.mouse_pos = [play_r.x + 8.0, play_r.y + 8.0];
+        click_backdrop.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_backdrop,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.is_playing, "update modal backdrop click must not click through");
+        assert!(!state.updater.modal_open, "backdrop click dismisses Available modal");
+        assert!(
+            state.updater.available_badge.is_some(),
+            "dismissed update keeps header badge"
+        );
+
+        // Next frame renders header `Update v0.2.0` pill; clicking it re-opens modal.
+        let mut frame2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut frame2, 1440.0, 900.0, 1.0);
+        let badge_r = renderer
+            .hits
+            .rect_of("header:update_badge")
+            .expect("expected header:update_badge after Later dismiss");
+        let mut click_badge = InputState::new();
+        click_badge.mouse_pos = [badge_r.x + 12.0, badge_r.y + 10.0];
+        click_badge.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_badge, 1440.0, 900.0, 1.0);
+        assert!(state.updater.modal_open, "clicking header update badge re-opens modal");
+
+        // Render Downloading, Verifying, ReadyToRestart, and Error states cleanly.
+        let rel = state.updater.available_badge.clone().unwrap();
+        for phase in [
+            ui_updater::UpdaterUiPhase::Downloading {
+                release: rel.clone(),
+                downloaded_bytes: 12_500_000,
+                total_bytes: 23_174_912,
+            },
+            ui_updater::UpdaterUiPhase::Verifying {
+                release: rel.clone(),
+            },
+            ui_updater::UpdaterUiPhase::ReadyToRestart {
+                exe_path: PathBuf::from("/tmp/anakot"),
+                version: "0.2.0".into(),
+            },
+            ui_updater::UpdaterUiPhase::Error {
+                message: "SHA-256 mismatch".into(),
+                retry_release: Some(rel),
+            },
+        ] {
+            state.updater.phase = phase;
+            state.updater.modal_open = true;
+            let mut inp = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+        }
+    }
+
+    #[test]
+    fn phase6_inspector_modifier_stack_keyframes_and_scroll() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.seed_demo_modifiers();
+        let mut input = InputState::new();
+
+        // Pass 1 computes content height & registers inspector targets.
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        let insp_r = layout.inspector.unwrap();
+        assert!(
+            state.inspector_content_h > insp_r.h,
+            "stacked modifiers should exceed viewport to exercise smooth scrolling"
+        );
+        for key in [
+            "inspector:kf:transform.opacity",
+            "inspector:blend_mode_btn",
+            "inspector:intro_preset",
+            "inspector:trans_linked",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing inspector hit target `{key}`"
+            );
+        }
+
+        // Toggle keyframe diamond on transform.opacity -> adds keyframe at playhead!
+        let kf_r = renderer.hits.rect_of("inspector:kf:transform.opacity").unwrap();
+        let local_t = (state.playhead_sec - state.primary_selected_clip().unwrap().timeline_start)
+            .clamp(0.0, state.primary_selected_clip().unwrap().duration);
+        assert!(!anakot_core::has_keyframe_at(
+            state.primary_selected_clip().unwrap(),
+            "transform.opacity",
+            local_t
+        ));
+        let mut click_kf = InputState::new();
+        click_kf.mouse_pos = [kf_r.x + 8.0, kf_r.y + 8.0];
+        click_kf.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_kf, 1440.0, 900.0, 1.0);
+        assert!(anakot_core::has_keyframe_at(
+            state.primary_selected_clip().unwrap(),
+            "transform.opacity",
+            local_t
+        ));
+
+        // Mouse wheel scroll inside inspector smoothly advances inspector_scroll_y.
+        let mut wheel_in = InputState::new();
+        wheel_in.mouse_pos = [insp_r.x + 60.0, insp_r.y + 180.0];
+        wheel_in.wheel_delta = [0.0, -6.0];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut wheel_in, 1440.0, 900.0, 1.0);
+        assert!(
+            state.inspector_scroll_y > 100.0,
+            "expected smooth inspector wheel scroll, got {}",
+            state.inspector_scroll_y
+        );
+
+        // Open + Add Modifier popover and add Pixelate modifier via click.
+        state.show_add_modifier_menu = true;
+        state.add_modifier_is_audio = false;
+        state.modifier_search_edit.set_text("pixelate");
+        let mut pop_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut pop_in, 1440.0, 900.0, 1.0);
+        let pix_r = renderer
+            .hits
+            .rect_of("popover:add_mod_item:pixelate")
+            .expect("expected filtered pixelate modifier item");
+        let count_before = state.primary_selected_clip().unwrap().visual_modifiers.len();
+        let mut click_pix = InputState::new();
+        click_pix.mouse_pos = [pix_r.x + 20.0, pix_r.y + 12.0];
+        click_pix.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_pix, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.primary_selected_clip().unwrap().visual_modifiers.len(),
+            count_before + 1
+        );
+        assert!(!state.show_add_modifier_menu);
+
+        // Copy & Ctrl+Shift+V Replace clip properties onto clip-scene-2.
+        state.copy_selected_modifiers();
+        state.select_single_clip(Some("clip-scene-2".into()));
+        state.replace_selected_clip_properties();
+        assert_eq!(
+            state.primary_selected_clip().unwrap().visual_modifiers.len(),
+            count_before + 1
+        );
+
+        // Exercise Idle Performance tab and Track Selection inspector view cleanly.
+        state.select_single_clip(None);
+        state.idle_tab = state::InspectorIdleTab::Performance;
+        let mut perf_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut perf_in, 1440.0, 900.0, 1.0);
+        assert!(state.last_draw_primitives > 20);
+
+        state.select_track(Some("track-v2".into()));
+        let mut tr_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut tr_in, 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:track_solo").is_some());
+    }
+
+    #[test]
+    fn phase6_hidpi_scale_factor_and_compact_960x600_zero_overlap() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        // 1. HiDPI 2.0x scale factor deferred reset runs cleanly inside begin_frame().
+        let hi_target = ctx.create_offscreen_target(1920, 1200);
+        let mut renderer = StudioRenderer::new(&ctx, hi_target.format);
+        let mut state = EditorState::new_demo(false);
+        state.seed_demo_modifiers();
+        let mut input = InputState::new();
+        renderer.render_frame(&ctx, &hi_target.view, &mut state, &mut input, 960.0, 600.0, 2.0);
+        assert!((renderer.text.scale_factor() - 2.0).abs() < 0.01);
+        assert!(!renderer.text.needs_reset_next_frame());
+
+        // 2. Compact 960x600 with header update badge & modal -> zero overlap!
+        let compact_target = ctx.create_offscreen_target(960, 600);
+        let mut renderer_c = StudioRenderer::new(&ctx, compact_target.format);
+        let mut state_c = EditorState::new_demo(false);
+        state_c.updater.seed_demo_update_modal();
+        state_c.updater.dismiss_later();
+        let mut input_c = InputState::new();
+        renderer_c.render_frame(
+            &ctx,
+            &compact_target.view,
+            &mut state_c,
+            &mut input_c,
+            960.0,
+            600.0,
+            1.0,
+        );
+
+        let title_r = renderer_c.hits.rect_of("header:title").unwrap();
+        let ai_status_r = renderer_c.hits.rect_of("header:ai_status").unwrap();
+        assert!(
+            title_r.x + title_r.w <= ai_status_r.x + 1.0,
+            "header title must not overlap AI status pill at 960x600"
+        );
+        if let Some(badge_r) = renderer_c.hits.rect_of("header:update_badge") {
+            assert!(
+                title_r.x + title_r.w <= badge_r.x,
+                "header update badge must not overlap project title at 960x600"
+            );
+        }
     }
 }

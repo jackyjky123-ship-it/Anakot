@@ -3,6 +3,7 @@
 
 use crate::renderer::StudioRenderer;
 use crate::state::EditorState;
+use crate::ui_updater::UpdaterUiPhase;
 use anakot_core::{CollisionMode, RationalTime, RippleTrimSide, TimelineTool};
 use anakot_gpu::{GpuContext, SurfaceState};
 use anakot_ui::{InputState, KeyAction, Modifiers};
@@ -62,8 +63,26 @@ impl AnakotApp {
         for key in keys {
             match key {
                 KeyAction::Escape => {
+                    if self.state.updater.modal_open {
+                        match self.state.updater.phase {
+                            UpdaterUiPhase::Downloading { .. } => {
+                                self.state.updater.cancel_download();
+                                self.state.updater.dismiss_later();
+                            }
+                            UpdaterUiPhase::Verifying { .. }
+                            | UpdaterUiPhase::Installing { .. } => {}
+                            _ => {
+                                self.state.updater.dismiss_later();
+                            }
+                        }
+                    }
                     self.state.show_export_modal = false;
                     self.state.show_shortcuts_modal = false;
+                    self.state.show_header_menu = false;
+                    self.state.show_add_modifier_menu = false;
+                    self.state.open_transition_picker = None;
+                    self.state.show_blend_menu = false;
+                    self.state.show_easing_menu = None;
                     self.state.chat.show_provider_menu = false;
                     self.state.chat.show_model_menu = false;
                     self.state.show_fps_dropdown = false;
@@ -109,6 +128,8 @@ impl AnakotApp {
                             }
                             "k" => self.state.split_at_current_playhead(),
                             "d" => self.state.duplicate_selected(),
+                            "c" if mods.shift => self.state.copy_selected_modifiers(),
+                            "v" if mods.shift => self.state.replace_selected_clip_properties(),
                             "z" if mods.shift => self.state.redo(),
                             "z" => self.state.undo(),
                             "y" => self.state.redo(),
@@ -331,12 +352,19 @@ impl ApplicationHandler for AnakotApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let updater_animating = matches!(
+            self.state.updater.phase,
+            UpdaterUiPhase::Downloading { .. }
+                | UpdaterUiPhase::Verifying { .. }
+                | UpdaterUiPhase::Installing { .. }
+        );
         let animating = self.state.is_playing
             || self.state.chat.is_working()
             || !self.state.ai_pulse_clips.is_empty()
             || self.state.toast.is_some()
             || self.state.tts_loading
             || self.state.export_loading
+            || updater_animating
             || self.state.active_drag.is_some();
 
         if animating {

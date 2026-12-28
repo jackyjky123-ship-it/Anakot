@@ -1,33 +1,80 @@
-//! Left contextual Inspector & Media Bin panel:
-//! - Idle selection: `Project | Info | Media Bin` (horizontal pill-input rows,
-//!   FPS dropdown, canvas resolution, Media Bin insert/import, Gemini 3.8 TTS trigger).
-//! - Clip selected: `Effect | Source | Text` (transform, opacity, intro/outro
-//!   transitions, source trim & volume, text/motion scene properties).
+//! Left Scrollable Shrimply-Style Contextual Properties Inspector & Media Bin:
+//! - Smooth mouse-wheel vertical scrolling (`inspector_scroll_y`) with scrollbar
+//!   indicator and strict clip rects so unlimited stacked modifiers never overflow.
+//! - Idle selection tabs: `Project | Info | Performance | Media Bin`.
+//! - Track selection view: Visibility, Mute, Solo, Lock, Add Track.
+//! - Clip selection contextual tabs:
+//!   - Video / Motion / Image / Audio: `Effect | Source | Info`
+//!   - Text / Caption: `Text | Effect | Source`
+//! - Transform & Compositing with clickable Keyframe diamonds (`◆`), Blend Mode
+//!   picker, 29-preset Intro/Outro Transitions with Easing & Linked toggle, and
+//!   unlimited stackable Visual (28) & Audio (13) Modifiers with searchable
+//!   categorized `+ Add Modifier` popover, Copy/Paste/Replace (`Ctrl+Shift+V`),
+//!   enable/collapse/reorder/reset/delete, and live 60fps parameter controls.
 
-use crate::state::{ActiveDrag, EditorState, InspectorClipTab, InspectorIdleTab};
+use crate::state::{
+    ActiveDrag, EditorState, InspectorClipTab, InspectorFloatProp, InspectorIdleTab,
+};
 use anakot_core::{
-    set_intro_outro_transition, TextAlign as CoreTextAlign, TextStripData, TrackKind,
-    TransitionKind, TransitionPlacement,
+    add_audio_modifier, add_visual_modifier, audio_modifier_catalog, evaluate_clip_property_at,
+    has_keyframe_at, move_audio_modifier, move_visual_modifier, remove_audio_modifier,
+    remove_visual_modifier, reset_audio_modifier, reset_visual_modifier, set_clip_transitions,
+    toggle_audio_modifier, toggle_property_keyframe, toggle_visual_modifier,
+    update_audio_modifier_param, update_visual_modifier_param, visual_modifier_catalog,
+    AudioModifierEffect, BlendMode, Clip, ClipTransform, ClipTransitions, EasingType,
+    ModifierCategory, ModifierParamKind, ModifierParamSpec, ModifierParamValue,
+    TextAlign as CoreTextAlign, TextOutline, TextShadow, TextStripData, TrackKind,
+    TransitionPlacement, TransitionPreset, VisualModifierEffect,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, BG_CARD, BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER,
-    BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CLIP, RADIUS_CONTROL, STATUS_OK, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_VIDEO,
+    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_ACTIVE_CONTROL,
+    BG_CARD, BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_SUBTLE,
+    RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO,
 };
 use anakot_ui::{
-    draw_icon, draw_pill_input_row, draw_segmented_tabs, draw_slider, draw_text_button,
-    draw_text_input, ButtonTone, HitMap, Icon, InputState, TextAlign, TextRenderer, TextStyle,
+    draw_badge, draw_icon, draw_icon_button, draw_pill_input_row, draw_segmented_tabs,
+    draw_slider, draw_text_button, draw_text_input, ButtonTone, HitMap, Icon, InputState,
+    TextAlign, TextRenderer, TextStyle,
 };
 
-const TRANSITION_CYCLE: [TransitionKind; 6] = [
-    TransitionKind::None,
-    TransitionKind::Fade,
-    TransitionKind::Dissolve,
-    TransitionKind::SlideLeft,
-    TransitionKind::ZoomIn,
-    TransitionKind::WipeLeft,
+const QUICK_SWATCHES: &[[f32; 4]] = &[
+    [0.94, 0.94, 0.96, 1.0], // White
+    [0.88, 0.19, 0.35, 1.0], // Crimson
+    [0.36, 0.49, 0.98, 1.0], // Indigo
+    [0.18, 0.80, 0.53, 1.0], // Emerald
+    [0.94, 0.65, 0.22, 1.0], // Amber
+    [0.08, 0.08, 0.11, 1.0], // Obsidian
 ];
+
+const QUICK_HEX_COLORS: &[(&str, [f32; 4])] = &[
+    ("#f0f0f5", [0.94, 0.94, 0.96, 1.0]),
+    ("#e0315a", [0.88, 0.19, 0.35, 1.0]),
+    ("#5c7cfa", [0.36, 0.49, 0.98, 1.0]),
+    ("#2ecc87", [0.18, 0.80, 0.53, 1.0]),
+    ("#f0a538", [0.94, 0.65, 0.22, 1.0]),
+    ("#0f0f12", [0.06, 0.06, 0.07, 1.0]),
+];
+
+const EASING_PRESETS: &[(EasingType, &str)] = &[
+    (EasingType::Linear, "Linear"),
+    (EasingType::EaseIn, "Ease In"),
+    (EasingType::EaseOut, "Ease Out"),
+    (EasingType::EaseInOut, "Ease In-Out"),
+    (EasingType::Spring, "Spring"),
+];
+
+fn easing_label(easing: EasingType) -> &'static str {
+    match easing {
+        EasingType::Linear => "Linear",
+        EasingType::EaseIn => "Ease In",
+        EasingType::EaseOut => "Ease Out",
+        EasingType::EaseInOut => "Ease In-Out",
+        EasingType::Spring => "Spring",
+        EasingType::CubicBezier { .. } => "Bezier",
+    }
+}
 
 /// Exact FPS dropdown trigger rect inside `insp_rect` when on idle Project tab.
 pub fn fps_dropdown_trigger_rect(rect: UiRect) -> UiRect {
@@ -39,9 +86,37 @@ pub fn fps_dropdown_trigger_rect(rect: UiRect) -> UiRect {
     UiRect::new(x + label_w, y, (w - label_w).max(60.0), 30.0)
 }
 
+/// Render and handle all floating Inspector popovers on `overlay` BEFORE
+/// underlying panels process pointer input (zero click-through!).
+pub fn render_inspector_popovers(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if render_fps_dropdown_popover(state, insp_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_add_modifier_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_blend_mode_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_transition_picker_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_easing_picker_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    false
+}
+
 /// Render and handle the floating FPS dropdown popover on `overlay` BEFORE
-/// underlying panels process pointer input (preventing click-through onto
-/// Canvas Width/Height and dismissing cleanly on outside click).
+/// underlying panels process pointer input.
 pub fn render_fps_dropdown_popover(
     state: &mut EditorState,
     insp_rect: UiRect,
@@ -52,6 +127,7 @@ pub fn render_fps_dropdown_popover(
 ) -> bool {
     if !state.show_fps_dropdown
         || state.primary_selected_clip().is_some()
+        || state.selected_track_id.is_some()
         || state.idle_tab != InspectorIdleTab::Project
     {
         state.show_fps_dropdown = false;
@@ -80,7 +156,7 @@ pub fn render_fps_dropdown_popover(
             overlay.push_rounded_rect(
                 opt_r,
                 if is_cur {
-                    theme::ACCENT_CRIMSON_SOFT
+                    ACCENT_CRIMSON_SOFT
                 } else {
                     BG_INPUT_HOVER
                 },
@@ -93,7 +169,14 @@ pub fn render_fps_dropdown_popover(
             overlay,
             UiRect::new(opt_r.x + 10.0, opt_r.y, opt_r.w - 16.0, opt_r.h),
             &format!("{} fps", fps_val as i32),
-            TextStyle::ui(12.0, if is_cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+            TextStyle::ui(
+                12.0,
+                if is_cur {
+                    ACCENT_CRIMSON_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                },
+            ),
         );
         if hov && input.mouse_pressed {
             let mut next = state.manifest.clone();
@@ -110,6 +193,559 @@ pub fn render_fps_dropdown_popover(
     }
 
     consumed
+}
+
+fn render_add_modifier_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_add_modifier_menu || state.primary_selected_clip().is_none() {
+        state.show_add_modifier_menu = false;
+        return false;
+    }
+
+    let pop_w = 310.0_f32.min(win_rect.w - 24.0);
+    let pop_h = 388.0_f32.min(win_rect.h - 72.0);
+    let pop_x = (insp_rect.x + insp_rect.w + 8.0).min(win_rect.w - pop_w - 12.0);
+    let pop_y = (insp_rect.y + 44.0).min(win_rect.h - pop_h - 16.0).max(48.0);
+    let pop_r = UiRect::new(pop_x, pop_y, pop_w, pop_h);
+
+    hits.register("popover:add_modifier", pop_r, 45);
+    overlay.push_shadow(pop_r, RADIUS_CONTROL, 16.0, theme::hex_alpha(0x000000, 0.72));
+    overlay.push_rounded_rect(pop_r, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+
+    let ix = pop_r.x + 12.0;
+    let iw = pop_r.w - 24.0;
+    let mut y = pop_r.y + 10.0;
+
+    let heading = if state.add_modifier_is_audio {
+        "Add Audio Effect"
+    } else {
+        "Add Visual Modifier"
+    };
+    text.draw_label(
+        overlay,
+        UiRect::new(ix, y, iw - 28.0, 22.0),
+        heading,
+        TextStyle::ui_bold(12.5, TEXT_PRIMARY),
+    );
+    if draw_icon_button(
+        overlay,
+        hits,
+        input,
+        "popover:add_mod_close",
+        UiRect::new(pop_r.x + pop_r.w - 30.0, y, 22.0, 22.0),
+        Icon::Close,
+        ButtonTone::Subtle,
+        48,
+    )
+    .clicked
+    {
+        state.show_add_modifier_menu = false;
+        return true;
+    }
+    y += 28.0;
+
+    // Search box
+    let _ = draw_text_input(
+        overlay,
+        text,
+        hits,
+        input,
+        "popover:add_mod_search",
+        UiRect::new(ix, y, iw, 28.0),
+        &mut state.modifier_search_edit,
+        "Search modifiers…",
+        false,
+        state.time_sec,
+        48,
+    );
+    y += 34.0;
+
+    // Category filter pills (only for visual modifiers)
+    if !state.add_modifier_is_audio {
+        let cats: [(Option<ModifierCategory>, &str); 6] = [
+            (None, "All"),
+            (Some(ModifierCategory::ColorTone), "Color"),
+            (Some(ModifierCategory::BlurFocus), "Blur"),
+            (Some(ModifierCategory::TransformGeometry), "Geom"),
+            (Some(ModifierCategory::StylizeEffects), "Stylize"),
+            (Some(ModifierCategory::KeyingMasking), "Key/Mask"),
+        ];
+        let mut cx = ix;
+        let row_h = 22.0;
+        for (idx, &(cat_opt, label)) in cats.iter().enumerate() {
+            let bw = (label.len() as f32 * 6.4 + 14.0).clamp(36.0, 76.0);
+            if cx + bw > ix + iw + 1.0 {
+                cx = ix;
+                y += row_h + 4.0;
+            }
+            let active = state.modifier_category_filter == cat_opt;
+            if draw_text_button(
+                overlay,
+                text,
+                hits,
+                input,
+                &format!("popover:mod_cat:{idx}"),
+                UiRect::new(cx, y, bw, row_h),
+                label,
+                None,
+                if active {
+                    ButtonTone::CrimsonOutline
+                } else {
+                    ButtonTone::Filled
+                },
+                6.0,
+                48,
+            )
+            .clicked
+            {
+                state.modifier_category_filter = cat_opt;
+            }
+            cx += bw + 4.0;
+        }
+        y += row_h + 8.0;
+    }
+
+    // Filtered catalog list
+    let list_r = UiRect::new(ix, y, iw, (pop_r.y + pop_r.h - y - 10.0).max(60.0));
+    let query = state.modifier_search_edit.text.trim().to_ascii_lowercase();
+    let entries: Vec<_> = if state.add_modifier_is_audio {
+        audio_modifier_catalog()
+            .filter(|e| {
+                query.is_empty()
+                    || e.label.to_ascii_lowercase().contains(&query)
+                    || e.description.to_ascii_lowercase().contains(&query)
+            })
+            .collect()
+    } else {
+        visual_modifier_catalog()
+            .filter(|e| {
+                let cat_ok = state
+                    .modifier_category_filter
+                    .is_none_or(|c| c == e.category);
+                let q_ok = query.is_empty()
+                    || e.label.to_ascii_lowercase().contains(&query)
+                    || e.description.to_ascii_lowercase().contains(&query)
+                    || e.category.label().to_ascii_lowercase().contains(&query);
+                cat_ok && q_ok
+            })
+            .collect()
+    };
+
+    overlay.push_clip(list_r);
+    let mut ly = list_r.y;
+    let mut picked_key: Option<&'static str> = None;
+    for (idx, entry) in entries.iter().enumerate() {
+        let row_r = UiRect::new(list_r.x, ly, list_r.w, 38.0);
+        if row_r.y + row_r.h >= list_r.y && row_r.y <= list_r.y + list_r.h {
+            hits.register(format!("popover:add_mod_item:{}", entry.key), row_r, 48);
+            let hov = row_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && list_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            ui_fill_popover_row(overlay, row_r, hov);
+            text.draw_label(
+                overlay,
+                UiRect::new(row_r.x + 8.0, row_r.y + 3.0, row_r.w - 78.0, 17.0),
+                entry.label,
+                TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+            );
+            text.draw_label(
+                overlay,
+                UiRect::new(row_r.x + row_r.w - 72.0, row_r.y + 3.0, 66.0, 17.0),
+                entry.category.label(),
+                TextStyle::ui(9.5, TEXT_MUTED).with_align(TextAlign::Right),
+            );
+            text.draw_label(
+                overlay,
+                UiRect::new(row_r.x + 8.0, row_r.y + 19.0, row_r.w - 16.0, 15.0),
+                entry.description,
+                TextStyle::ui(10.0, TEXT_SECONDARY),
+            );
+            if hov && input.mouse_pressed {
+                picked_key = Some(entry.key);
+            }
+        }
+        ly += 40.0;
+        if idx > 50 {
+            break;
+        }
+    }
+    if entries.is_empty() {
+        text.draw_label(
+            overlay,
+            UiRect::new(list_r.x, list_r.y + 16.0, list_r.w, 24.0),
+            "No matching modifiers",
+            TextStyle::ui(11.5, TEXT_MUTED).with_align(TextAlign::Center),
+        );
+    }
+    overlay.pop_clip();
+
+    if let Some(key) = picked_key {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            let ok = if state.add_modifier_is_audio {
+                AudioModifierEffect::from_catalog_key(key)
+                    .and_then(|eff| add_audio_modifier(&mut next, &cid, eff).ok())
+                    .is_some()
+            } else {
+                VisualModifierEffect::from_catalog_key(key)
+                    .and_then(|eff| add_visual_modifier(&mut next, &cid, eff).ok())
+                    .is_some()
+            };
+            if ok {
+                state.commit_manifest(next);
+                state.show_toast(format!("Added modifier: {key}"));
+            }
+        }
+        state.show_add_modifier_menu = false;
+        state.modifier_search_edit.clear();
+        return true;
+    }
+
+    if input.mouse_pressed && !pop_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+        state.show_add_modifier_menu = false;
+        return true;
+    }
+    // Consume clicks inside the popover so nothing behind it triggers.
+    input.mouse_pressed && pop_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+}
+
+fn render_blend_mode_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_blend_menu || state.primary_selected_clip().is_none() {
+        state.show_blend_menu = false;
+        return false;
+    }
+    let presets = BlendMode::common_presets();
+    let pw = 180.0;
+    let ph = presets.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 180.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:blend_mode", pr, 45);
+    overlay.push_shadow(pr, RADIUS_CONTROL, 12.0, theme::hex_alpha(0x000000, 0.65));
+    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+
+    let cur = state
+        .primary_selected_clip()
+        .and_then(|c| c.blend_mode)
+        .unwrap_or(BlendMode::Normal);
+    let mut picked = None;
+    for (idx, &mode) in presets.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        hits.register(format!("popover:blend:{idx}"), rr, 48);
+        let hov = rr.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        if mode == cur || hov {
+            overlay.push_rounded_rect(
+                rr,
+                if mode == cur {
+                    ACCENT_CRIMSON_SOFT
+                } else {
+                    BG_INPUT_HOVER
+                },
+                5.0,
+                [0.0; 4],
+                0.0,
+            );
+        }
+        text.draw_label(
+            overlay,
+            UiRect::new(rr.x + 8.0, rr.y, rr.w - 16.0, rr.h),
+            mode.label(),
+            TextStyle::ui(
+                11.5,
+                if mode == cur {
+                    ACCENT_CRIMSON_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                },
+            ),
+        );
+        if hov && input.mouse_pressed {
+            picked = Some(mode);
+        }
+    }
+
+    if let Some(mode) = picked {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == cid) {
+                c.blend_mode = Some(mode);
+            }
+            state.commit_manifest(next);
+        }
+        state.show_blend_menu = false;
+        return true;
+    }
+
+    if input.mouse_pressed {
+        state.show_blend_menu = false;
+        return true;
+    }
+    false
+}
+
+fn render_transition_picker_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    let Some(placement) = state.open_transition_picker else {
+        return false;
+    };
+    let Some(clip) = state.primary_selected_clip().cloned() else {
+        state.open_transition_picker = None;
+        return false;
+    };
+
+    let presets = TransitionPreset::all();
+    let cols = 2usize;
+    let rows = presets.len().div_ceil(cols);
+    let pw = 292.0_f32.min(win_rect.w - 24.0);
+    let ph = (38.0 + rows as f32 * 24.0 + 10.0).min(win_rect.h - 72.0);
+    let px = (insp_rect.x + insp_rect.w + 8.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 84.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:transition_picker", pr, 45);
+    overlay.push_shadow(pr, RADIUS_CONTROL, 14.0, theme::hex_alpha(0x000000, 0.7));
+    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+
+    let title = match placement {
+        TransitionPlacement::Intro => "Intro Transition Preset (29)",
+        TransitionPlacement::Outro => "Outro Transition Preset (29)",
+        TransitionPlacement::Cut => "Cut Transition Preset",
+    };
+    text.draw_label(
+        overlay,
+        UiRect::new(pr.x + 12.0, pr.y + 8.0, pr.w - 40.0, 22.0),
+        title,
+        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+    );
+    if draw_icon_button(
+        overlay,
+        hits,
+        input,
+        "popover:trans_close",
+        UiRect::new(pr.x + pr.w - 28.0, pr.y + 7.0, 22.0, 22.0),
+        Icon::Close,
+        ButtonTone::Subtle,
+        48,
+    )
+    .clicked
+    {
+        state.open_transition_picker = None;
+        return true;
+    }
+
+    let tr = ClipTransitions::from_clip(&clip);
+    let active_preset = match placement {
+        TransitionPlacement::Outro => tr.outro,
+        _ => tr.intro,
+    };
+
+    let cell_w = (pr.w - 22.0) / cols as f32;
+    let mut picked = None;
+    for (idx, &preset) in presets.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cr = UiRect::new(
+            pr.x + 8.0 + col as f32 * (cell_w + 6.0),
+            pr.y + 34.0 + row as f32 * 24.0,
+            cell_w,
+            22.0,
+        );
+        if cr.y + cr.h > pr.y + pr.h - 4.0 {
+            continue;
+        }
+        hits.register(format!("popover:trans:{idx}"), cr, 48);
+        let hov = cr.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        let is_cur = preset == active_preset;
+        if is_cur || hov {
+            overlay.push_rounded_rect(
+                cr,
+                if is_cur {
+                    ACCENT_CRIMSON_SOFT
+                } else {
+                    BG_INPUT_HOVER
+                },
+                5.0,
+                if is_cur { ACCENT_CRIMSON } else { [0.0; 4] },
+                if is_cur { 1.0 } else { 0.0 },
+            );
+        }
+        text.draw_label(
+            overlay,
+            UiRect::new(cr.x + 8.0, cr.y, cr.w - 14.0, cr.h),
+            preset.label(),
+            TextStyle::ui(
+                11.0,
+                if is_cur {
+                    ACCENT_CRIMSON_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                },
+            ),
+        );
+        if hov && input.mouse_pressed {
+            picked = Some(preset);
+        }
+    }
+
+    if let Some(preset) = picked {
+        let mut updated = tr;
+        match placement {
+            TransitionPlacement::Outro => {
+                updated.outro = preset;
+                if preset != TransitionPreset::None && updated.outro_duration < 0.05 {
+                    updated.outro_duration = 0.45;
+                }
+                if updated.linked {
+                    updated.intro = updated.outro;
+                    updated.intro_duration = updated.outro_duration;
+                }
+            }
+            _ => {
+                updated.intro = preset;
+                if preset != TransitionPreset::None && updated.intro_duration < 0.05 {
+                    updated.intro_duration = 0.45;
+                }
+            }
+        }
+        let mut next = state.manifest.clone();
+        let _ = set_clip_transitions(&mut next, &clip.id, updated);
+        state.commit_manifest(next);
+        state.open_transition_picker = None;
+        return true;
+    }
+
+    if input.mouse_pressed {
+        state.open_transition_picker = None;
+        return true;
+    }
+    false
+}
+
+fn render_easing_picker_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    let Some(placement) = state.show_easing_menu else {
+        return false;
+    };
+    let Some(clip) = state.primary_selected_clip().cloned() else {
+        state.show_easing_menu = None;
+        return false;
+    };
+
+    let pw = 166.0;
+    let ph = EASING_PRESETS.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 220.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:easing_picker", pr, 45);
+    overlay.push_shadow(pr, RADIUS_CONTROL, 12.0, theme::hex_alpha(0x000000, 0.65));
+    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+
+    let tr = ClipTransitions::from_clip(&clip);
+    let active_easing = match placement {
+        TransitionPlacement::Outro => tr.outro_easing,
+        _ => tr.intro_easing,
+    };
+
+    let mut picked = None;
+    for (idx, &(easing, label)) in EASING_PRESETS.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        hits.register(format!("popover:easing:{idx}"), rr, 48);
+        let hov = rr.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        let is_cur = easing == active_easing;
+        if is_cur || hov {
+            overlay.push_rounded_rect(
+                rr,
+                if is_cur {
+                    ACCENT_CRIMSON_SOFT
+                } else {
+                    BG_INPUT_HOVER
+                },
+                5.0,
+                [0.0; 4],
+                0.0,
+            );
+        }
+        text.draw_label(
+            overlay,
+            UiRect::new(rr.x + 8.0, rr.y, rr.w - 16.0, rr.h),
+            label,
+            TextStyle::ui(
+                11.5,
+                if is_cur {
+                    ACCENT_CRIMSON_BRIGHT
+                } else {
+                    TEXT_PRIMARY
+                },
+            ),
+        );
+        if hov && input.mouse_pressed {
+            picked = Some(easing);
+        }
+    }
+
+    if let Some(easing) = picked {
+        let mut updated = tr;
+        match placement {
+            TransitionPlacement::Outro => {
+                updated.outro_easing = easing;
+                if updated.linked {
+                    updated.intro_easing = easing;
+                }
+            }
+            _ => updated.intro_easing = easing,
+        }
+        let mut next = state.manifest.clone();
+        let _ = set_clip_transitions(&mut next, &clip.id, updated);
+        state.commit_manifest(next);
+        state.show_easing_menu = None;
+        return true;
+    }
+
+    if input.mouse_pressed {
+        state.show_easing_menu = None;
+        return true;
+    }
+    false
+}
+
+fn ui_fill_popover_row(overlay: &mut UiBatchRenderer, row: UiRect, hov: bool) {
+    overlay.push_rounded_rect(
+        row,
+        if hov { BG_INPUT_HOVER } else { BG_CARD },
+        6.0,
+        if hov { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+        1.0,
+    );
 }
 
 /// Commit valid edits when an Inspector text field loses focus (blur).
@@ -167,6 +803,7 @@ pub fn commit_blurred_inspector_field(state: &mut EditorState, field_id: &str) {
     }
 }
 
+/// Main entry point rendering the left scrollable Inspector panel.
 pub fn render_inspector(
     state: &mut EditorState,
     rect: UiRect,
@@ -186,15 +823,172 @@ pub fn render_inspector(
     let pad = 12.0;
     let inner_x = rect.x + pad;
     let inner_w = (rect.w - pad * 2.0).max(80.0);
-    let mut y = rect.y + 10.0;
+    let mut top_y = rect.y + 10.0;
 
-    let has_selection = state.primary_selected_clip().is_some();
+    let selected_clip = state.primary_selected_clip().cloned();
+    let selected_track = if selected_clip.is_none() {
+        state.selected_track().cloned()
+    } else {
+        None
+    };
 
-    if !has_selection {
+    // Header Tabs (pinned above the scroll viewport)
+    if let Some(clip) = selected_clip.as_ref() {
+        let is_text_clip = clip.kind == TrackKind::Caption || clip.text.is_some();
+        if is_text_clip {
+            let active_idx = match state.clip_tab {
+                InspectorClipTab::Text => 0,
+                InspectorClipTab::Effect => 1,
+                _ => 2,
+            };
+            if let Some(clicked) = draw_segmented_tabs(
+                ui,
+                text,
+                hits,
+                input,
+                "inspector:clip_tab",
+                UiRect::new(inner_x, top_y, inner_w, 30.0),
+                &[
+                    ("Text", Some(Icon::Sliders)),
+                    ("Effect", Some(Icon::Sparkles)),
+                    ("Source", Some(Icon::Video)),
+                ],
+                active_idx,
+                5,
+            ) {
+                state.clip_tab = match clicked {
+                    0 => InspectorClipTab::Text,
+                    1 => InspectorClipTab::Effect,
+                    _ => InspectorClipTab::Source,
+                };
+                state.inspector_scroll_y = 0.0;
+            }
+        } else {
+            let active_idx = match state.clip_tab {
+                InspectorClipTab::Effect => 0,
+                InspectorClipTab::Source => 1,
+                _ => 2,
+            };
+            if let Some(clicked) = draw_segmented_tabs(
+                ui,
+                text,
+                hits,
+                input,
+                "inspector:clip_tab",
+                UiRect::new(inner_x, top_y, inner_w, 30.0),
+                &[
+                    ("Effect", Some(Icon::Sparkles)),
+                    ("Source", Some(Icon::Video)),
+                    ("Info", Some(Icon::Info)),
+                ],
+                active_idx,
+                5,
+            ) {
+                state.clip_tab = match clicked {
+                    0 => InspectorClipTab::Effect,
+                    1 => InspectorClipTab::Source,
+                    _ => InspectorClipTab::Info,
+                };
+                state.inspector_scroll_y = 0.0;
+            }
+        }
+        top_y += 38.0;
+
+        // Compact pinned selected clip pill header with deselect button
+        let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 26.0);
+        let badge_col = match clip.kind {
+            TrackKind::Audio => TRACK_AUDIO,
+            TrackKind::Caption => TRACK_CAPTION,
+            TrackKind::Comment => TRACK_OVERLAY,
+            TrackKind::Video => TRACK_VIDEO,
+        };
+        ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(
+            UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 12.0),
+            badge_col,
+            2.0,
+            [0.0; 4],
+            0.0,
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 42.0, hdr_rect.h),
+            &clip.name,
+            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+        );
+        let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 22.0, hdr_rect.y + 4.0, 18.0, 18.0);
+        hits.register("inspector:deselect", close_r, 6);
+        let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        draw_icon(
+            ui,
+            Icon::Close,
+            UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
+            if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
+        );
+        if close_hov && input.mouse_pressed {
+            state.select_single_clip(None);
+            return;
+        }
+        top_y += 34.0;
+    } else if let Some(track) = selected_track.as_ref() {
+        let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 30.0);
+        let accent = match track.kind {
+            TrackKind::Video => TRACK_VIDEO,
+            TrackKind::Audio => TRACK_AUDIO,
+            TrackKind::Caption => TRACK_CAPTION,
+            TrackKind::Comment => TRACK_OVERLAY,
+        };
+        ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER, 1.0);
+        ui.push_rounded_rect(
+            UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 16.0),
+            accent,
+            2.0,
+            [0.0; 4],
+            0.0,
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 44.0, hdr_rect.h),
+            &format!("Track {} ({:?})", track.name, track.kind),
+            TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        );
+        let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 24.0, hdr_rect.y + 6.0, 18.0, 18.0);
+        hits.register("inspector:deselect_track", close_r, 6);
+        let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        draw_icon(
+            ui,
+            Icon::Close,
+            UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
+            if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
+        );
+        if close_hov && input.mouse_pressed {
+            state.select_track(None);
+            return;
+        }
+        top_y += 40.0;
+    } else {
+        // Idle tabs: Project | Info | Perf | Media (compact labels on narrow screens!)
+        let compact = inner_w < 236.0;
         let active_idx = match state.idle_tab {
             InspectorIdleTab::Project => 0,
             InspectorIdleTab::Info => 1,
-            InspectorIdleTab::MediaBin => 2,
+            InspectorIdleTab::Performance => 2,
+            InspectorIdleTab::MediaBin => 3,
+        };
+        let tabs: [(&str, Option<Icon>); 4] = if compact {
+            [
+                ("Proj", None),
+                ("Info", None),
+                ("Perf", None),
+                ("Media", None),
+            ]
+        } else {
+            [
+                ("Project", None),
+                ("Info", None),
+                ("Perf", None),
+                ("Media", None),
+            ]
         };
         if let Some(clicked) = draw_segmented_tabs(
             ui,
@@ -202,118 +996,143 @@ pub fn render_inspector(
             hits,
             input,
             "inspector:idle_tab",
-            UiRect::new(inner_x, y, inner_w, 30.0),
-            &[
-                ("Project", Some(Icon::Sliders)),
-                ("Info", Some(Icon::Info)),
-                ("Media Bin", Some(Icon::Folder)),
-            ],
+            UiRect::new(inner_x, top_y, inner_w, 30.0),
+            &tabs,
             active_idx,
             5,
         ) {
             state.idle_tab = match clicked {
                 0 => InspectorIdleTab::Project,
                 1 => InspectorIdleTab::Info,
+                2 => InspectorIdleTab::Performance,
                 _ => InspectorIdleTab::MediaBin,
             };
+            state.inspector_scroll_y = 0.0;
         }
-        y += 42.0;
+        top_y += 42.0;
+    }
 
-        ui.push_clip(UiRect::new(rect.x, y - 4.0, rect.w, (rect.y + rect.h - y + 4.0).max(1.0)));
-        match state.idle_tab {
-            InspectorIdleTab::Project => {
-                render_project_tab(state, inner_x, y, inner_w, ui, text, hits, input);
-            }
-            InspectorIdleTab::Info => {
-                render_info_tab(state, inner_x, y, inner_w, ui, text);
-            }
-            InspectorIdleTab::MediaBin => {
-                render_media_bin_tab(state, inner_x, y, inner_w, rect.y + rect.h, ui, text, hits, input);
-            }
-        }
-        ui.pop_clip();
+    // Scrollable body viewport + smooth mouse-wheel handling
+    let scroll_view = UiRect::new(
+        rect.x,
+        top_y - 2.0,
+        rect.w,
+        (rect.y + rect.h - top_y + 2.0).max(1.0),
+    );
+    let max_scroll = (state.inspector_content_h - scroll_view.h + 18.0).max(0.0);
+    if rect.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.wheel_delta[1].abs() > 0.01 {
+        state.inspector_scroll_y =
+            (state.inspector_scroll_y - input.wheel_delta[1] * 32.0).clamp(0.0, max_scroll);
     } else {
-        let active_idx = match state.clip_tab {
-            InspectorClipTab::Effect => 0,
-            InspectorClipTab::Source => 1,
-            InspectorClipTab::Text => 2,
-        };
-        if let Some(clicked) = draw_segmented_tabs(
-            ui,
-            text,
-            hits,
-            input,
-            "inspector:clip_tab",
-            UiRect::new(inner_x, y, inner_w, 30.0),
-            &[
-                ("Effect", Some(Icon::Sparkles)),
-                ("Source", Some(Icon::Video)),
-                ("Text", Some(Icon::Sliders)),
-            ],
-            active_idx,
-            5,
-        ) {
-            state.clip_tab = match clicked {
-                0 => InspectorClipTab::Effect,
-                1 => InspectorClipTab::Source,
-                _ => InspectorClipTab::Text,
-            };
-        }
-        y += 40.0;
+        state.inspector_scroll_y = state.inspector_scroll_y.clamp(0.0, max_scroll);
+    }
 
-        // Compact selected clip pill header with deselect button
-        if let Some(clip) = state.primary_selected_clip().cloned() {
-            let hdr_rect = UiRect::new(inner_x, y, inner_w, 26.0);
-            let badge_col = if clip.kind == TrackKind::Audio {
-                TRACK_AUDIO
-            } else {
-                TRACK_VIDEO
-            };
-            ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
-            ui.push_rounded_rect(
-                UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 12.0),
-                badge_col,
-                2.0,
-                [0.0; 4],
-                0.0,
-            );
-            text.draw_label(
-                ui,
-                UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 42.0, hdr_rect.h),
-                &clip.name,
-                TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-            );
-            let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 22.0, hdr_rect.y + 4.0, 18.0, 18.0);
-            hits.register("inspector:deselect", close_r, 6);
-            let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            draw_icon(
-                ui,
-                Icon::Close,
-                UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
-                if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
-            );
-            if close_hov && input.mouse_pressed {
-                state.select_single_clip(None);
-                return;
-            }
-            y += 34.0;
-        }
+    // Reserve 5px right margin for scrollbar thumb when scrollable
+    let content_w = if max_scroll > 1.0 {
+        (inner_w - 6.0).max(70.0)
+    } else {
+        inner_w
+    };
+    let start_y = top_y - state.inspector_scroll_y;
 
-        ui.push_clip(UiRect::new(rect.x, y - 4.0, rect.w, (rect.y + rect.h - y + 4.0).max(1.0)));
+    ui.push_clip(scroll_view);
+    let end_y = if let Some(clip) = selected_clip {
         match state.clip_tab {
             InspectorClipTab::Effect => {
-                render_clip_effect_tab(state, inner_x, y, inner_w, ui, text, hits, input);
+                if clip.kind == TrackKind::Audio {
+                    render_audio_clip_effect_tab(
+                        state,
+                        &clip,
+                        inner_x,
+                        start_y,
+                        content_w,
+                        scroll_view,
+                        ui,
+                        text,
+                        hits,
+                        input,
+                    )
+                } else {
+                    render_video_clip_effect_tab(
+                        state,
+                        &clip,
+                        inner_x,
+                        start_y,
+                        content_w,
+                        scroll_view,
+                        ui,
+                        text,
+                        hits,
+                        input,
+                    )
+                }
             }
             InspectorClipTab::Source => {
-                render_clip_source_tab(state, inner_x, y, inner_w, ui, text, hits, input);
+                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, ui, text, hits, input)
             }
-            InspectorClipTab::Text => {
-                render_clip_text_tab(state, inner_x, y, inner_w, ui, text, hits, input);
+            InspectorClipTab::Info => {
+                render_clip_info_tab(state, &clip, inner_x, start_y, content_w, ui, text)
+            }
+            InspectorClipTab::Text => render_clip_text_tab(
+                state,
+                &clip,
+                inner_x,
+                start_y,
+                content_w,
+                scroll_view,
+                ui,
+                text,
+                hits,
+                input,
+            ),
+        }
+    } else if let Some(track) = selected_track {
+        render_track_inspector(state, &track, inner_x, start_y, content_w, ui, text, hits, input)
+    } else {
+        match state.idle_tab {
+            InspectorIdleTab::Project => {
+                render_project_tab(state, inner_x, start_y, content_w, ui, text, hits, input)
+            }
+            InspectorIdleTab::Info => render_info_tab(state, inner_x, start_y, content_w, ui, text),
+            InspectorIdleTab::Performance => {
+                render_performance_tab(state, inner_x, start_y, content_w, ui, text)
+            }
+            InspectorIdleTab::MediaBin => {
+                render_media_bin_tab(state, inner_x, start_y, content_w, ui, text, hits, input)
             }
         }
-        ui.pop_clip();
+    };
+    ui.pop_clip();
+
+    state.inspector_content_h = (end_y - start_y).max(0.0);
+
+    // Draw sleek scrollbar indicator on right edge when content exceeds viewport
+    let new_max_scroll = (state.inspector_content_h - scroll_view.h + 18.0).max(0.0);
+    if new_max_scroll > 2.0 && scroll_view.h > 24.0 {
+        let track_r = UiRect::new(
+            rect.x + rect.w - 6.0,
+            scroll_view.y + 4.0,
+            4.0,
+            (scroll_view.h - 8.0).max(16.0),
+        );
+        ui.push_rounded_rect(track_r, theme::hex_alpha(0x2d2d3a, 0.55), 2.0, [0.0; 4], 0.0);
+        let frac_visible = (scroll_view.h / (state.inspector_content_h + 18.0)).clamp(0.12, 1.0);
+        let thumb_h = (track_r.h * frac_visible).clamp(20.0, track_r.h);
+        let scroll_frac = (state.inspector_scroll_y / new_max_scroll).clamp(0.0, 1.0);
+        let thumb_y = track_r.y + (track_r.h - thumb_h) * scroll_frac;
+        ui.push_rounded_rect(
+            UiRect::new(track_r.x, thumb_y, track_r.w, thumb_h),
+            theme::hex_alpha(0x8888a4, 0.72),
+            2.0,
+            [0.0; 4],
+            0.0,
+        );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Idle Tabs: Project | Info | Performance | Media Bin
+// ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
 fn render_project_tab(
@@ -325,11 +1144,10 @@ fn render_project_tab(
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
-) {
+) -> f32 {
     let row_h = 30.0;
     let row_gap = 10.0;
 
-    // Name row
     let name_res = draw_pill_input_row(
         ui,
         text,
@@ -393,7 +1211,6 @@ fn render_project_tab(
     }
     y += row_h + row_gap;
 
-    // Canvas Width row
     let w_res = draw_pill_input_row(
         ui,
         text,
@@ -414,7 +1231,6 @@ fn render_project_tab(
     }
     y += row_h + row_gap;
 
-    // Canvas Height row
     let h_res = draw_pill_input_row(
         ui,
         text,
@@ -435,7 +1251,6 @@ fn render_project_tab(
     }
     y += row_h + 18.0;
 
-    // Quick aspect ratio presets
     text.draw_label(
         ui,
         UiRect::new(x, y, w, 18.0),
@@ -478,6 +1293,7 @@ fn render_project_tab(
             state.commit_manifest(next);
         }
     }
+    y + 38.0
 }
 
 fn render_info_tab(
@@ -487,12 +1303,17 @@ fn render_info_tab(
     w: f32,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
-) {
+) -> f32 {
     let rows = [
         ("Project ID", state.manifest.id.clone()),
         (
             "Resolution",
-            format!("{} × {} @ {}fps", state.manifest.width, state.manifest.height, state.manifest.fps.round() as i32),
+            format!(
+                "{} × {} @ {}fps",
+                state.manifest.width,
+                state.manifest.height,
+                state.manifest.fps.round() as i32
+            ),
         ),
         ("Duration", state.format_timecode(state.total_duration_sec())),
         ("Tracks", format!("{} lanes", state.manifest.tracks.len())),
@@ -513,7 +1334,11 @@ fn render_info_tab(
         ),
         (
             "Undo Stack",
-            format!("{} undo · {} redo", state.history.undo_len(), state.history.redo_len()),
+            format!(
+                "{} undo · {} redo",
+                state.history.undo_len(),
+                state.history.redo_len()
+            ),
         ),
     ];
 
@@ -534,6 +1359,117 @@ fn render_info_tab(
         );
         y += 30.0;
     }
+    y + 8.0
+}
+
+fn render_performance_tab(
+    state: &EditorState,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+) -> f32 {
+    // Top live telemetry card (FPS + Frame Time ms + budget bar)
+    let card_r = UiRect::new(x, y, w, 74.0);
+    ui.push_rounded_rect(card_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    draw_icon(
+        ui,
+        Icon::Activity,
+        UiRect::new(card_r.x + 10.0, card_r.y + 10.0, 15.0, 15.0),
+        ACCENT_CRIMSON_BRIGHT,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(card_r.x + 30.0, card_r.y + 8.0, card_r.w - 108.0, 18.0),
+        "Live GPU Studio Telemetry",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+    );
+    let fps_col = if state.live_fps >= 50.0 {
+        STATUS_OK
+    } else if state.live_fps >= 28.0 {
+        STATUS_WARN
+    } else {
+        STATUS_ERR
+    };
+    draw_badge(
+        ui,
+        text,
+        UiRect::new(card_r.x + card_r.w - 72.0, card_r.y + 7.0, 62.0, 20.0),
+        &format!("{} FPS", state.live_fps.round() as i32),
+        theme::with_alpha(fps_col, 0.16),
+        fps_col,
+        fps_col,
+    );
+
+    text.draw_label(
+        ui,
+        UiRect::new(card_r.x + 10.0, card_r.y + 32.0, card_r.w - 20.0, 16.0),
+        &format!(
+            "Frame time: {:.2} ms  (budget 16.67 ms @ 60Hz)",
+            state.frame_time_ms
+        ),
+        TextStyle::mono(10.5, TEXT_SECONDARY),
+    );
+    let bar_r = UiRect::new(card_r.x + 10.0, card_r.y + 54.0, card_r.w - 20.0, 8.0);
+    ui.push_rounded_rect(bar_r, BG_INPUT, 4.0, BORDER_SUBTLE, 1.0);
+    let budget_frac = (state.frame_time_ms / 16.67).clamp(0.05, 1.0);
+    ui.push_rounded_rect(
+        UiRect::new(bar_r.x, bar_r.y, (bar_r.w * budget_frac).max(6.0), bar_r.h),
+        fps_col,
+        4.0,
+        [0.0; 4],
+        0.0,
+    );
+    y += 84.0;
+
+    let enabled_vmods: usize = state
+        .manifest
+        .clips
+        .iter()
+        .map(|c| c.visual_modifiers.iter().filter(|m| m.enabled).count())
+        .sum();
+    let enabled_amods: usize = state
+        .manifest
+        .clips
+        .iter()
+        .map(|c| c.audio_modifiers.iter().filter(|m| m.enabled).count())
+        .sum();
+
+    let metrics = [
+        ("UI Primitives", format!("{}", state.last_draw_primitives)),
+        ("Timeline Clips", format!("{}", state.manifest.clips.len())),
+        ("Tracks", format!("{}", state.manifest.tracks.len())),
+        ("GPU Visual Mods", format!("{enabled_vmods} active")),
+        ("Audio Effects", format!("{enabled_amods} active")),
+        ("Motion Scenes", format!("{} loaded", state.motion_scenes.len())),
+        (
+            "Stage Target",
+            format!("{} × {}", state.manifest.width, state.manifest.height),
+        ),
+        (
+            "Text Atlas",
+            "2048×2048 Nearest HiDPI".to_string(),
+        ),
+    ];
+    for (k, v) in metrics {
+        let r = UiRect::new(x, y, w, 25.0);
+        ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        text.draw_label(
+            ui,
+            UiRect::new(r.x + 8.0, r.y, 108.0, r.h),
+            k,
+            TextStyle::ui(11.0, TEXT_MUTED),
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(r.x + 116.0, r.y, (r.w - 124.0).max(20.0), r.h),
+            &v,
+            TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        );
+        y += 29.0;
+    }
+    y + 8.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -542,13 +1478,11 @@ fn render_media_bin_tab(
     x: f32,
     mut y: f32,
     w: f32,
-    bottom_y: f32,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
-) {
-    // Quick media file path import row
+) -> f32 {
     let imp_w = (w - 64.0).max(60.0);
     let imp_res = draw_text_input(
         ui,
@@ -582,12 +1516,8 @@ fn render_media_bin_tab(
     }
     y += 36.0;
 
-    // Bin items list
     let items = state.media_bin.clone();
     for (idx, item) in items.iter().enumerate() {
-        if y + 36.0 > bottom_y - 110.0 {
-            break;
-        }
         let card = UiRect::new(x, y, w, 34.0);
         hits.register(format!("inspector:bin:{idx}"), card, 6);
         let hov = card.contains(input.mouse_pos[0], input.mouse_pos[1]);
@@ -612,13 +1542,13 @@ fn render_media_bin_tab(
         );
         text.draw_label(
             ui,
-            UiRect::new(card.x + 16.0, card.y + 2.0, card.w - 64.0, 18.0),
+            UiRect::new(card.x + 16.0, card.y + 2.0, card.w - 48.0, 18.0),
             &item.name,
             TextStyle::ui(11.5, TEXT_PRIMARY),
         );
         text.draw_label(
             ui,
-            UiRect::new(card.x + 16.0, card.y + 18.0, card.w - 64.0, 14.0),
+            UiRect::new(card.x + 16.0, card.y + 18.0, card.w - 48.0, 14.0),
             &format!("{:.1}s · click to insert", item.duration),
             TextStyle::ui(10.0, TEXT_MUTED),
         );
@@ -626,7 +1556,11 @@ fn render_media_bin_tab(
             ui,
             Icon::Plus,
             UiRect::new(card.x + card.w - 24.0, card.y + 10.0, 14.0, 14.0),
-            if hov { ACCENT_CRIMSON_BRIGHT } else { TEXT_SECONDARY },
+            if hov {
+                ACCENT_CRIMSON_BRIGHT
+            } else {
+                TEXT_SECONDARY
+            },
         );
         if hov && input.mouse_pressed {
             state.insert_media_bin_item(item);
@@ -635,284 +1569,1431 @@ fn render_media_bin_tab(
     }
 
     // Gemini 3.8 TTS Voiceover trigger
-    if y + 96.0 <= bottom_y {
-        y += 6.0;
-        ui.push_line([x, y], [x + w, y], 1.0, BORDER_SUBTLE);
-        y += 8.0;
-        text.draw_label(
-            ui,
-            UiRect::new(x, y, w, 18.0),
-            "Gemini 3.8 TTS Voiceover",
-            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-        );
-        y += 22.0;
-        let _ = draw_text_input(
-            ui,
-            text,
-            hits,
-            input,
-            "inspector:tts_script",
-            UiRect::new(x, y, w, 28.0),
-            &mut state.tts_script_edit,
-            "Voiceover script…",
-            false,
-            state.time_sec,
-            6,
-        );
-        y += 34.0;
-        let btn_label = if state.tts_loading {
-            "Synthesizing…"
+    y += 6.0;
+    ui.push_line([x, y], [x + w, y], 1.0, BORDER_SUBTLE);
+    y += 10.0;
+    text.draw_label(
+        ui,
+        UiRect::new(x, y, w, 18.0),
+        "Gemini 3.8 TTS Voiceover",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+    );
+    y += 22.0;
+    let _ = draw_text_input(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:tts_script",
+        UiRect::new(x, y, w, 28.0),
+        &mut state.tts_script_edit,
+        "Voiceover script…",
+        false,
+        state.time_sec,
+        6,
+    );
+    y += 34.0;
+    let btn_label = if state.tts_loading {
+        "Synthesizing…"
+    } else {
+        "Generate Voiceover"
+    };
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:tts_generate",
+        UiRect::new(x, y, w, 28.0),
+        btn_label,
+        Some(Icon::Mic),
+        if state.tts_loading {
+            ButtonTone::Active
         } else {
-            "Generate Voiceover"
+            ButtonTone::CrimsonOutline
+        },
+        RADIUS_CONTROL,
+        6,
+    )
+    .clicked
+    {
+        state.trigger_tts_voiceover();
+    }
+    y += 34.0;
+    if let Some(status) = &state.tts_status {
+        let col = if status.starts_with("TTS error") {
+            STATUS_ERR
+        } else {
+            STATUS_OK
         };
+        text.draw_label(ui, UiRect::new(x, y, w, 16.0), status, TextStyle::ui(10.5, col));
+        y += 20.0;
+    }
+    y + 8.0
+}
+
+// ---------------------------------------------------------------------------
+// Track Inspector View
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_track_inspector(
+    state: &mut EditorState,
+    track: &anakot_core::Track,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let half = (w - 6.0) * 0.5;
+    let is_solo = state.track_solo_id.as_deref() == Some(track.id.as_str());
+
+    // Visibility & Mute row
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:track_vis",
+        UiRect::new(x, y, half, 28.0),
+        if track.hidden { "Hidden" } else { "Visible" },
+        Some(if track.hidden { Icon::EyeOff } else { Icon::Eye }),
+        if track.hidden {
+            ButtonTone::Subtle
+        } else {
+            ButtonTone::Active
+        },
+        RADIUS_CONTROL,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == track.id) {
+            tr.hidden = !tr.hidden;
+        }
+        state.commit_manifest(next);
+    }
+
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:track_mute",
+        UiRect::new(x + half + 6.0, y, half, 28.0),
+        if track.muted { "Muted" } else { "Active" },
+        Some(if track.muted {
+            Icon::VolumeMute
+        } else {
+            Icon::Volume
+        }),
+        if track.muted {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        RADIUS_CONTROL,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == track.id) {
+            tr.muted = !tr.muted;
+        }
+        state.commit_manifest(next);
+    }
+    y += 34.0;
+
+    // Solo & Lock row
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:track_solo",
+        UiRect::new(x, y, half, 28.0),
+        if is_solo { "Solo ON" } else { "Solo" },
+        None,
+        if is_solo {
+            ButtonTone::Crimson
+        } else {
+            ButtonTone::Filled
+        },
+        RADIUS_CONTROL,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if is_solo {
+            state.track_solo_id = None;
+            for tr in &mut next.tracks {
+                tr.muted = false;
+            }
+        } else {
+            state.track_solo_id = Some(track.id.clone());
+            for tr in &mut next.tracks {
+                tr.muted = tr.id != track.id && tr.kind == track.kind;
+            }
+        }
+        state.commit_manifest(next);
+    }
+
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:track_lock",
+        UiRect::new(x + half + 6.0, y, half, 28.0),
+        if track.locked { "Locked" } else { "Unlocked" },
+        Some(Icon::Lock),
+        if track.locked {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        RADIUS_CONTROL,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == track.id) {
+            tr.locked = !tr.locked;
+        }
+        state.commit_manifest(next);
+    }
+    y += 40.0;
+
+    // Track info summary
+    let clip_count = state
+        .manifest
+        .clips
+        .iter()
+        .filter(|c| c.track_id == track.id)
+        .count();
+    let info_r = UiRect::new(x, y, w, 26.0);
+    ui.push_rounded_rect(info_r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+    text.draw_label(
+        ui,
+        UiRect::new(info_r.x + 8.0, info_r.y, 100.0, info_r.h),
+        "Clips on Track",
+        TextStyle::ui(11.0, TEXT_MUTED),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(info_r.x + 108.0, info_r.y, (info_r.w - 116.0).max(20.0), info_r.h),
+        &format!("{clip_count}"),
+        TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+    );
+    y += 38.0;
+
+    text.draw_label(
+        ui,
+        UiRect::new(x, y, w, 18.0),
+        "Add Track",
+        TextStyle::ui_bold(11.5, TEXT_SECONDARY),
+    );
+    y += 22.0;
+
+    let third = (w - 10.0) / 3.0;
+    for (idx, (label, kind)) in [
+        ("+ Video", TrackKind::Video),
+        ("+ Audio", TrackKind::Audio),
+        ("+ Text", TrackKind::Caption),
+    ]
+    .iter()
+    .enumerate()
+    {
         if draw_text_button(
             ui,
             text,
             hits,
             input,
-            "inspector:tts_generate",
-            UiRect::new(x, y, w, 28.0),
-            btn_label,
-            Some(Icon::Mic),
-            if state.tts_loading {
-                ButtonTone::Active
-            } else {
-                ButtonTone::CrimsonOutline
-            },
+            &format!("inspector:add_track:{idx}"),
+            UiRect::new(x + idx as f32 * (third + 5.0), y, third, 26.0),
+            label,
+            None,
+            ButtonTone::Filled,
             RADIUS_CONTROL,
             6,
         )
         .clicked
         {
-            state.trigger_tts_voiceover();
-        }
-        y += 32.0;
-        if let Some(status) = &state.tts_status {
-            let col = if status.starts_with("TTS error") {
-                theme::STATUS_ERR
-            } else {
-                STATUS_OK
-            };
-            text.draw_label(ui, UiRect::new(x, y, w, 16.0), status, TextStyle::ui(10.5, col));
+            state.add_track(*kind);
         }
     }
+    y + 38.0
 }
 
+// ---------------------------------------------------------------------------
+// Video / Motion / Image Clip `Effect` Tab
+// ---------------------------------------------------------------------------
+
 #[allow(clippy::too_many_arguments)]
-fn render_clip_effect_tab(
+fn render_video_clip_effect_tab(
     state: &mut EditorState,
+    clip: &Clip,
     x: f32,
     mut y: f32,
     w: f32,
+    scroll_view: UiRect,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
-) {
-    let Some(clip) = state.primary_selected_clip().cloned() else {
-        return;
-    };
+) -> f32 {
+    let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
 
-    // Opacity slider (with smooth ActiveDrag capture)
+    // 1. Transform & Compositing Card
+    y = render_transform_card(state, clip, local_t, x, y, w, scroll_view, ui, text, hits, input);
+    y += 10.0;
+
+    // 2. Transitions Card (29 presets + Easing + Linked toggle)
+    y = render_transitions_card(state, clip, x, y, w, scroll_view, ui, text, hits, input);
+    y += 12.0;
+
+    // 3. Stackable Visual Modifier Stack
+    y = render_visual_modifier_stack(
+        state,
+        clip,
+        local_t,
+        x,
+        y,
+        w,
+        scroll_view,
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y + 12.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_transform_card(
+    state: &mut EditorState,
+    clip: &Clip,
+    local_t: f64,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let card_top = y;
+    // Card background drawn cleanly via measured height (header + 6 sliders + blend row)
+    let card_h = 30.0 + 6.0 * 38.0 + 36.0;
+    ui.push_rounded_rect(
+        UiRect::new(x, card_top, w, card_h),
+        BG_CARD,
+        RADIUS_CONTROL,
+        BORDER_SUBTLE,
+        1.0,
+    );
+
+    let ix = x + 10.0;
+    let iw = (w - 20.0).max(60.0);
+    y += 6.0;
+
     text.draw_label(
         ui,
-        UiRect::new(x, y, w * 0.5, 20.0),
-        "Opacity",
-        TextStyle::ui(12.0, TEXT_SECONDARY),
+        UiRect::new(ix, y, iw - 28.0, 20.0),
+        "Transform & Compositing",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
     );
-    text.draw_label(
-        ui,
-        UiRect::new(x + w * 0.5, y, w * 0.5, 20.0),
-        &format!("{}%", (clip.transform.opacity * 100.0).round() as i32),
-        TextStyle::mono(12.0, TEXT_PRIMARY).with_align(TextAlign::Right),
-    );
-    y += 22.0;
-    let op_rect = UiRect::new(x, y, w, 20.0);
-    let op_dragging = matches!(
-        state.active_drag,
-        Some(ActiveDrag::InspectorOpacity { ref clip_id, .. }) if clip_id == &clip.id
-    );
-    let (op_started, op_t) = draw_slider(
+    if draw_icon_button(
         ui,
         hits,
         input,
-        "inspector:opacity_slider",
-        op_rect,
-        clip.transform.opacity as f32,
-        op_dragging,
+        "inspector:reset_transform",
+        UiRect::new(x + w - 28.0, y - 1.0, 22.0, 22.0),
+        Icon::Reset,
+        ButtonTone::Subtle,
         6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.transform = ClipTransform::default();
+            c.blend_mode = Some(BlendMode::Normal);
+        }
+        state.commit_manifest(next);
+    }
+    y += 26.0;
+
+    let eff_x = evaluate_clip_property_at(clip, "transform.x", local_t)
+        .unwrap_or(clip.transform.x) as f32;
+    let eff_y = evaluate_clip_property_at(clip, "transform.y", local_t)
+        .unwrap_or(clip.transform.y) as f32;
+    let eff_sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+        .unwrap_or(clip.transform.scale_x.unwrap_or(clip.transform.scale)) as f32;
+    let eff_sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+        .unwrap_or(clip.transform.scale_y.unwrap_or(clip.transform.scale)) as f32;
+    let eff_rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+        .unwrap_or(clip.transform.rotation) as f32;
+    let eff_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+        .unwrap_or(clip.transform.opacity) as f32;
+
+    let rows: [(&str, InspectorFloatProp, &str, f32, f32, f32, String); 6] = [
+        (
+            "Position X",
+            InspectorFloatProp::PosX,
+            "transform.x",
+            eff_x,
+            -960.0,
+            960.0,
+            format!("{:.0}px", eff_x),
+        ),
+        (
+            "Position Y",
+            InspectorFloatProp::PosY,
+            "transform.y",
+            eff_y,
+            -540.0,
+            540.0,
+            format!("{:.0}px", eff_y),
+        ),
+        (
+            "Scale X",
+            InspectorFloatProp::ScaleX,
+            "transform.scaleX",
+            eff_sx,
+            0.1,
+            3.0,
+            format!("{:.2}x", eff_sx),
+        ),
+        (
+            "Scale Y",
+            InspectorFloatProp::ScaleY,
+            "transform.scaleY",
+            eff_sy,
+            0.1,
+            3.0,
+            format!("{:.2}x", eff_sy),
+        ),
+        (
+            "Rotation",
+            InspectorFloatProp::Rotation,
+            "transform.rotation",
+            eff_rot,
+            -180.0,
+            180.0,
+            format!("{:.1}°", eff_rot),
+        ),
+        (
+            "Opacity",
+            InspectorFloatProp::Opacity,
+            "transform.opacity",
+            eff_op,
+            0.0,
+            1.0,
+            format!("{}%", (eff_op * 100.0).round() as i32),
+        ),
+    ];
+
+    for (label, prop, kf_path, val, min, max, formatted) in rows {
+        y = draw_keyframeable_clip_slider(
+            state,
+            clip,
+            local_t,
+            ix,
+            y,
+            iw,
+            scroll_view,
+            label,
+            prop,
+            Some(kf_path),
+            val,
+            min,
+            max,
+            &formatted,
+            ui,
+            text,
+            hits,
+            input,
+        );
+    }
+
+    // Blend Mode picker row
+    let blend = clip.blend_mode.unwrap_or(BlendMode::Normal);
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y + 2.0, 82.0, 24.0),
+        "Blend Mode",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
     );
-    if op_started {
-        state.active_drag = Some(ActiveDrag::InspectorOpacity {
-            clip_id: clip.id.clone(),
-            initial_manifest: state.manifest.clone(),
-        });
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.transform.opacity = op_t as f64;
-        }
-    } else if op_dragging && input.mouse_down {
-        let t = ((input.mouse_pos[0] - op_rect.x) / op_rect.w.max(1.0)).clamp(0.0, 1.0);
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.transform.opacity = t as f64;
-        }
+    let blend_r = UiRect::new(ix + 84.0, y + 2.0, (iw - 84.0).max(70.0), 24.0);
+    hits.register("inspector:blend_mode_btn", blend_r, 6);
+    let bhov = blend_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+        && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    ui.push_rounded_rect(
+        blend_r,
+        if bhov || state.show_blend_menu {
+            BG_INPUT_HOVER
+        } else {
+            BG_INPUT
+        },
+        6.0,
+        if state.show_blend_menu {
+            ACCENT_CRIMSON
+        } else {
+            BORDER_SUBTLE
+        },
+        1.0,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(blend_r.x + 8.0, blend_r.y, blend_r.w - 24.0, blend_r.h),
+        blend.label(),
+        TextStyle::ui(11.0, TEXT_PRIMARY),
+    );
+    draw_icon(
+        ui,
+        Icon::ChevronDown,
+        UiRect::new(blend_r.x + blend_r.w - 18.0, blend_r.y + 6.0, 12.0, 12.0),
+        TEXT_SECONDARY,
+    );
+    if bhov && input.mouse_pressed {
+        state.show_blend_menu = !state.show_blend_menu;
+    }
+
+    card_top + card_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_transitions_card(
+    state: &mut EditorState,
+    clip: &Clip,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let tr = ClipTransitions::from_clip(clip);
+    let max_d = (clip.duration * 0.5).clamp(0.1, 4.0) as f32;
+    let card_top = y;
+    let card_h = 186.0;
+    ui.push_rounded_rect(
+        UiRect::new(x, card_top, w, card_h),
+        BG_CARD,
+        RADIUS_CONTROL,
+        BORDER_SUBTLE,
+        1.0,
+    );
+
+    let ix = x + 10.0;
+    let iw = (w - 20.0).max(60.0);
+    y += 6.0;
+
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, iw - 74.0, 22.0),
+        "Transitions",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+    );
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:trans_linked",
+        UiRect::new(x + w - 76.0, y, 66.0, 22.0),
+        if tr.linked { "Linked" } else { "Link" },
+        Some(Icon::Link),
+        if tr.linked {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut updated = tr.clone();
+        updated.linked = !updated.linked;
+        let mut next = state.manifest.clone();
+        let _ = set_clip_transitions(&mut next, &clip.id, updated);
+        state.commit_manifest(next);
     }
     y += 28.0;
 
-    // Scale slider (0.25x..2.0x, with smooth ActiveDrag capture)
+    // Intro Row: Preset button + Easing button
+    let half = (iw - 6.0) * 0.54;
+    let ease_w = (iw - half - 6.0).max(52.0);
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:intro_preset",
+        UiRect::new(ix, y, half, 24.0),
+        &format!("In: {}", tr.intro.label()),
+        None,
+        if tr.intro != TransitionPreset::None {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.open_transition_picker = Some(TransitionPlacement::Intro);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:intro_easing",
+        UiRect::new(ix + half + 6.0, y, ease_w, 24.0),
+        easing_label(tr.intro_easing),
+        None,
+        ButtonTone::Filled,
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.show_easing_menu = Some(TransitionPlacement::Intro);
+    }
+    y += 28.0;
+
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        0.0,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Intro Duration",
+        InspectorFloatProp::IntroDuration,
+        None,
+        tr.intro_duration as f32,
+        0.0,
+        max_d,
+        &format!("{:.2}s", tr.intro_duration),
+        ui,
+        text,
+        hits,
+        input,
+    );
+
+    y += 6.0;
+    // Outro Row: Preset button + Easing button
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:outro_preset",
+        UiRect::new(ix, y, half, 24.0),
+        &format!("Out: {}", tr.outro.label()),
+        None,
+        if tr.outro != TransitionPreset::None {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.open_transition_picker = Some(TransitionPlacement::Outro);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:outro_easing",
+        UiRect::new(ix + half + 6.0, y, ease_w, 24.0),
+        easing_label(tr.outro_easing),
+        None,
+        ButtonTone::Filled,
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.show_easing_menu = Some(TransitionPlacement::Outro);
+    }
+    y += 28.0;
+
+    let _ = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        0.0,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Outro Duration",
+        InspectorFloatProp::OutroDuration,
+        None,
+        tr.outro_duration as f32,
+        0.0,
+        max_d,
+        &format!("{:.2}s", tr.outro_duration),
+        ui,
+        text,
+        hits,
+        input,
+    );
+
+    card_top + card_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_visual_modifier_stack(
+    state: &mut EditorState,
+    clip: &Clip,
+    local_t: f64,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    // Stack header: title + Copy + Paste + `+ Add Modifier`
     text.draw_label(
         ui,
-        UiRect::new(x, y, w * 0.5, 20.0),
-        "Scale",
-        TextStyle::ui(12.0, TEXT_SECONDARY),
+        UiRect::new(x, y, w - 134.0, 24.0),
+        &format!("Visual Modifiers ({})", clip.visual_modifiers.len()),
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
     );
-    text.draw_label(
-        ui,
-        UiRect::new(x + w * 0.5, y, w * 0.5, 20.0),
-        &format!("{:.2}x", clip.transform.scale),
-        TextStyle::mono(12.0, TEXT_PRIMARY).with_align(TextAlign::Right),
-    );
-    y += 22.0;
-    let sc_rect = UiRect::new(x, y, w, 20.0);
-    let scale_norm = ((clip.transform.scale - 0.25) / 1.75).clamp(0.0, 1.0) as f32;
-    let sc_dragging = matches!(
-        state.active_drag,
-        Some(ActiveDrag::InspectorScale { ref clip_id, .. }) if clip_id == &clip.id
-    );
-    let (s_started, s_t) = draw_slider(
+    let copy_r = UiRect::new(x + w - 132.0, y, 24.0, 24.0);
+    if draw_icon_button(
         ui,
         hits,
         input,
-        "inspector:scale_slider",
-        sc_rect,
-        scale_norm,
-        sc_dragging,
+        "inspector:mod_copy",
+        copy_r,
+        Icon::Copy,
+        ButtonTone::Filled,
         6,
-    );
-    if s_started {
-        state.active_drag = Some(ActiveDrag::InspectorScale {
-            clip_id: clip.id.clone(),
-            initial_manifest: state.manifest.clone(),
-        });
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.transform.scale = 0.25 + (s_t as f64) * 1.75;
+    )
+    .clicked
+    {
+        state.copy_selected_modifiers();
+    }
+
+    let paste_r = UiRect::new(x + w - 104.0, y, 24.0, 24.0);
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "inspector:mod_paste",
+        paste_r,
+        Icon::Paste,
+        if state.modifier_clipboard.is_some() {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        6,
+    )
+    .clicked
+    {
+        if input.modifiers.shift {
+            state.replace_selected_clip_properties();
+        } else {
+            state.paste_selected_modifiers();
         }
-    } else if sc_dragging && input.mouse_down {
-        let t = ((input.mouse_pos[0] - sc_rect.x) / sc_rect.w.max(1.0)).clamp(0.0, 1.0);
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.transform.scale = 0.25 + (t as f64) * 1.75;
-        }
+    }
+
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:add_visual_modifier",
+        UiRect::new(x + w - 76.0, y, 76.0, 24.0),
+        "Add Mod",
+        Some(Icon::Plus),
+        ButtonTone::CrimsonOutline,
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        state.add_modifier_is_audio = false;
+        state.show_add_modifier_menu = true;
+        state.modifier_search_edit.clear();
+        state.modifier_category_filter = None;
     }
     y += 30.0;
 
-    // Intro Transition row
-    let intro_kind = clip
-        .intro_transition
-        .as_ref()
-        .map(|t| t.kind)
-        .unwrap_or(TransitionKind::None);
-    let intro_dur = clip.intro_transition.as_ref().map(|t| t.duration).unwrap_or(0.0);
-    text.draw_label(
-        ui,
-        UiRect::new(x, y, w, 18.0),
-        "Intro Transition",
-        TextStyle::ui(11.5, TEXT_SECONDARY),
-    );
-    y += 22.0;
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:intro_kind",
-        UiRect::new(x, y, w, 28.0),
-        &format!("{:?} · {:.2}s (click to cycle)", intro_kind, intro_dur),
-        None,
-        if intro_kind != TransitionKind::None {
-            ButtonTone::CrimsonOutline
-        } else {
-            ButtonTone::Filled
-        },
-        RADIUS_CONTROL,
-        6,
-    )
-    .clicked
-    {
-        let next_kind = cycle_transition(intro_kind);
-        let dur = if next_kind == TransitionKind::None {
-            0.0
-        } else if intro_dur <= 0.05 {
-            0.45
-        } else {
-            intro_dur
-        };
-        let mut next = state.manifest.clone();
-        let _ = set_intro_outro_transition(
-            &mut next,
-            &clip.id,
-            TransitionPlacement::Intro,
-            next_kind,
-            dur,
+    if clip.visual_modifiers.is_empty() {
+        let empty_r = UiRect::new(x, y, w, 40.0);
+        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+        text.draw_label(
+            ui,
+            UiRect::new(empty_r.x + 8.0, empty_r.y, empty_r.w - 16.0, empty_r.h),
+            "No GPU modifiers · Click + Add Mod",
+            TextStyle::ui(11.0, TEXT_MUTED).with_align(TextAlign::Center),
         );
-        state.commit_manifest(next);
+        return y + 46.0;
     }
-    y += 38.0;
 
-    // Outro Transition row
-    let outro_kind = clip
-        .outro_transition
-        .as_ref()
-        .map(|t| t.kind)
-        .unwrap_or(TransitionKind::None);
-    let outro_dur = clip.outro_transition.as_ref().map(|t| t.duration).unwrap_or(0.0);
+    let total_mods = clip.visual_modifiers.len();
+    for (idx, vmod) in clip.visual_modifiers.iter().enumerate() {
+        let collapsed = state.collapsed_modifiers.contains(&vmod.id);
+        let specs = vmod.effect.param_specs();
+        let body_h = if collapsed {
+            0.0
+        } else {
+            estimate_specs_height(&specs)
+        };
+        let card_h = 32.0 + body_h;
+        let card_r = UiRect::new(x, y, w, card_h);
+
+        ui.push_rounded_rect(
+            card_r,
+            BG_CARD,
+            RADIUS_CONTROL,
+            if vmod.enabled { BORDER } else { BORDER_SUBTLE },
+            1.0,
+        );
+
+        // Header row: [Enable dot] [Collapse chevron] [Title] [↑] [↓] [Reset] [×]
+        let hy = y + 5.0;
+        let en_r = UiRect::new(x + 7.0, hy + 2.0, 18.0, 18.0);
+        hits.register(format!("inspector:vmod_en:{}", vmod.id), en_r, 6);
+        let en_hov = en_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        ui.push_rounded_rect(
+            en_r,
+            if vmod.enabled {
+                ACCENT_CRIMSON_SOFT
+            } else {
+                BG_INPUT
+            },
+            5.0,
+            if vmod.enabled {
+                ACCENT_CRIMSON
+            } else {
+                BORDER_SUBTLE
+            },
+            1.0,
+        );
+        if vmod.enabled {
+            draw_icon(
+                ui,
+                Icon::Check,
+                UiRect::new(en_r.x + 3.0, en_r.y + 3.0, 12.0, 12.0),
+                ACCENT_CRIMSON_BRIGHT,
+            );
+        }
+        if en_hov && input.mouse_pressed {
+            let mut next = state.manifest.clone();
+            let _ = toggle_visual_modifier(&mut next, &clip.id, &vmod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+
+        let chev_r = UiRect::new(x + 28.0, hy + 2.0, 18.0, 18.0);
+        hits.register(format!("inspector:vmod_col:{}", vmod.id), chev_r, 6);
+        let chev_hov = chev_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        draw_icon(
+            ui,
+            if collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
+            if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        );
+        if chev_hov && input.mouse_pressed {
+            if collapsed {
+                state.collapsed_modifiers.remove(&vmod.id);
+            } else {
+                state.collapsed_modifiers.insert(vmod.id.clone());
+            }
+        }
+
+        let actions_w = 88.0;
+        text.draw_label(
+            ui,
+            UiRect::new(x + 48.0, hy, (w - 52.0 - actions_w).max(40.0), 22.0),
+            vmod.effect.label(),
+            TextStyle::ui_bold(
+                11.0,
+                if vmod.enabled { TEXT_PRIMARY } else { TEXT_MUTED },
+            ),
+        );
+
+        let mut ax = x + w - 24.0;
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("inspector:vmod_del:{}", vmod.id),
+            UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+            Icon::Trash,
+            ButtonTone::Subtle,
+            6,
+        )
+        .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = remove_visual_modifier(&mut next, &clip.id, &vmod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("inspector:vmod_rst:{}", vmod.id),
+            UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+            Icon::Reset,
+            ButtonTone::Subtle,
+            6,
+        )
+        .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = reset_visual_modifier(&mut next, &clip.id, &vmod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if idx + 1 < total_mods
+            && draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:vmod_down:{}", vmod.id),
+                UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+                Icon::ArrowDown,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = move_visual_modifier(&mut next, &clip.id, &vmod.id, 1);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if idx > 0
+            && draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:vmod_up:{}", vmod.id),
+                UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+                Icon::ArrowUp,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = move_visual_modifier(&mut next, &clip.id, &vmod.id, -1);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+
+        if !collapsed {
+            ui.push_line(
+                [x + 8.0, y + 30.0],
+                [x + w - 8.0, y + 30.0],
+                1.0,
+                BORDER_SUBTLE,
+            );
+            let mut py = y + 34.0;
+            let px = x + 10.0;
+            let pw = (w - 20.0).max(50.0);
+            for spec in &specs {
+                py = render_modifier_param_control(
+                    state,
+                    clip,
+                    &vmod.id,
+                    false,
+                    local_t,
+                    spec,
+                    px,
+                    py,
+                    pw,
+                    scroll_view,
+                    ui,
+                    text,
+                    hits,
+                    input,
+                );
+            }
+        }
+
+        y += card_h + 8.0;
+    }
+
+    y
+}
+
+// ---------------------------------------------------------------------------
+// Audio Clip `Effect` Tab
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn render_audio_clip_effect_tab(
+    state: &mut EditorState,
+    clip: &Clip,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
+
+    // 1. Audio Mix Card (Volume, Pan, Fade In, Fade Out, Speed)
+    let card_top = y;
+    let card_h = 30.0 + 5.0 * 38.0 + 8.0;
+    ui.push_rounded_rect(
+        UiRect::new(x, card_top, w, card_h),
+        BG_CARD,
+        RADIUS_CONTROL,
+        BORDER_SUBTLE,
+        1.0,
+    );
+    let ix = x + 10.0;
+    let iw = (w - 20.0).max(60.0);
+    y += 6.0;
+
     text.draw_label(
         ui,
-        UiRect::new(x, y, w, 18.0),
-        "Outro Transition",
-        TextStyle::ui(11.5, TEXT_SECONDARY),
+        UiRect::new(ix, y, iw, 20.0),
+        "Audio Mix & Fades",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
     );
-    y += 22.0;
+    y += 24.0;
+
+    let vol = evaluate_clip_property_at(clip, "volume", local_t).unwrap_or(clip.volume) as f32;
+    let vol_db = if vol <= 0.001 {
+        "-∞ dB".to_string()
+    } else {
+        format!("{:+.1} dB", 20.0 * vol.log10())
+    };
+    let pan = evaluate_clip_property_at(clip, "pan", local_t)
+        .unwrap_or(clip.pan.unwrap_or(0.0)) as f32;
+    let pan_label = if pan.abs() < 0.03 {
+        "Center".to_string()
+    } else if pan < 0.0 {
+        format!("L {:.0}%", -pan * 100.0)
+    } else {
+        format!("R {:.0}%", pan * 100.0)
+    };
+    let fade_in = clip.fade_in.unwrap_or(0.0) as f32;
+    let fade_out = clip.fade_out.unwrap_or(0.0) as f32;
+    let max_fade = (clip.duration * 0.5).clamp(0.1, 5.0) as f32;
+    let speed = clip
+        .effect
+        .as_ref()
+        .and_then(|e| e.speed)
+        .unwrap_or(1.0) as f32;
+
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        local_t,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Volume",
+        InspectorFloatProp::Volume,
+        Some("volume"),
+        vol,
+        0.0,
+        2.0,
+        &vol_db,
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        local_t,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Pan",
+        InspectorFloatProp::Pan,
+        Some("pan"),
+        pan,
+        -1.0,
+        1.0,
+        &pan_label,
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        local_t,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Fade In",
+        InspectorFloatProp::FadeIn,
+        None,
+        fade_in,
+        0.0,
+        max_fade,
+        &format!("{:.2}s", fade_in),
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        local_t,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Fade Out",
+        InspectorFloatProp::FadeOut,
+        None,
+        fade_out,
+        0.0,
+        max_fade,
+        &format!("{:.2}s", fade_out),
+        ui,
+        text,
+        hits,
+        input,
+    );
+    let _ = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        local_t,
+        ix,
+        y,
+        iw,
+        scroll_view,
+        "Speed / Pitch",
+        InspectorFloatProp::Speed,
+        None,
+        speed,
+        0.25,
+        3.0,
+        &format!("{:.2}x", speed),
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = card_top + card_h + 12.0;
+
+    // 2. Stackable Audio Modifier Stack
+    text.draw_label(
+        ui,
+        UiRect::new(x, y, w - 144.0, 24.0),
+        &format!("Audio Effects ({})", clip.audio_modifiers.len()),
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+    );
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "inspector:amod_copy",
+        UiRect::new(x + w - 142.0, y, 24.0, 24.0),
+        Icon::Copy,
+        ButtonTone::Filled,
+        6,
+    )
+    .clicked
+    {
+        state.copy_selected_modifiers();
+    }
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "inspector:amod_paste",
+        UiRect::new(x + w - 114.0, y, 24.0, 24.0),
+        Icon::Paste,
+        if state.modifier_clipboard.is_some() {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        6,
+    )
+    .clicked
+    {
+        state.paste_selected_modifiers();
+    }
     if draw_text_button(
         ui,
         text,
         hits,
         input,
-        "inspector:outro_kind",
-        UiRect::new(x, y, w, 28.0),
-        &format!("{:?} · {:.2}s (click to cycle)", outro_kind, outro_dur),
-        None,
-        if outro_kind != TransitionKind::None {
-            ButtonTone::CrimsonOutline
-        } else {
-            ButtonTone::Filled
-        },
-        RADIUS_CONTROL,
+        "inspector:add_audio_modifier",
+        UiRect::new(x + w - 86.0, y, 86.0, 24.0),
+        "Add FX",
+        Some(Icon::Plus),
+        ButtonTone::CrimsonOutline,
+        6.0,
         6,
     )
     .clicked
     {
-        let next_kind = cycle_transition(outro_kind);
-        let dur = if next_kind == TransitionKind::None {
-            0.0
-        } else if outro_dur <= 0.05 {
-            0.45
-        } else {
-            outro_dur
-        };
-        let mut next = state.manifest.clone();
-        let _ = set_intro_outro_transition(
-            &mut next,
-            &clip.id,
-            TransitionPlacement::Outro,
-            next_kind,
-            dur,
-        );
-        state.commit_manifest(next);
+        state.add_modifier_is_audio = true;
+        state.show_add_modifier_menu = true;
+        state.modifier_search_edit.clear();
+        state.modifier_category_filter = None;
     }
+    y += 30.0;
+
+    if clip.audio_modifiers.is_empty() {
+        let empty_r = UiRect::new(x, y, w, 40.0);
+        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+        text.draw_label(
+            ui,
+            UiRect::new(empty_r.x + 8.0, empty_r.y, empty_r.w - 16.0, empty_r.h),
+            "No audio effects · Click + Add FX",
+            TextStyle::ui(11.0, TEXT_MUTED).with_align(TextAlign::Center),
+        );
+        return y + 48.0;
+    }
+
+    let total_mods = clip.audio_modifiers.len();
+    for (idx, amod) in clip.audio_modifiers.iter().enumerate() {
+        let collapsed = state.collapsed_modifiers.contains(&amod.id);
+        let specs = amod.effect.param_specs();
+        let body_h = if collapsed {
+            0.0
+        } else {
+            estimate_specs_height(&specs)
+        };
+        let card_h = 32.0 + body_h;
+        ui.push_rounded_rect(
+            UiRect::new(x, y, w, card_h),
+            BG_CARD,
+            RADIUS_CONTROL,
+            if amod.enabled { BORDER } else { BORDER_SUBTLE },
+            1.0,
+        );
+
+        let hy = y + 5.0;
+        let en_r = UiRect::new(x + 7.0, hy + 2.0, 18.0, 18.0);
+        hits.register(format!("inspector:amod_en:{}", amod.id), en_r, 6);
+        let en_hov = en_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        ui.push_rounded_rect(
+            en_r,
+            if amod.enabled {
+                theme::hex_alpha(0x2ecc87, 0.20)
+            } else {
+                BG_INPUT
+            },
+            5.0,
+            if amod.enabled { TRACK_AUDIO } else { BORDER_SUBTLE },
+            1.0,
+        );
+        if amod.enabled {
+            draw_icon(
+                ui,
+                Icon::Check,
+                UiRect::new(en_r.x + 3.0, en_r.y + 3.0, 12.0, 12.0),
+                TRACK_AUDIO,
+            );
+        }
+        if en_hov && input.mouse_pressed {
+            let mut next = state.manifest.clone();
+            let _ = toggle_audio_modifier(&mut next, &clip.id, &amod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+
+        let chev_r = UiRect::new(x + 28.0, hy + 2.0, 18.0, 18.0);
+        hits.register(format!("inspector:amod_col:{}", amod.id), chev_r, 6);
+        let chev_hov = chev_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        draw_icon(
+            ui,
+            if collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
+            if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        );
+        if chev_hov && input.mouse_pressed {
+            if collapsed {
+                state.collapsed_modifiers.remove(&amod.id);
+            } else {
+                state.collapsed_modifiers.insert(amod.id.clone());
+            }
+        }
+
+        text.draw_label(
+            ui,
+            UiRect::new(x + 48.0, hy, (w - 140.0).max(40.0), 22.0),
+            amod.effect.label(),
+            TextStyle::ui_bold(11.0, if amod.enabled { TEXT_PRIMARY } else { TEXT_MUTED }),
+        );
+
+        let mut ax = x + w - 24.0;
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("inspector:amod_del:{}", amod.id),
+            UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+            Icon::Trash,
+            ButtonTone::Subtle,
+            6,
+        )
+        .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = remove_audio_modifier(&mut next, &clip.id, &amod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("inspector:amod_rst:{}", amod.id),
+            UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+            Icon::Reset,
+            ButtonTone::Subtle,
+            6,
+        )
+        .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = reset_audio_modifier(&mut next, &clip.id, &amod.id);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if idx + 1 < total_mods
+            && draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:amod_down:{}", amod.id),
+                UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+                Icon::ArrowDown,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = move_audio_modifier(&mut next, &clip.id, &amod.id, 1);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+        ax -= 21.0;
+        if idx > 0
+            && draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("inspector:amod_up:{}", amod.id),
+                UiRect::new(ax, hy + 1.0, 20.0, 20.0),
+                Icon::ArrowUp,
+                ButtonTone::Subtle,
+                6,
+            )
+            .clicked
+        {
+            let mut next = state.manifest.clone();
+            let _ = move_audio_modifier(&mut next, &clip.id, &amod.id, -1);
+            state.commit_manifest(next);
+            return y + card_h + 8.0;
+        }
+
+        if !collapsed {
+            ui.push_line(
+                [x + 8.0, y + 30.0],
+                [x + w - 8.0, y + 30.0],
+                1.0,
+                BORDER_SUBTLE,
+            );
+            let mut py = y + 34.0;
+            let px = x + 10.0;
+            let pw = (w - 20.0).max(50.0);
+            for spec in &specs {
+                py = render_modifier_param_control(
+                    state,
+                    clip,
+                    &amod.id,
+                    true,
+                    local_t,
+                    spec,
+                    px,
+                    py,
+                    pw,
+                    scroll_view,
+                    ui,
+                    text,
+                    hits,
+                    input,
+                );
+            }
+        }
+        y += card_h + 8.0;
+    }
+
+    y + 8.0
 }
+
+// ---------------------------------------------------------------------------
+// Clip `Source` & `Info` & `Text` Tabs
+// ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
 fn render_clip_source_tab(
     state: &mut EditorState,
+    clip: &Clip,
     x: f32,
     mut y: f32,
     w: f32,
@@ -920,11 +3001,7 @@ fn render_clip_source_tab(
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
-) {
-    let Some(clip) = state.primary_selected_clip().cloned() else {
-        return;
-    };
-
+) -> f32 {
     let name_res = draw_pill_input_row(
         ui,
         text,
@@ -945,68 +3022,57 @@ fn render_clip_source_tab(
     }
     y += 38.0;
 
+    let source_label = clip
+        .motion_path()
+        .or(clip.source_path.as_deref())
+        .unwrap_or("Procedural / Built-in");
     let metrics = [
         ("Start", state.format_timecode(clip.timeline_start)),
         ("Duration", format!("{:.2}s", clip.duration)),
         ("Source In", format!("{:.2}s", clip.source_in)),
+        ("Source", source_label.to_string()),
     ];
     for (k, v) in metrics {
         let r = UiRect::new(x, y, w, 24.0);
         ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
-        text.draw_label(ui, UiRect::new(r.x + 8.0, r.y, 84.0, r.h), k, TextStyle::ui(11.5, TEXT_MUTED));
         text.draw_label(
             ui,
-            UiRect::new(r.x + 92.0, r.y, (r.w - 100.0).max(20.0), r.h),
+            UiRect::new(r.x + 8.0, r.y, 76.0, r.h),
+            k,
+            TextStyle::ui(11.0, TEXT_MUTED),
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(r.x + 86.0, r.y, (r.w - 94.0).max(20.0), r.h),
             &v,
-            TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
         );
         y += 28.0;
     }
 
-    y += 4.0;
-    text.draw_label(
-        ui,
-        UiRect::new(x, y, w * 0.5, 18.0),
+    y += 6.0;
+    let dummy_view = UiRect::new(x - 12.0, y - 500.0, w + 24.0, 2000.0);
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration),
+        x,
+        y,
+        w,
+        dummy_view,
         "Volume",
-        TextStyle::ui(11.5, TEXT_SECONDARY),
-    );
-    text.draw_label(
-        ui,
-        UiRect::new(x + w * 0.5, y, w * 0.5, 18.0),
+        InspectorFloatProp::Volume,
+        Some("volume"),
+        clip.volume as f32,
+        0.0,
+        1.5,
         &format!("{}%", (clip.volume * 100.0).round() as i32),
-        TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
-    );
-    y += 20.0;
-    let vol_rect = UiRect::new(x, y, w, 20.0);
-    let vol_dragging = matches!(
-        state.active_drag,
-        Some(ActiveDrag::InspectorVolume { ref clip_id, .. }) if clip_id == &clip.id
-    );
-    let (v_started, v_t) = draw_slider(
         ui,
+        text,
         hits,
         input,
-        "inspector:volume_slider",
-        vol_rect,
-        (clip.volume / 1.5).clamp(0.0, 1.0) as f32,
-        vol_dragging,
-        6,
     );
-    if v_started {
-        state.active_drag = Some(ActiveDrag::InspectorVolume {
-            clip_id: clip.id.clone(),
-            initial_manifest: state.manifest.clone(),
-        });
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.volume = v_t as f64 * 1.5;
-        }
-    } else if vol_dragging && input.mouse_down {
-        let t = ((input.mouse_pos[0] - vol_rect.x) / vol_rect.w.max(1.0)).clamp(0.0, 1.0);
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            c.volume = t as f64 * 1.5;
-        }
-    }
-    y += 28.0;
+    y += 6.0;
 
     let half = (w - 8.0) * 0.5;
     if draw_text_button(
@@ -1043,77 +3109,139 @@ fn render_clip_source_tab(
     {
         state.delete_selected(false);
     }
+    y + 38.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_clip_text_tab(
-    state: &mut EditorState,
+fn render_clip_info_tab(
+    state: &EditorState,
+    clip: &Clip,
     x: f32,
     mut y: f32,
     w: f32,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
+) -> f32 {
+    let track_name = state
+        .manifest
+        .tracks
+        .iter()
+        .find(|t| t.id == clip.track_id)
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| clip.track_id.clone());
+    let kf_count: usize = clip
+        .keyframes
+        .as_ref()
+        .map(|m| m.values().map(Vec::len).sum())
+        .unwrap_or(0)
+        + clip
+            .visual_modifiers
+            .iter()
+            .map(|m| m.keyframes.values().map(Vec::len).sum::<usize>())
+            .sum::<usize>();
+
+    let rows = [
+        ("Clip ID", clip.id.clone()),
+        ("Track", format!("{track_name} ({:?})", clip.kind)),
+        ("In / Out", format!(
+            "{} → {}",
+            state.format_timecode(clip.timeline_start),
+            state.format_timecode(clip.timeline_end())
+        )),
+        ("Duration", format!("{:.2}s", clip.duration)),
+        ("Blend Mode", clip.blend_mode.unwrap_or(BlendMode::Normal).label().to_string()),
+        ("Visual Mods", format!("{} stacked", clip.visual_modifiers.len())),
+        ("Audio FX", format!("{} stacked", clip.audio_modifiers.len())),
+        ("Keyframes", format!("{kf_count} points")),
+    ];
+
+    for (label, val) in rows {
+        let r = UiRect::new(x, y, w, 25.0);
+        ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        text.draw_label(
+            ui,
+            UiRect::new(r.x + 8.0, r.y, 88.0, r.h),
+            label,
+            TextStyle::ui(11.0, TEXT_MUTED),
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(r.x + 98.0, r.y, (r.w - 106.0).max(20.0), r.h),
+            &val,
+            TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        );
+        y += 29.0;
+    }
+    y + 8.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_clip_text_tab(
+    state: &mut EditorState,
+    clip: &Clip,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
-) {
-    let Some(clip) = state.primary_selected_clip().cloned() else {
-        return;
-    };
-
+) -> f32 {
     if let Some(scene_path) = clip.motion_path() {
         let layer_count = state
             .motion_scenes
             .get(scene_path)
             .map(|s| s.layers.len())
             .unwrap_or(0);
-        let card = UiRect::new(x, y, w, 48.0);
+        let card = UiRect::new(x, y, w, 46.0);
         ui.push_rounded_rect(card, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
         text.draw_label(
             ui,
-            UiRect::new(card.x + 10.0, card.y + 6.0, card.w - 20.0, 18.0),
+            UiRect::new(card.x + 10.0, card.y + 5.0, card.w - 20.0, 18.0),
             scene_path,
             TextStyle::mono(11.0, ACCENT_CRIMSON_BRIGHT),
         );
         text.draw_label(
             ui,
-            UiRect::new(card.x + 10.0, card.y + 24.0, card.w - 20.0, 18.0),
+            UiRect::new(card.x + 10.0, card.y + 23.0, card.w - 20.0, 16.0),
             &format!("{layer_count} JSON motion layers · live GPU stage"),
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(10.5, TEXT_SECONDARY),
         );
-        y += 58.0;
+        y += 54.0;
     }
 
+    // Text Content box
     text.draw_label(
         ui,
         UiRect::new(x, y, w, 18.0),
-        "Caption / Overlay Text",
-        TextStyle::ui(11.5, TEXT_SECONDARY),
+        "Text Content",
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
     );
-    y += 22.0;
+    y += 20.0;
     let txt_res = draw_text_input(
         ui,
         text,
         hits,
         input,
         "inspector:clip_text_input",
-        UiRect::new(x, y, w, 30.0),
+        UiRect::new(x, y, w, 34.0),
         &mut state.clip_text_edit,
-        "Overlay text…",
+        "Enter caption or title text…",
         false,
         state.time_sec,
         6,
     );
-    y += 38.0;
+    y += 40.0;
     let apply = draw_text_button(
         ui,
         text,
         hits,
         input,
         "inspector:clip_text_apply",
-        UiRect::new(x, y, w, 28.0),
-        "Apply Text Overlay",
+        UiRect::new(x, y, w, 26.0),
+        "Apply Text",
         None,
-        ButtonTone::Filled,
+        ButtonTone::CrimsonOutline,
         RADIUS_CONTROL,
         6,
     );
@@ -1124,32 +3252,981 @@ fn render_clip_text_tab(
             if content.is_empty() {
                 c.text = None;
             } else {
-                c.text = Some(TextStripData {
-                    text: content,
-                    size: 48.0,
-                    color: "#f0f0f5".to_string(),
-                    align: CoreTextAlign::Center,
-                    valign: None,
-                    wrap_width: None,
-                    outline: None,
-                    shadow: None,
-                    font_family: None,
-                    bold: Some(true),
-                    italic: None,
-                    box_enabled: None,
-                    box_color: None,
-                    box_margin: None,
-                });
+                let td = ensure_text_data(c);
+                td.text = content;
             }
         }
         state.commit_manifest(next);
     }
+    y += 34.0;
+
+    // Typography & Styling Controls
+    let td = clip.text.clone().unwrap_or_else(default_text_strip_data);
+    let font_family = td.font_family.as_deref().unwrap_or("Sans-Serif");
+    let is_bold = td.bold.unwrap_or(true);
+    let is_italic = td.italic.unwrap_or(false);
+
+    // Font family + Bold + Italic row
+    let fam_w = (w - 68.0).max(80.0);
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_font",
+        UiRect::new(x, y, fam_w, 26.0),
+        &format!("Font: {font_family}"),
+        None,
+        ButtonTone::Filled,
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let next_fam = match font_family {
+            "Sans-Serif" => "Monospace",
+            "Monospace" => "Serif",
+            _ => "Sans-Serif",
+        };
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            ensure_text_data(c).font_family = Some(next_fam.to_string());
+        }
+        state.commit_manifest(next);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_bold",
+        UiRect::new(x + fam_w + 4.0, y, 30.0, 26.0),
+        "B",
+        None,
+        if is_bold {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let t = ensure_text_data(c);
+            t.bold = Some(!t.bold.unwrap_or(true));
+        }
+        state.commit_manifest(next);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_italic",
+        UiRect::new(x + fam_w + 38.0, y, 30.0, 26.0),
+        "I",
+        None,
+        if is_italic {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let t = ensure_text_data(c);
+            t.italic = Some(!t.italic.unwrap_or(false));
+        }
+        state.commit_manifest(next);
+    }
+    y += 32.0;
+
+    // Alignment segmented row
+    let align_idx = match td.align {
+        CoreTextAlign::Left => 0,
+        CoreTextAlign::Center => 1,
+        CoreTextAlign::Right => 2,
+    };
+    if let Some(clicked) = draw_segmented_tabs(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_align",
+        UiRect::new(x, y, w, 26.0),
+        &[("Left", None), ("Center", None), ("Right", None)],
+        align_idx,
+        6,
+    ) {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            ensure_text_data(c).align = match clicked {
+                0 => CoreTextAlign::Left,
+                1 => CoreTextAlign::Center,
+                _ => CoreTextAlign::Right,
+            };
+        }
+        state.commit_manifest(next);
+    }
+    y += 32.0;
+
+    // Color swatches row
+    text.draw_label(
+        ui,
+        UiRect::new(x, y, 76.0, 22.0),
+        "Text Color",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    let mut sx = x + 78.0;
+    for (idx, &(hex_str, rgba)) in QUICK_HEX_COLORS.iter().enumerate() {
+        let sw = UiRect::new(sx, y + 2.0, 18.0, 18.0);
+        hits.register(format!("inspector:text_color:{idx}"), sw, 6);
+        let active = td.color.eq_ignore_ascii_case(hex_str);
+        ui.push_rounded_rect(
+            sw,
+            rgba,
+            4.0,
+            if active { ACCENT_CRIMSON_BRIGHT } else { BORDER },
+            if active { 2.0 } else { 1.0 },
+        );
+        if sw.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && input.mouse_pressed
+        {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                ensure_text_data(c).color = hex_str.to_string();
+            }
+            state.commit_manifest(next);
+        }
+        sx += 22.0;
+    }
+    y += 28.0;
+
+    // Size, Letter Spacing, Line Height sliders
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        0.0,
+        x,
+        y,
+        w,
+        scroll_view,
+        "Font Size",
+        InspectorFloatProp::TextSize,
+        None,
+        td.size as f32,
+        12.0,
+        140.0,
+        &format!("{:.0}px", td.size),
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        0.0,
+        x,
+        y,
+        w,
+        scroll_view,
+        "Letter Spacing",
+        InspectorFloatProp::LetterSpacing,
+        None,
+        state.text_letter_spacing,
+        -4.0,
+        20.0,
+        &format!("{:.1}px", state.text_letter_spacing),
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y = draw_keyframeable_clip_slider(
+        state,
+        clip,
+        0.0,
+        x,
+        y,
+        w,
+        scroll_view,
+        "Line Height",
+        InspectorFloatProp::LineHeight,
+        None,
+        state.text_line_height,
+        0.8,
+        2.4,
+        &format!("{:.2}x", state.text_line_height),
+        ui,
+        text,
+        hits,
+        input,
+    );
+
+    // Outline / Shadow / Background Box toggles
+    let has_outline = td.outline.is_some();
+    let has_shadow = td.shadow.is_some();
+    let has_box = td.box_enabled.unwrap_or(false);
+    let third = (w - 8.0) / 3.0;
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_outline_toggle",
+        UiRect::new(x, y, third, 24.0),
+        "Outline",
+        None,
+        if has_outline {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let t = ensure_text_data(c);
+            t.outline = if t.outline.is_some() {
+                None
+            } else {
+                Some(TextOutline {
+                    width: 2.0,
+                    color: "#0f0f12".to_string(),
+                })
+            };
+        }
+        state.commit_manifest(next);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_shadow_toggle",
+        UiRect::new(x + third + 4.0, y, third, 24.0),
+        "Shadow",
+        None,
+        if has_shadow {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let t = ensure_text_data(c);
+            t.shadow = if t.shadow.is_some() {
+                None
+            } else {
+                Some(TextShadow {
+                    dx: 2.0,
+                    dy: 3.0,
+                    blur: 6.0,
+                    color: "#000000".to_string(),
+                })
+            };
+        }
+        state.commit_manifest(next);
+    }
+    if draw_text_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:text_box_toggle",
+        UiRect::new(x + (third + 4.0) * 2.0, y, third, 24.0),
+        "BG Box",
+        None,
+        if has_box {
+            ButtonTone::CrimsonOutline
+        } else {
+            ButtonTone::Filled
+        },
+        6.0,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let t = ensure_text_data(c);
+            let next_on = !t.box_enabled.unwrap_or(false);
+            t.box_enabled = Some(next_on);
+            if next_on && t.box_color.is_none() {
+                t.box_color = Some("#15151a".to_string());
+            }
+        }
+        state.commit_manifest(next);
+    }
+    y += 30.0;
+
+    if let Some(outline) = &td.outline {
+        y = draw_keyframeable_clip_slider(
+            state,
+            clip,
+            0.0,
+            x,
+            y,
+            w,
+            scroll_view,
+            "Outline Width",
+            InspectorFloatProp::OutlineWidth,
+            None,
+            outline.width as f32,
+            0.5,
+            16.0,
+            &format!("{:.1}px", outline.width),
+            ui,
+            text,
+            hits,
+            input,
+        );
+    }
+    if let Some(shadow) = &td.shadow {
+        y = draw_keyframeable_clip_slider(
+            state,
+            clip,
+            0.0,
+            x,
+            y,
+            w,
+            scroll_view,
+            "Shadow Blur",
+            InspectorFloatProp::ShadowBlur,
+            None,
+            shadow.blur as f32,
+            0.0,
+            32.0,
+            &format!("{:.1}px", shadow.blur),
+            ui,
+            text,
+            hits,
+            input,
+        );
+    }
+
+    y += 10.0;
+    let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
+    y = render_visual_modifier_stack(
+        state,
+        clip,
+        local_t,
+        x,
+        y,
+        w,
+        scroll_view,
+        ui,
+        text,
+        hits,
+        input,
+    );
+    y + 8.0
 }
 
-fn cycle_transition(current: TransitionKind) -> TransitionKind {
-    let idx = TRANSITION_CYCLE
-        .iter()
-        .position(|k| *k == current)
-        .unwrap_or(0);
-    TRANSITION_CYCLE[(idx + 1) % TRANSITION_CYCLE.len()]
+// ---------------------------------------------------------------------------
+// Reusable Keyframeable Sliders & Data-Driven Modifier Controls
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn draw_keyframeable_clip_slider(
+    state: &mut EditorState,
+    clip: &Clip,
+    local_t: f64,
+    x: f32,
+    y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    label: &str,
+    prop: InspectorFloatProp,
+    kf_path: Option<&str>,
+    value: f32,
+    min: f32,
+    max: f32,
+    formatted: &str,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let label_x = if let Some(path) = kf_path {
+        let kf_r = UiRect::new(x, y + 1.0, 16.0, 16.0);
+        let active_kf = has_keyframe_at(clip, path, local_t);
+        draw_keyframe_diamond_btn(
+            ui,
+            hits,
+            input,
+            &format!("inspector:kf:{path}"),
+            kf_r,
+            scroll_view,
+            active_kf,
+            || {
+                let mut next = state.manifest.clone();
+                if toggle_property_keyframe(
+                    &mut next,
+                    &clip.id,
+                    path,
+                    local_t,
+                    value as f64,
+                    EasingType::EaseInOut,
+                )
+                .is_ok()
+                {
+                    state.commit_manifest(next);
+                }
+            },
+        );
+        x + 20.0
+    } else {
+        x
+    };
+
+    text.draw_label(
+        ui,
+        UiRect::new(label_x, y, (w - 64.0).max(40.0), 18.0),
+        label,
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(x + w - 64.0, y, 64.0, 18.0),
+        formatted,
+        TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+    );
+
+    let sl_rect = UiRect::new(x, y + 18.0, w, 18.0);
+    let norm = ((value - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
+    let dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorClipFloat { ref clip_id, prop: p, .. })
+            if clip_id == &clip.id && p == prop
+    );
+    let (started, ptr_t) = draw_slider(
+        ui,
+        hits,
+        input,
+        &format!("inspector:slider:{prop:?}"),
+        sl_rect,
+        norm,
+        dragging,
+        6,
+    );
+    let inside_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if started && inside_scroll {
+        state.active_drag = Some(ActiveDrag::InspectorClipFloat {
+            clip_id: clip.id.clone(),
+            prop,
+            initial_manifest: state.manifest.clone(),
+        });
+        let next_v = min + ptr_t * (max - min);
+        apply_clip_float_prop(state, &clip.id, prop, next_v);
+    } else if dragging && input.mouse_down {
+        let t = ((input.mouse_pos[0] - sl_rect.x) / sl_rect.w.max(1.0)).clamp(0.0, 1.0);
+        let next_v = min + t * (max - min);
+        apply_clip_float_prop(state, &clip.id, prop, next_v);
+    }
+
+    y + 38.0
+}
+
+fn apply_clip_float_prop(state: &mut EditorState, clip_id: &str, prop: InspectorFloatProp, val: f32) {
+    match prop {
+        InspectorFloatProp::LetterSpacing => {
+            state.text_letter_spacing = val;
+            return;
+        }
+        InspectorFloatProp::LineHeight => {
+            state.text_line_height = val;
+            return;
+        }
+        _ => {}
+    }
+
+    if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+        match prop {
+            InspectorFloatProp::PosX => c.transform.x = val as f64,
+            InspectorFloatProp::PosY => c.transform.y = val as f64,
+            InspectorFloatProp::ScaleX => {
+                c.transform.scale_x = Some(val as f64);
+                c.transform.scale = val as f64;
+            }
+            InspectorFloatProp::ScaleY => c.transform.scale_y = Some(val as f64),
+            InspectorFloatProp::Rotation => c.transform.rotation = val as f64,
+            InspectorFloatProp::Opacity => c.transform.opacity = (val as f64).clamp(0.0, 1.0),
+            InspectorFloatProp::Volume => c.volume = (val as f64).clamp(0.0, 2.0),
+            InspectorFloatProp::Pan => c.pan = Some((val as f64).clamp(-1.0, 1.0)),
+            InspectorFloatProp::FadeIn => c.fade_in = Some((val as f64).max(0.0)),
+            InspectorFloatProp::FadeOut => c.fade_out = Some((val as f64).max(0.0)),
+            InspectorFloatProp::Speed => {
+                if let Some(eff) = c.effect.as_mut() {
+                    eff.speed = Some(val as f64);
+                } else {
+                    c.effect = Some(anakot_core::StripEffect {
+                        effect_type: anakot_core::EffectStripType::Speed,
+                        power: None,
+                        angle: None,
+                        transition: None,
+                        blur: None,
+                        speed: Some(val as f64),
+                        input1: None,
+                        input2: None,
+                    });
+                }
+            }
+            InspectorFloatProp::IntroDuration => {
+                let mut tr = ClipTransitions::from_clip(c);
+                tr.intro_duration = val as f64;
+                let mut tmp = state.manifest.clone();
+                let _ = set_clip_transitions(&mut tmp, clip_id, tr);
+                state.manifest = tmp;
+            }
+            InspectorFloatProp::OutroDuration => {
+                let mut tr = ClipTransitions::from_clip(c);
+                tr.outro_duration = val as f64;
+                if tr.linked {
+                    tr.intro_duration = val as f64;
+                }
+                let mut tmp = state.manifest.clone();
+                let _ = set_clip_transitions(&mut tmp, clip_id, tr);
+                state.manifest = tmp;
+            }
+            InspectorFloatProp::TextSize => {
+                ensure_text_data(c).size = val as f64;
+            }
+            InspectorFloatProp::OutlineWidth => {
+                let t = ensure_text_data(c);
+                let col = t
+                    .outline
+                    .as_ref()
+                    .map(|o| o.color.clone())
+                    .unwrap_or_else(|| "#0f0f12".to_string());
+                t.outline = Some(TextOutline {
+                    width: val as f64,
+                    color: col,
+                });
+            }
+            InspectorFloatProp::ShadowBlur => {
+                let t = ensure_text_data(c);
+                let mut sh = t.shadow.clone().unwrap_or(TextShadow {
+                    dx: 2.0,
+                    dy: 3.0,
+                    blur: 6.0,
+                    color: "#000000".to_string(),
+                });
+                sh.blur = val as f64;
+                t.shadow = Some(sh);
+            }
+            InspectorFloatProp::LetterSpacing | InspectorFloatProp::LineHeight => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_keyframe_diamond_btn<F: FnOnce()>(
+    ui: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    id: &str,
+    rect: UiRect,
+    scroll_view: UiRect,
+    active: bool,
+    on_click: F,
+) {
+    hits.register(id, rect, 7);
+    let hov = rect.contains(input.mouse_pos[0], input.mouse_pos[1])
+        && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let col = if active {
+        ACCENT_CRIMSON_BRIGHT
+    } else if hov {
+        TEXT_PRIMARY
+    } else {
+        TEXT_MUTED
+    };
+    let cx = rect.x + rect.w * 0.5;
+    let cy = rect.y + rect.h * 0.5;
+    let d = 4.6;
+    if active {
+        ui.push_circle(cx, cy, 3.6, ACCENT_CRIMSON, [0.0; 4], 0.0);
+    }
+    ui.push_line([cx, cy - d], [cx + d, cy], 1.25, col);
+    ui.push_line([cx + d, cy], [cx, cy + d], 1.25, col);
+    ui.push_line([cx, cy + d], [cx - d, cy], 1.25, col);
+    ui.push_line([cx - d, cy], [cx, cy - d], 1.25, col);
+
+    if hov && input.mouse_pressed {
+        on_click();
+    }
+}
+
+fn estimate_specs_height(specs: &[ModifierParamSpec]) -> f32 {
+    let mut h = 8.0;
+    for s in specs {
+        h += match s.kind {
+            ModifierParamKind::Slider { .. } => 36.0,
+            ModifierParamKind::Toggle => 26.0,
+            ModifierParamKind::Color => 28.0,
+            ModifierParamKind::Choice { .. } => 28.0,
+        };
+    }
+    h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_modifier_param_control(
+    state: &mut EditorState,
+    clip: &Clip,
+    mod_id: &str,
+    is_audio: bool,
+    local_t: f64,
+    spec: &ModifierParamSpec,
+    x: f32,
+    y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    match spec.kind {
+        ModifierParamKind::Slider { min, max, .. } => {
+            let kf_path = format!("modifier.{mod_id}.{}", spec.key);
+            let active_kf = has_keyframe_at(clip, &kf_path, local_t);
+            let eff_val = evaluate_clip_property_at(clip, &kf_path, local_t)
+                .map(|v| v as f32)
+                .unwrap_or(spec.value);
+            draw_keyframe_diamond_btn(
+                ui,
+                hits,
+                input,
+                &format!("inspector:kf:{kf_path}"),
+                UiRect::new(x, y + 1.0, 15.0, 15.0),
+                scroll_view,
+                active_kf,
+                || {
+                    let mut next = state.manifest.clone();
+                    if toggle_property_keyframe(
+                        &mut next,
+                        &clip.id,
+                        &kf_path,
+                        local_t,
+                        eff_val as f64,
+                        EasingType::EaseInOut,
+                    )
+                    .is_ok()
+                    {
+                        state.commit_manifest(next);
+                    }
+                },
+            );
+
+            text.draw_label(
+                ui,
+                UiRect::new(x + 19.0, y, (w - 84.0).max(40.0), 17.0),
+                spec.label,
+                TextStyle::ui(10.5, TEXT_SECONDARY),
+            );
+            let val_str = if spec.unit.is_empty() {
+                format!("{:.2}", eff_val)
+            } else {
+                format!("{:.1}{}", eff_val, spec.unit)
+            };
+            text.draw_label(
+                ui,
+                UiRect::new(x + w - 65.0, y, 65.0, 17.0),
+                &val_str,
+                TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+            );
+
+            let sl_rect = UiRect::new(x, y + 17.0, w, 17.0);
+            let norm = ((eff_val - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
+            let dragging = if is_audio {
+                matches!(
+                    state.active_drag,
+                    Some(ActiveDrag::InspectorAudioModParam { ref clip_id, mod_id: ref mid, param_key, .. })
+                        if clip_id == &clip.id && mid == mod_id && param_key == spec.key
+                )
+            } else {
+                matches!(
+                    state.active_drag,
+                    Some(ActiveDrag::InspectorVisualModParam { ref clip_id, mod_id: ref mid, param_key, .. })
+                        if clip_id == &clip.id && mid == mod_id && param_key == spec.key
+                )
+            };
+            let (started, ptr_t) = draw_slider(
+                ui,
+                hits,
+                input,
+                &format!("inspector:mod_sl:{mod_id}:{}", spec.key),
+                sl_rect,
+                norm,
+                dragging,
+                6,
+            );
+            let inside = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            if started && inside {
+                let next_v = min + ptr_t * (max - min);
+                state.active_drag = Some(if is_audio {
+                    ActiveDrag::InspectorAudioModParam {
+                        clip_id: clip.id.clone(),
+                        mod_id: mod_id.to_string(),
+                        param_key: spec.key,
+                        initial_manifest: state.manifest.clone(),
+                    }
+                } else {
+                    ActiveDrag::InspectorVisualModParam {
+                        clip_id: clip.id.clone(),
+                        mod_id: mod_id.to_string(),
+                        param_key: spec.key,
+                        initial_manifest: state.manifest.clone(),
+                    }
+                });
+                if is_audio {
+                    let _ = update_audio_modifier_param(
+                        &mut state.manifest,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Float(next_v),
+                    );
+                } else {
+                    let _ = update_visual_modifier_param(
+                        &mut state.manifest,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Float(next_v),
+                    );
+                }
+            } else if dragging && input.mouse_down {
+                let t = ((input.mouse_pos[0] - sl_rect.x) / sl_rect.w.max(1.0)).clamp(0.0, 1.0);
+                let next_v = min + t * (max - min);
+                if is_audio {
+                    let _ = update_audio_modifier_param(
+                        &mut state.manifest,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Float(next_v),
+                    );
+                } else {
+                    let _ = update_visual_modifier_param(
+                        &mut state.manifest,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Float(next_v),
+                    );
+                }
+            }
+            y + 36.0
+        }
+        ModifierParamKind::Toggle => {
+            let cur = matches!(spec.param_value, ModifierParamValue::Bool(true));
+            text.draw_label(
+                ui,
+                UiRect::new(x, y, w - 58.0, 22.0),
+                spec.label,
+                TextStyle::ui(11.0, TEXT_SECONDARY),
+            );
+            let pill_r = UiRect::new(x + w - 50.0, y + 1.0, 50.0, 20.0);
+            hits.register(format!("inspector:mod_tog:{mod_id}:{}", spec.key), pill_r, 6);
+            let hov = pill_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            ui.push_rounded_rect(
+                pill_r,
+                if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT },
+                RADIUS_PILL,
+                if cur { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                1.0,
+            );
+            text.draw_label(
+                ui,
+                pill_r,
+                if cur { "ON" } else { "OFF" },
+                TextStyle::ui_bold(10.0, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_MUTED })
+                    .with_align(TextAlign::Center),
+            );
+            if hov && input.mouse_pressed {
+                let mut next = state.manifest.clone();
+                if is_audio {
+                    let _ = update_audio_modifier_param(
+                        &mut next,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Bool(!cur),
+                    );
+                } else {
+                    let _ = update_visual_modifier_param(
+                        &mut next,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Bool(!cur),
+                    );
+                }
+                state.commit_manifest(next);
+            }
+            y + 26.0
+        }
+        ModifierParamKind::Color => {
+            let cur_col = match spec.param_value {
+                ModifierParamValue::Color(c) => c,
+                _ => [1.0, 1.0, 1.0, 1.0],
+            };
+            text.draw_label(
+                ui,
+                UiRect::new(x, y, 74.0, 22.0),
+                spec.label,
+                TextStyle::ui(10.5, TEXT_SECONDARY),
+            );
+            // Current color preview + curated quick swatches
+            let mut sx = x + 76.0;
+            for (idx, &sw_col) in QUICK_SWATCHES.iter().enumerate() {
+                if sx + 17.0 > x + w {
+                    break;
+                }
+                let sw_r = UiRect::new(sx, y + 3.0, 16.0, 16.0);
+                hits.register(
+                    format!("inspector:mod_col:{mod_id}:{}:{idx}", spec.key),
+                    sw_r,
+                    6,
+                );
+                let same = (cur_col[0] - sw_col[0]).abs() < 0.08
+                    && (cur_col[1] - sw_col[1]).abs() < 0.08
+                    && (cur_col[2] - sw_col[2]).abs() < 0.08;
+                ui.push_rounded_rect(
+                    sw_r,
+                    sw_col,
+                    4.0,
+                    if same { ACCENT_CRIMSON_BRIGHT } else { BORDER },
+                    if same { 2.0 } else { 1.0 },
+                );
+                if sw_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                    && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])
+                    && input.mouse_pressed
+                {
+                    let mut next = state.manifest.clone();
+                    let _ = update_visual_modifier_param(
+                        &mut next,
+                        &clip.id,
+                        mod_id,
+                        spec.key,
+                        ModifierParamValue::Color(sw_col),
+                    );
+                    state.commit_manifest(next);
+                }
+                sx += 20.0;
+            }
+            y + 28.0
+        }
+        ModifierParamKind::Choice { options } => {
+            let cur_idx = match spec.param_value {
+                ModifierParamValue::Choice(i) => i,
+                _ => 0,
+            };
+            text.draw_label(
+                ui,
+                UiRect::new(x, y, 54.0, 22.0),
+                spec.label,
+                TextStyle::ui(10.5, TEXT_SECONDARY),
+            );
+            let avail = (w - 56.0).max(60.0);
+            let btn_w = (avail - (options.len().saturating_sub(1) as f32) * 4.0)
+                / options.len().max(1) as f32;
+            for (idx, &opt) in options.iter().enumerate() {
+                let br = UiRect::new(x + 56.0 + idx as f32 * (btn_w + 4.0), y + 1.0, btn_w, 20.0);
+                hits.register(
+                    format!("inspector:mod_ch:{mod_id}:{}:{idx}", spec.key),
+                    br,
+                    6,
+                );
+                let hov = br.contains(input.mouse_pos[0], input.mouse_pos[1])
+                    && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+                let active = idx == cur_idx;
+                ui.push_rounded_rect(
+                    br,
+                    if active {
+                        BG_ACTIVE_CONTROL
+                    } else if hov {
+                        BG_INPUT_HOVER
+                    } else {
+                        BG_INPUT
+                    },
+                    5.0,
+                    if active { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                    1.0,
+                );
+                text.draw_label(
+                    ui,
+                    br,
+                    opt,
+                    TextStyle::ui(10.0, if active { TEXT_PRIMARY } else { TEXT_SECONDARY })
+                        .with_align(TextAlign::Center),
+                );
+                if hov && input.mouse_pressed {
+                    let mut next = state.manifest.clone();
+                    if is_audio {
+                        let _ = update_audio_modifier_param(
+                            &mut next,
+                            &clip.id,
+                            mod_id,
+                            spec.key,
+                            ModifierParamValue::Choice(idx),
+                        );
+                    } else {
+                        let _ = update_visual_modifier_param(
+                            &mut next,
+                            &clip.id,
+                            mod_id,
+                            spec.key,
+                            ModifierParamValue::Choice(idx),
+                        );
+                    }
+                    state.commit_manifest(next);
+                }
+            }
+            y + 28.0
+        }
+    }
+}
+
+fn default_text_strip_data() -> TextStripData {
+    TextStripData {
+        text: String::new(),
+        size: 48.0,
+        color: "#f0f0f5".to_string(),
+        align: CoreTextAlign::Center,
+        valign: None,
+        wrap_width: None,
+        outline: None,
+        shadow: None,
+        font_family: Some("Sans-Serif".to_string()),
+        bold: Some(true),
+        italic: Some(false),
+        box_enabled: Some(false),
+        box_color: None,
+        box_margin: None,
+    }
+}
+
+fn ensure_text_data(clip: &mut Clip) -> &mut TextStripData {
+    clip.text.get_or_insert_with(default_text_strip_data)
 }

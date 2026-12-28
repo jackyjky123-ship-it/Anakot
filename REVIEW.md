@@ -615,3 +615,50 @@
 ## Verdict
 
 **PASS** — Merged `native-rust` (`375bf46`) passes the Phase 5 + Phase 6 Final Gate and is cleared for Linux release build & packaging (`v0.1.0`).
+
+
+---
+
+# Phase 7A Review 1 — Misa (`feat/phase7-ux-overhaul` @ `dc7183b`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (`feat/phase7-ux-overhaul` @ `dc7183b`, base `native-rust` @ `75b8aee`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 7.1 Task 7A-2)
+- **Verdict:** **PASS** (0 Critical / 0 High / 0 Medium; 2 minor non-blocking informational notes)
+
+## Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly 9 owned files across `crates/anakot-ui/**` (`icons.rs`, `layout.rs`, `text.rs`, `theme.rs`) and `crates/anakot-editor/**` (`app.rs`, `main.rs`, `state.rs`, `ui_inspector.rs`, `ui_timeline.rs`); zero edits to Light's crates or `main`; zero secrets; clean working tree (`Cargo.lock` untracked only) |
+| `cargo test --workspace` | **PASS** | **124 / 124 passed** across all 11 crates (`anakot-ui`: 6 [+1], `anakot-editor`: 22 [+3]), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| Visual snapshot audit (`--demo-modifiers` & `--demo-media-folders` at `1440×900`, `960×600`, plus `720×480` min-size stress check) | **PASS** | All 5 PNGs visually inspected at high resolution and deleted from `/tmp`: crisp Apple `SF Pro Display` UI typography + `JetBrainsMono Nerd Font` tabular timecodes, sharp vector Stopwatch icons, clean Media Bin folders & move controls, all 7 Tool Rail icons visible with zero clipping even at `960×600` and `720×480`, non-overlapping Track Headers (`[Name] [Vis] [Lock] [+]`), clean Timeline Action Bar (`Split S`, `Duplicate`, `Delete`, `Block`, `- 100% + Fit`), and draggable Horizontal Scrollbar |
+| Headless `--tts-cli --status` | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+
+## Functional & Edge-Case Audit
+
+1. **Apple Font (`SF Pro Display`) & Monospace Fallback (`crates/anakot-ui/src/text.rs`):**
+   - Verified `fc-list` exposes `SF Pro Display` from `~/.local/share/fonts/SF-Pro-Display-Regular.otf` and `JetBrainsMono Nerd Font`; `TextRenderer::new` resolves `UI_FONT_FALLBACK_CHAIN` (`SF Pro Display → SF Pro Text → SF Pro → Helvetica → SansSerif`) and `MONO_FONT_FALLBACK_CHAIN` (`JetBrainsMono Nerd Font → JetBrainsMono Nerd Font Mono → JetBrains Mono → Monospace`) case-insensitively. Covered by `text::tests::sf_pro_display_font_resolution_and_fallback_chain`.
+2. **After Effects / Shrimply Stopwatch (`⏱`) + `< ◆ >` Keyframe System (`icons.rs`, `ui_inspector.rs`):**
+   - Crisp vector `Icon::Stopwatch`, `Icon::ChevronLeft`, `Icon::ChevronRight`.
+   - OFF → ON inserts initial keyframe at `local_t`, lights stopwatch crimson, and exposes `< ◆ >`; dragging sliders at any timestamp auto-keys smoothly.
+   - ON → OFF (`disable_property_animation`) clears all keyframes on both Transform/Audio clip properties AND Visual/Audio modifier parameters while preserving the current evaluated value as the static base (undoable via `HistoryStack`).
+   - `<` and `>` jump playhead to previous/next keyframe cleanly; `◆` toggles keyframe at playhead. Covered by `tests::phase7a_stopwatch_on_autokey_off_and_prev_next_navigation` and `tests::phase6_review2_high3_keyframed_transform_and_modifier_sliders_upsert_keyframes_on_drag`.
+3. **Media Bin Folders (`state.rs`, `ui_inspector.rs`):**
+   - `+ Folder` inline create (`Enter`/Add/`Esc`), collapsible folder list with item counts, inline rename & delete (deleting a non-empty folder safely moves contained items back to `All Media` root and resets active/renaming folder state), clickable `All Media / <Folder>` breadcrumb, inline move-to-folder pill picker per media item, and file imports landing directly in `active_media_folder_id`. Covered by `tests::phase7a_media_bin_folder_crud_navigation_and_move`.
+4. **Timeline Overlap & Interaction Overhaul (`layout.rs`, `theme.rs`, `state.rs`, `ui_timeline.rs`, `app.rs`):**
+   - `CollisionMode::Block` is default; `clamp_move_delta_non_overlapping` & `clamp_trim_target_non_overlapping` slide dragged/trimmed clips smoothly flush against adjacent clips (and cleanly handle cross-track landing with same-track fallback).
+   - Adaptive Tool Rail fits all 7 tools with hover tooltips on `overlay` at `1440×900`, `960×600`, and `720×480`.
+   - Non-overlapping Track Headers (`[Name] [Vis/Mute] [Lock] [+]`), synchronized vertical wheel scrolling over both headers and track lanes, visual + functional track Lock enforcement across drag/trim/cut/cross-track drops (plus `anakot-core` lock checks on split/delete/ripple).
+   - Topmost/selected clip wins reverse-order hit-testing; left/right trim-edge hover highlights; safe corner transition handles gated on `clip_r.w >= 44.0`; `Cut (C)` laser line + scissors icon; Timeline Action Bar (`Split S`, `Duplicate`, `Delete`, `Zoom - / + / Fit`); draggable Horizontal Scrollbar (`ActiveDrag::TimelineHScroll`). Covered by `tests::phase7a_timeline_smooth_block_drag_trim_cut_lock_toolrail_and_scrollbar`.
+
+## Non-Blocking Informational Notes (LOW)
+
+1. **Video Clip `Source` tab Volume display (`crates/anakot-editor/src/ui_inspector.rs:3602`):** `render_clip_source_tab` passes static `clip.volume as f32` into the keyframeable `Volume` slider instead of `evaluate_clip_property_at(clip, "volume", local_t)` (Audio Clip `Effect` tab already evaluates keyframes properly). Easy 2-line polish in Wave B.
+2. **Pre-existing AI Co-Editor panel vertical clip at minimum `720×480` window (`ui_chat.rs`, untouched in Phase 7A):** At `720×480`, the chat message list overflows above the AI panel header; can be tightened in Wave B when touching `ui_chat.rs`.
+
+## Verdict
+
+**PASS** — `feat/phase7-ux-overhaul` (`dc7183b`) is ready for L to merge into `native-rust` once Light's Wave A branch is reviewed!

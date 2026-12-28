@@ -8,7 +8,7 @@
 
 use crate::state::{ActiveDrag, EditorState};
 use anakot_core::{
-    evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign, TransitionKind,
+    evaluate_clip_property_at, evaluate_scene, EvaluatedPrimitiveKind, TextAlign as CoreTextAlign,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
@@ -353,33 +353,30 @@ pub fn render_preview_stage_overlay(
 ) {
     overlay.push_clip(stage);
 
-    if let Some((clip, scene, local_t, trans)) = state.active_stage_scene() {
+    let mut drew_stage_content = false;
+
+    if let Some((clip, scene, local_t, trans, _mods)) = state.active_stage_scene() {
+        drew_stage_content = true;
         let frame = evaluate_scene(scene, local_t);
         let sx = stage.w / frame.width.max(1) as f32;
         let sy = stage.h / frame.height.max(1) as f32;
 
-        // Match StageCompositor transition opacity & slide offset for crisp text layers.
+        // Evaluate keyframed clip transform opacity & position offset.
+        let clip_opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+            .unwrap_or(clip.transform.opacity) as f32;
+        let clip_dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x) as f32)
+            * sx;
+        let clip_dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y) as f32)
+            * sy;
+
+        // Match StageCompositor 29-preset transition opacity & slide offset for crisp text layers.
         let (trans_alpha, trans_dx, trans_dy) = match trans {
             None => (1.0_f32, 0.0_f32, 0.0_f32),
-            Some(tr) => {
-                let p = tr.progress.clamp(0.0, 1.0);
-                let inv = 1.0 - p;
-                match tr.kind {
-                    TransitionKind::None => (1.0, 0.0, 0.0),
-                    TransitionKind::Fade
-                    | TransitionKind::Dissolve
-                    | TransitionKind::ZoomIn
-                    | TransitionKind::ZoomOut => (p, 0.0, 0.0),
-                    TransitionKind::SlideLeft => (p.sqrt(), inv * stage.w, 0.0),
-                    TransitionKind::SlideRight => (p.sqrt(), -inv * stage.w, 0.0),
-                    TransitionKind::SlideUp => (p.sqrt(), 0.0, inv * stage.h),
-                    TransitionKind::SlideDown => (p.sqrt(), 0.0, -inv * stage.h),
-                    TransitionKind::WipeLeft
-                    | TransitionKind::WipeRight
-                    | TransitionKind::WipeUp
-                    | TransitionKind::WipeDown => (p.sqrt(), 0.0, 0.0),
-                }
-            }
+            Some(tr) => tr
+                .preset
+                .evaluate_overlay_transform(tr.progress, stage.w, stage.h),
         };
 
         for prim in &frame.primitives {
@@ -392,14 +389,14 @@ pub fn render_preview_stage_overlay(
                 line_height,
             } = &prim.kind
             {
-                let rx = stage.x + prim.bounds[0] * sx + trans_dx;
-                let ry = stage.y + prim.bounds[1] * sy + trans_dy;
+                let rx = stage.x + prim.bounds[0] * sx + trans_dx + clip_dx;
+                let ry = stage.y + prim.bounds[1] * sy + trans_dy + clip_dy;
                 let rw = (prim.bounds[2] * sx).max(20.0);
                 let rh = (prim.bounds[3] * sy).max(16.0);
                 let scaled_fs = (*font_size * sy * prim.scale[1]).clamp(8.0, 120.0);
                 let scaled_lh = (scaled_fs * *line_height).max(scaled_fs + 2.0);
                 let mut col = *color;
-                col[3] *= prim.opacity * (clip.transform.opacity as f32) * trans_alpha;
+                col[3] *= prim.opacity * clip_opacity * trans_alpha;
                 if col[3] <= 0.01 {
                     continue;
                 }
@@ -423,24 +420,134 @@ pub fn render_preview_stage_overlay(
                 );
             }
         }
+    }
 
-        // Also render clip-level TextStripData if present.
-        if let Some(txt) = &clip.text {
-            let scaled_fs = (txt.size as f32 * sy).clamp(11.0, 72.0);
-            let box_r = UiRect::new(
-                stage.x + stage.w * 0.08,
-                stage.y + stage.h * 0.72,
-                stage.w * 0.84,
-                stage.h * 0.22,
+    // Render all visible clip-level `TextStripData` overlays at playhead (works both over
+    // MotionScenes AND standalone caption/text clips when no MotionScene is active).
+    let t = state.playhead_sec;
+    let sy_stage = stage.h / state.manifest.height.max(1) as f32;
+    let sx_stage = stage.w / state.manifest.width.max(1) as f32;
+    for clip in &state.manifest.clips {
+        let Some(txt) = &clip.text else {
+            continue;
+        };
+        if txt.text.trim().is_empty()
+            || clip.muted == Some(true)
+            || t < clip.timeline_start
+            || t > clip.timeline_end()
+        {
+            continue;
+        }
+        let track_visible = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|tr| tr.id == clip.track_id)
+            .is_none_or(|tr| !tr.hidden && !tr.muted);
+        if !track_visible {
+            continue;
+        }
+        drew_stage_content = true;
+        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+        let clip_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+            .unwrap_or(clip.transform.opacity) as f32;
+        if clip_op <= 0.01 {
+            continue;
+        }
+        let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x) as f32)
+            * sx_stage;
+        let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y) as f32)
+            * sy_stage;
+        let scaled_fs = (txt.size as f32 * sy_stage).clamp(11.0, 96.0);
+        let scaled_lh = (scaled_fs * state.text_line_height.clamp(0.8, 2.4)).max(scaled_fs + 2.0);
+        let ui_align = match txt.align {
+            CoreTextAlign::Left => TextAlign::Left,
+            CoreTextAlign::Center => TextAlign::Center,
+            CoreTextAlign::Right => TextAlign::Right,
+        };
+        let is_mono = txt
+            .font_family
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("monospace"));
+        let is_bold = txt.bold.unwrap_or(true);
+        let mut fg = parse_hex_rgba(&txt.color, TEXT_PRIMARY);
+        fg[3] *= clip_op;
+
+        let box_r = UiRect::new(
+            stage.x + stage.w * 0.08 + dx,
+            stage.y + stage.h * 0.72 + dy,
+            stage.w * 0.84,
+            stage.h * 0.24,
+        );
+        let style = TextStyle {
+            font_size: scaled_fs,
+            line_height: scaled_lh,
+            color: fg,
+            bold: is_bold,
+            monospace: is_mono,
+            align: ui_align,
+        };
+
+        // Optional background box behind text
+        if txt.box_enabled.unwrap_or(false) {
+            let pad = txt.box_margin.unwrap_or(10.0) as f32 * sy_stage.max(0.5);
+            let measured_h = text.measure_wrapped_height(&txt.text, box_r.w - pad * 2.0, style);
+            let bg_r = UiRect::new(
+                box_r.x - pad * 0.5,
+                box_r.y - pad * 0.5,
+                box_r.w + pad,
+                (measured_h + pad).min(box_r.h + pad),
             );
+            let mut bg_col = txt
+                .box_color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, theme::hex_alpha(0x15151a, 0.82)))
+                .unwrap_or_else(|| theme::hex_alpha(0x15151a, 0.82));
+            bg_col[3] *= 0.85 * clip_op;
+            overlay.push_rounded_rect(bg_r, bg_col, 6.0, [0.0; 4], 0.0);
+        }
+
+        // Optional drop shadow
+        if let Some(sh) = &txt.shadow {
+            let mut sh_col = parse_hex_rgba(&sh.color, theme::hex_alpha(0x000000, 0.75));
+            sh_col[3] *= 0.72 * clip_op;
+            let sdx = (sh.dx as f32 * sx_stage).clamp(-12.0, 12.0);
+            let sdy = (sh.dy as f32 * sy_stage).clamp(-12.0, 12.0);
             text.draw_stage_text(
                 overlay,
-                box_r,
+                UiRect::new(box_r.x + sdx, box_r.y + sdy, box_r.w, box_r.h),
                 &txt.text,
-                TextStyle::ui_bold(scaled_fs, TEXT_PRIMARY).with_align(TextAlign::Center),
+                TextStyle {
+                    color: sh_col,
+                    ..style
+                },
             );
         }
-    } else {
+
+        // Optional crisp outline stroke (4 cardinal offsets)
+        if let Some(out) = &txt.outline {
+            let mut out_col = parse_hex_rgba(&out.color, theme::hex(0x0f0f12));
+            out_col[3] *= clip_op;
+            let ow = (out.width as f32 * sy_stage).clamp(1.0, 4.0);
+            for (ox, oy) in [(-ow, 0.0), (ow, 0.0), (0.0, -ow), (0.0, ow)] {
+                text.draw_stage_text(
+                    overlay,
+                    UiRect::new(box_r.x + ox, box_r.y + oy, box_r.w, box_r.h),
+                    &txt.text,
+                    TextStyle {
+                        color: out_col,
+                        ..style
+                    },
+                );
+            }
+        }
+
+        text.draw_stage_text(overlay, box_r, &txt.text, style);
+    }
+
+    if !drew_stage_content {
         // Empty stage state
         text.draw_label(
             overlay,
@@ -499,4 +606,27 @@ pub fn render_preview_stage_overlay(
     }
 
     overlay.pop_clip();
+}
+
+/// Parse `#RRGGBB` or `#RRGGBBAA` hex color strings into normalized RGBA floats.
+fn parse_hex_rgba(raw: &str, fallback: [f32; 4]) -> [f32; 4] {
+    let hex = raw.trim().trim_start_matches('#');
+    match hex.len() {
+        6 => {
+            if let Ok(rgb) = u32::from_str_radix(hex, 16) {
+                return theme::hex(rgb);
+            }
+        }
+        8 => {
+            if let Ok(rgba) = u32::from_str_radix(hex, 16) {
+                let r = ((rgba >> 24) & 0xFF) as f32 / 255.0;
+                let g = ((rgba >> 16) & 0xFF) as f32 / 255.0;
+                let b = ((rgba >> 8) & 0xFF) as f32 / 255.0;
+                let a = (rgba & 0xFF) as f32 / 255.0;
+                return [r, g, b, a];
+            }
+        }
+        _ => {}
+    }
+    fallback
 }

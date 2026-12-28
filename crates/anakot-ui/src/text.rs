@@ -1,6 +1,7 @@
-//! Crisp `cosmic-text` text shaping, wrapping, measurement, and shelf-packed
-//! RGBA8 white+alpha glyph atlas (`[255, 255, 255, coverage]`) for
-//! [`anakot_gpu::UiBatchRenderer::push_glyph`].
+//! Crisp `cosmic-text` HiDPI text shaping, wrapping, measurement, and
+//! zero-glitch pre-allocated `2048×2048` RGBA8 white+alpha glyph atlas
+//! (`[255, 255, 255, coverage]`) paired with `anakot-gpu`'s `FilterMode::Nearest`
+//! 1:1 physical-pixel glyph shader.
 
 use anakot_gpu::{GpuContext, UiBatchRenderer, UiRect};
 use cosmic_text::{
@@ -9,10 +10,9 @@ use cosmic_text::{
 };
 use std::collections::HashMap;
 
-const INITIAL_ATLAS_SIZE: u32 = 1024;
-const MAX_ATLAS_SIZE: u32 = 2048;
-const GLYPH_PAD: u32 = 2;
-const MAX_LAYOUT_CACHE_ENTRIES: usize = 1500;
+const ATLAS_SIZE: u32 = 2048;
+const GLYPH_PAD: u32 = 1;
+const MAX_LAYOUT_CACHE_ENTRIES: usize = 2000;
 
 /// Horizontal text alignment inside a target rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -100,6 +100,7 @@ struct LayoutCacheKey {
     font_size_tenth: u32,
     line_height_tenth: u32,
     max_width_px: u32,
+    scale_hundredth: u32,
     bold: bool,
     monospace: bool,
     wrap: bool,
@@ -108,9 +109,13 @@ struct LayoutCacheKey {
 #[derive(Debug, Clone)]
 struct CachedGlyph {
     cache_key: CacheKey,
-    x: f32,
-    y: f32,
+    /// Physical-pixel X offset produced by `glyph.physical((0.0, 0.0), scale_factor)`.
+    phys_x: f32,
+    /// Physical-pixel Y offset produced by `glyph.physical((0.0, 0.0), scale_factor)`.
+    phys_y: f32,
+    /// Logical baseline Y from `layout_runs`.
     line_y: f32,
+    /// Logical line width from `layout_runs`.
     line_w: f32,
 }
 
@@ -121,16 +126,20 @@ struct CachedLayout {
     height: f32,
 }
 
-/// CPU glyph rasterizer & dynamic RGBA8 atlas paired with `cosmic-text`.
+/// CPU glyph rasterizer & pre-allocated `2048×2048` RGBA8 atlas paired with
+/// `cosmic-text`. Never grows or resets mid-frame; any atlas reset is deferred
+/// cleanly to [`Self::begin_frame`] before new frame glyphs are queued.
 pub struct TextRenderer {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    scale_factor: f32,
     atlas_width: u32,
     atlas_height: u32,
     atlas_rgba: Vec<u8>,
     cursor_x: u32,
     cursor_y: u32,
     shelf_h: u32,
+    needs_reset_next_frame: bool,
     glyphs: HashMap<CacheKey, AtlasEntry>,
     layout_cache: HashMap<LayoutCacheKey, CachedLayout>,
     atlas_version: u64,
@@ -144,24 +153,60 @@ impl Default for TextRenderer {
 
 impl TextRenderer {
     pub fn new() -> Self {
-        let atlas_width = INITIAL_ATLAS_SIZE;
-        let atlas_height = INITIAL_ATLAS_SIZE;
+        let atlas_width = ATLAS_SIZE;
+        let atlas_height = ATLAS_SIZE;
         let mut atlas_rgba = vec![0u8; (atlas_width * atlas_height * 4) as usize];
         // Reserve texel (0, 0) as solid white opaque for safety.
         atlas_rgba[0..4].copy_from_slice(&[255, 255, 255, 255]);
         Self {
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
+            scale_factor: 1.0,
             atlas_width,
             atlas_height,
             atlas_rgba,
             cursor_x: 4,
             cursor_y: 1,
             shelf_h: 4,
-            glyphs: HashMap::with_capacity(512),
-            layout_cache: HashMap::with_capacity(256),
+            needs_reset_next_frame: false,
+            glyphs: HashMap::with_capacity(1024),
+            layout_cache: HashMap::with_capacity(512),
             atlas_version: 1,
         }
+    }
+
+    /// Update the active HiDPI scale factor (`1.0..=4.0`). When scale changes,
+    /// invalidates shaped layout caches and schedules a clean deferred atlas reset
+    /// on the next [`Self::begin_frame`] (never mutating UVs mid-frame).
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
+        let clamped = if scale_factor.is_finite() {
+            scale_factor.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
+        if (clamped - self.scale_factor).abs() > 0.005 {
+            self.scale_factor = clamped;
+            self.layout_cache.clear();
+            self.needs_reset_next_frame = true;
+        }
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    /// Call once at the start of every frame BEFORE emitting any text quads.
+    /// Performs any deferred atlas reset cleanly so queued glyph UVs inside a
+    /// frame can never be corrupted.
+    pub fn begin_frame(&mut self) {
+        if self.needs_reset_next_frame {
+            self.reset_atlas();
+            self.needs_reset_next_frame = false;
+        }
+    }
+
+    pub fn needs_reset_next_frame(&self) -> bool {
+        self.needs_reset_next_frame
     }
 
     /// Upload the RGBA8 glyph atlas to `ui` if any new glyphs were rasterized
@@ -177,7 +222,11 @@ impl TextRenderer {
         self.atlas_version
     }
 
-    /// Measure single-line `(width, height)` in logical pixels.
+    pub fn atlas_dimensions(&self) -> (u32, u32) {
+        (self.atlas_width, self.atlas_height)
+    }
+
+    /// Measure single-line `(width, height)` in **logical** pixels (invariant across 1.0x / 2.0x HiDPI).
     pub fn measure_line(&mut self, text: &str, style: TextStyle) -> (f32, f32) {
         if text.is_empty() {
             return (0.0, style.line_height);
@@ -186,7 +235,7 @@ impl TextRenderer {
         (layout.width, layout.height.max(style.line_height))
     }
 
-    /// Measure wrapped text height for a given `max_width`.
+    /// Measure wrapped text height in **logical** pixels for a given `max_width`.
     pub fn measure_wrapped_height(&mut self, text: &str, max_width: f32, style: TextStyle) -> f32 {
         if text.is_empty() {
             return style.line_height;
@@ -207,15 +256,16 @@ impl TextRenderer {
         if text.is_empty() || rect.w <= 2.0 || rect.h <= 2.0 {
             return 0.0;
         }
-            // Guard against zero-area clip intersections turning off clipping in shader.
-            if rect.w <= 1.0 || rect.h <= 1.0 {
-                return 0.0;
-            }
-            let fitted = self.fit_ellipsis(text, rect.w, style);
+        let fitted = self.fit_ellipsis(text, rect.w, style);
         let layout = self.shape_cached(&fitted, None, style, false);
         let y_offset = ((rect.h - style.line_height) * 0.5).max(0.0);
         ui.push_clip(rect);
-        self.emit_layout(ui, UiRect::new(rect.x, rect.y + y_offset, rect.w, rect.h), &layout, style);
+        self.emit_layout(
+            ui,
+            UiRect::new(rect.x, rect.y + y_offset, rect.w, rect.h),
+            &layout,
+            style,
+        );
         ui.pop_clip();
         layout.width
     }
@@ -239,7 +289,7 @@ impl TextRenderer {
         layout.height
     }
 
-    /// Draw unwrapped text inside `rect` at exact top-left (used by stage overlays).
+    /// Draw stage text inside `rect` at exact top-left (used by preview stage overlays).
     pub fn draw_stage_text(
         &mut self,
         ui: &mut UiBatchRenderer,
@@ -290,6 +340,7 @@ impl TextRenderer {
         layout: &CachedLayout,
         style: TextStyle,
     ) {
+        let scale = self.scale_factor;
         for g in &layout.glyphs {
             let Some(entry) = self.ensure_glyph(g.cache_key) else {
                 continue;
@@ -302,16 +353,16 @@ impl TextRenderer {
                 TextAlign::Center => ((rect.w - g.line_w) * 0.5).max(0.0),
                 TextAlign::Right => (rect.w - g.line_w).max(0.0),
             };
-            let gx = (rect.x + align_dx + g.x + entry.left as f32).round();
-            let gy = (rect.y + g.line_y + g.y - entry.top as f32).round();
-            // Expand quad by 1px transparent border so ui_sdf.slang's box AA
-            // never dims the outer stroke pixels of small crisp glyphs.
-            let quad = UiRect::new(
-                gx - 1.0,
-                gy - 1.0,
-                (entry.width + 2) as f32,
-                (entry.height + 2) as f32,
-            );
+            // Snap baseline origin & glyph placement to exact physical pixel grid so
+            // `FilterMode::Nearest` samples 1:1 texels with zero blur at any HiDPI scale.
+            let origin_x_phys = ((rect.x + align_dx) * scale).round();
+            let origin_y_phys = ((rect.y + g.line_y) * scale).round();
+            let gx = (origin_x_phys + g.phys_x + entry.left as f32).round() / scale;
+            let gy = (origin_y_phys + g.phys_y - entry.top as f32).round() / scale;
+            let gw = entry.width as f32 / scale;
+            let gh = entry.height as f32 / scale;
+
+            let quad = UiRect::new(gx, gy, gw, gh);
             if entry.is_color {
                 ui.push_textured_quad(quad, entry.uv_rect, [1.0, 1.0, 1.0, style.color[3]], 0.0);
             } else {
@@ -327,11 +378,13 @@ impl TextRenderer {
         style: TextStyle,
         wrap: bool,
     ) -> CachedLayout {
+        let scale = self.scale_factor;
         let key = LayoutCacheKey {
             text: text.to_string(),
             font_size_tenth: (style.font_size.clamp(6.0, 200.0) * 10.0).round() as u32,
             line_height_tenth: (style.line_height.clamp(8.0, 260.0) * 10.0).round() as u32,
             max_width_px: max_width.map(|w| w.round().max(1.0) as u32).unwrap_or(0),
+            scale_hundredth: (scale * 100.0).round() as u32,
             bold: style.bold,
             monospace: style.monospace,
             wrap,
@@ -373,11 +426,11 @@ impl TextRenderer {
             lines_count += 1;
             max_line_w = max_line_w.max(run.line_w);
             for glyph in run.glyphs.iter() {
-                let phys = glyph.physical((0.0, 0.0), 1.0);
+                let phys = glyph.physical((0.0, 0.0), scale);
                 glyphs.push(CachedGlyph {
                     cache_key: phys.cache_key,
-                    x: phys.x as f32,
-                    y: phys.y as f32,
+                    phys_x: phys.x as f32,
+                    phys_y: phys.y as f32,
                     line_y: run.line_y,
                     line_w: run.line_w,
                 });
@@ -462,10 +515,12 @@ impl TextRenderer {
             }
         }
 
-        let u0 = (ax.saturating_sub(1)) as f32 / self.atlas_width as f32;
-        let v0 = (ay.saturating_sub(1)) as f32 / self.atlas_height as f32;
-        let u1 = (ax + gw + 1) as f32 / self.atlas_width as f32;
-        let v1 = (ay + gh + 1) as f32 / self.atlas_height as f32;
+        // Exact [ax..ax+gw] UVs with ZERO extra padding — pairs 1:1 with
+        // FilterMode::Nearest and ui_sdf.slang's 0px glyph quad bounds!
+        let u0 = ax as f32 / self.atlas_width as f32;
+        let v0 = ay as f32 / self.atlas_height as f32;
+        let u1 = (ax + gw) as f32 / self.atlas_width as f32;
+        let v1 = (ay + gh) as f32 / self.atlas_height as f32;
         let entry = AtlasEntry {
             uv_rect: [u0, v0, u1, v1],
             left: image.placement.left,
@@ -490,17 +545,10 @@ impl TextRenderer {
         }
 
         if self.cursor_y + need_h > self.atlas_height {
-            if self.atlas_width < MAX_ATLAS_SIZE {
-                self.grow_atlas();
-                return self.allocate_slot(w, h);
-            }
-            // Atlas full at max size: reset cleanly and re-pack on demand.
-            self.reset_atlas();
-            if self.cursor_x + need_w > self.atlas_width
-                || self.cursor_y + need_h > self.atlas_height
-            {
-                return None;
-            }
+            // NEVER reset or resize mid-frame (would corrupt UVs already queued this frame).
+            // Defer clean reset to `begin_frame()` on the next frame!
+            self.needs_reset_next_frame = true;
+            return None;
         }
 
         let x = self.cursor_x + GLYPH_PAD;
@@ -508,31 +556,6 @@ impl TextRenderer {
         self.cursor_x += need_w;
         self.shelf_h = self.shelf_h.max(need_h);
         Some((x, y))
-    }
-
-    fn grow_atlas(&mut self) {
-        let new_w = (self.atlas_width * 2).min(MAX_ATLAS_SIZE);
-        let new_h = (self.atlas_height * 2).min(MAX_ATLAS_SIZE);
-        let mut next = vec![0u8; (new_w * new_h * 4) as usize];
-        for row in 0..self.atlas_height as usize {
-            let src_start = row * self.atlas_width as usize * 4;
-            let src_end = src_start + self.atlas_width as usize * 4;
-            let dst_start = row * new_w as usize * 4;
-            let dst_end = dst_start + self.atlas_width as usize * 4;
-            next[dst_start..dst_end].copy_from_slice(&self.atlas_rgba[src_start..src_end]);
-        }
-        let sx = self.atlas_width as f32 / new_w as f32;
-        let sy = self.atlas_height as f32 / new_h as f32;
-        for entry in self.glyphs.values_mut() {
-            entry.uv_rect[0] *= sx;
-            entry.uv_rect[2] *= sx;
-            entry.uv_rect[1] *= sy;
-            entry.uv_rect[3] *= sy;
-        }
-        self.atlas_width = new_w;
-        self.atlas_height = new_h;
-        self.atlas_rgba = next;
-        self.atlas_version += 1;
     }
 
     fn reset_atlas(&mut self) {
@@ -543,5 +566,54 @@ impl TextRenderer {
         self.shelf_h = 4;
         self.glyphs.clear();
         self.atlas_version += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidpi_scale_factor_preserves_logical_measurements_and_defers_atlas_reset() {
+        let mut tr = TextRenderer::new();
+        assert_eq!(tr.atlas_dimensions(), (2048, 2048));
+        assert!(!tr.needs_reset_next_frame());
+
+        let style = TextStyle::ui(13.0, [1.0, 1.0, 1.0, 1.0]);
+        let (w1, h1) = tr.measure_line("Anakot Native Studio", style);
+        let wrap1 = tr.measure_wrapped_height("One two three four five six seven", 90.0, style);
+
+        // Switching to 2.0x HiDPI schedules deferred reset rather than mutating atlas mid-frame.
+        let ver_before = tr.atlas_version();
+        tr.set_scale_factor(2.0);
+        assert!(tr.needs_reset_next_frame());
+        assert_eq!(
+            tr.atlas_version(),
+            ver_before,
+            "atlas must not reset mid-frame on scale change"
+        );
+
+        // Clean reset runs inside begin_frame() before any frame glyphs are queued.
+        tr.begin_frame();
+        assert!(!tr.needs_reset_next_frame());
+        assert_eq!(tr.atlas_version(), ver_before + 1);
+
+        // Logical dimensions stay identical at 2.0x HiDPI!
+        let (w2, h2) = tr.measure_line("Anakot Native Studio", style);
+        let wrap2 = tr.measure_wrapped_height("One two three four five six seven", 90.0, style);
+        assert!((w1 - w2).abs() < 0.5, "w1={w1} w2={w2}");
+        assert!((h1 - h2).abs() < 0.5, "h1={h1} h2={h2}");
+        assert!((wrap1 - wrap2).abs() < 0.5, "wrap1={wrap1} wrap2={wrap2}");
+
+        // Exhausting atlas space mid-frame defers reset to next begin_frame() without corrupting UVs.
+        assert!(tr.allocate_slot(1800, 1800).is_some());
+        let v_before_overflow = tr.atlas_version();
+        assert!(tr.allocate_slot(1800, 1800).is_none());
+        assert!(tr.needs_reset_next_frame());
+        assert_eq!(tr.atlas_version(), v_before_overflow);
+
+        tr.begin_frame();
+        assert!(!tr.needs_reset_next_frame());
+        assert_eq!(tr.atlas_version(), v_before_overflow + 1);
     }
 }

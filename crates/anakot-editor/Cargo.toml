@@ -17,6 +17,7 @@ anakot-media = { workspace = true }
 anakot-project = { workspace = true }
 anakot-tts = { workspace = true }
 anakot-ui = { workspace = true }
+anakot-updater = { workspace = true }
 chrono = { workspace = true }
 png = { workspace = true }
 tokio = { workspace = true }

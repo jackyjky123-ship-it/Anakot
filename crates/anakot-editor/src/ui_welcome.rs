@@ -6,7 +6,7 @@ use crate::state::EditorState;
 use crate::welcome;
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, BG_CANVAS, BG_CARD, BG_INPUT, BORDER_SUBTLE,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, BG_CANVAS, BG_CARD, BG_INPUT, BORDER_SUBTLE,
     RADIUS_CARD, RADIUS_CONTROL, STATUS_ERR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use anakot_ui::{
@@ -22,6 +22,7 @@ pub fn render_welcome(
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
+    brand_logo_uv: Option<[f32; 4]>,
     time_sec: f32,
 ) {
     ui.push_rect(win, BG_CANVAS);
@@ -37,7 +38,7 @@ pub fn render_welcome(
         glow.x + glow.w * 0.5,
         glow.y + glow.h * 0.5,
         240.0,
-        theme::hex_alpha(0xe0315a, 0.055),
+        theme::hex_alpha(0xcba6f7, 0.055),
         [0.0; 4],
         0.0,
     );
@@ -46,7 +47,7 @@ pub fn render_welcome(
         win.x + 52.0,
         win.y + win.h - 34.0,
         dot_r,
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
         [0.0; 4],
         0.0,
     );
@@ -58,48 +59,45 @@ pub fn render_welcome(
         (win.w * 0.055).clamp(36.0, 88.0)
     };
 
-    // Top brand header row
-    let hdr_y = win.y + 26.0;
-    let mark_r = UiRect::new(win.x + pad_x, hdr_y, 34.0, 34.0);
-    ui.push_rounded_rect(
-        mark_r,
-        ACCENT_CRIMSON,
-        RADIUS_CONTROL,
-        ACCENT_CRIMSON_BRIGHT,
-        1.0,
-    );
-    draw_icon(
-        ui,
-        Icon::Sparkles,
-        UiRect::new(mark_r.x + 8.0, mark_r.y + 8.0, 18.0, 18.0),
-        [1.0, 1.0, 1.0, 1.0],
-    );
+    // Top brand header row with the supplied Catppuccin Mocha play-mark logo
+    let hdr_y = win.y + 22.0;
+    let logo_size = if compact { 44.0 } else { 52.0 };
+    let mark_r = UiRect::new(win.x + pad_x, hdr_y, logo_size, logo_size);
+    crate::branding::draw_logo(ui, mark_r, brand_logo_uv);
+    let brand_text_x = mark_r.x + mark_r.w + 14.0;
+    let brand_text_y = hdr_y + (logo_size - 34.0) * 0.5;
     text.draw_label(
         ui,
-        UiRect::new(mark_r.x + mark_r.w + 12.0, hdr_y + 1.0, 220.0, 18.0),
+        UiRect::new(brand_text_x, brand_text_y, 240.0, 18.0),
         "ANAKOT STUDIO",
-        TextStyle::ui_bold(14.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(14.5, TEXT_PRIMARY),
     );
     text.draw_label(
         ui,
-        UiRect::new(mark_r.x + mark_r.w + 12.0, hdr_y + 19.0, 300.0, 14.0),
+        UiRect::new(brand_text_x, brand_text_y + 19.0, 300.0, 14.0),
         "GPU-native AI video & motion editor",
         TextStyle::ui(10.5, TEXT_SECONDARY),
     );
     text.draw_label(
         ui,
-        UiRect::new(win.x + win.w - pad_x - 190.0, hdr_y + 8.0, 190.0, 18.0),
+        UiRect::new(
+            win.x + win.w - pad_x - 200.0,
+            hdr_y + logo_size * 0.5 - 9.0,
+            200.0,
+            18.0,
+        ),
         &format!("v{} · Linux x86_64", env!("CARGO_PKG_VERSION")),
         TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
     );
+    let divider_y = hdr_y + logo_size + 9.0;
     ui.push_line(
-        [win.x + pad_x, hdr_y + 46.0],
-        [win.x + win.w - pad_x, hdr_y + 46.0],
+        [win.x + pad_x, divider_y],
+        [win.x + win.w - pad_x, divider_y],
         1.0,
         BORDER_SUBTLE,
     );
 
-    let content_top = win.y + 96.0;
+    let content_top = divider_y + 20.0;
     let footer_h = 34.0;
     let content_bottom = win.y + win.h - footer_h;
 
@@ -154,7 +152,7 @@ pub fn render_welcome(
         UiRect::new(left_x, action_y, btn_w, 44.0),
         "New Project",
         Some(Icon::Plus),
-        ButtonTone::Crimson,
+        ButtonTone::Accent,
         RADIUS_CONTROL,
         20,
     )
@@ -186,7 +184,7 @@ pub fn render_welcome(
         let err_r = UiRect::new(left_x, action_y, btn_w, 34.0);
         ui.push_rounded_rect(
             err_r,
-            theme::hex_alpha(0xf2556b, 0.12),
+            theme::hex_alpha(0xf38ba8, 0.12),
             RADIUS_CONTROL,
             STATUS_ERR,
             1.0,
@@ -271,14 +269,14 @@ pub fn render_welcome(
                 row,
                 if hov { BG_INPUT } else { BG_CARD },
                 RADIUS_CARD,
-                if hov { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                if hov { ACCENT_MAUVE } else { BORDER_SUBTLE },
                 if hov { 1.2 } else { 1.0 },
             );
             // Accent bar on hover
             if hov {
                 ui.push_rounded_rect(
                     UiRect::new(row.x, row.y + 10.0, 3.0, row.h - 20.0),
-                    ACCENT_CRIMSON_BRIGHT,
+                    ACCENT_LAVENDER,
                     1.5,
                     [0.0; 4],
                     0.0,
@@ -302,7 +300,7 @@ pub fn render_welcome(
                 let badge_r = UiRect::new(row.x + row.w - 72.0, row.y + 9.0, 54.0, 18.0);
                 ui.push_rounded_rect(
                     badge_r,
-                    theme::hex_alpha(0xf2556b, 0.14),
+                    theme::hex_alpha(0xf38ba8, 0.14),
                     9.0,
                     STATUS_ERR,
                     1.0,
@@ -318,7 +316,7 @@ pub fn render_welcome(
                     ui,
                     Icon::ChevronRight,
                     UiRect::new(row.x + row.w - 34.0, row.y + 20.0, 15.0, 15.0),
-                    if hov { ACCENT_CRIMSON_BRIGHT } else { TEXT_MUTED },
+                    if hov { ACCENT_LAVENDER } else { TEXT_MUTED },
                 );
             }
             if hov && input.mouse_pressed {

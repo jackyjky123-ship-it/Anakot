@@ -158,6 +158,9 @@ pub struct TextRenderer {
     shelf_h: u32,
     needs_reset_next_frame: bool,
     glyphs: HashMap<CacheKey, AtlasEntry>,
+    /// Static full-color RGBA bitmaps (e.g. the brand logo) packed into the
+    /// same GPU atlas as glyphs. Cleared whenever the atlas is reset.
+    image_entries: HashMap<String, AtlasEntry>,
     layout_cache: HashMap<LayoutCacheKey, CachedLayout>,
     atlas_version: u64,
 }
@@ -198,6 +201,7 @@ impl TextRenderer {
             shelf_h: 4,
             needs_reset_next_frame: false,
             glyphs: HashMap::with_capacity(1024),
+            image_entries: HashMap::new(),
             layout_cache: HashMap::with_capacity(512),
             atlas_version: 1,
         }
@@ -278,6 +282,59 @@ impl TextRenderer {
 
     pub fn atlas_dimensions(&self) -> (u32, u32) {
         (self.atlas_width, self.atlas_height)
+    }
+
+    /// Pack a full-color RGBA8 bitmap into the shared UI atlas and return its
+    /// normalized `[u0, v0, u1, v1]` UV rect for [`UiBatchRenderer::push_textured_quad`].
+    ///
+    /// Entries are cached by `key` until the atlas is reset (HiDPI scale change
+    /// or atlas exhaustion), after which calling this method again re-registers
+    /// the bitmap automatically. A 1px edge-replicated border is written around
+    /// the image so linear filtering never bleeds neighboring glyphs into it.
+    pub fn register_rgba_image(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Option<[f32; 4]> {
+        if let Some(entry) = self.image_entries.get(key) {
+            return Some(entry.uv_rect);
+        }
+        if width == 0 || height == 0 || rgba.len() != (width as usize * height as usize * 4) {
+            return None;
+        }
+        let (ax, ay) = self.allocate_slot(width, height)?;
+        let aw = self.atlas_width as usize;
+        let ah = self.atlas_height as usize;
+        let w = width as usize;
+        let h = height as usize;
+        for row in -1..=h as isize {
+            let sy = row.clamp(0, h as isize - 1) as usize;
+            let dy = (ay as isize + row).clamp(0, ah as isize - 1) as usize;
+            for col in -1..=w as isize {
+                let sx = col.clamp(0, w as isize - 1) as usize;
+                let dx = (ax as isize + col).clamp(0, aw as isize - 1) as usize;
+                let src = (sy * w + sx) * 4;
+                let dst = (dy * aw + dx) * 4;
+                self.atlas_rgba[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+            }
+        }
+        let u0 = ax as f32 / self.atlas_width as f32;
+        let v0 = ay as f32 / self.atlas_height as f32;
+        let u1 = (ax + width) as f32 / self.atlas_width as f32;
+        let v1 = (ay + height) as f32 / self.atlas_height as f32;
+        let entry = AtlasEntry {
+            uv_rect: [u0, v0, u1, v1],
+            left: 0,
+            top: 0,
+            width,
+            height,
+            is_color: true,
+        };
+        self.image_entries.insert(key.to_string(), entry);
+        self.atlas_version += 1;
+        Some(entry.uv_rect)
     }
 
     /// Measure single-line `(width, height)` in **logical** pixels (invariant across 1.0x / 2.0x HiDPI).
@@ -626,6 +683,7 @@ impl TextRenderer {
         self.cursor_y = 1;
         self.shelf_h = 4;
         self.glyphs.clear();
+        self.image_entries.clear();
         self.atlas_version += 1;
     }
 }
@@ -676,6 +734,27 @@ mod tests {
         tr.begin_frame();
         assert!(!tr.needs_reset_next_frame());
         assert_eq!(tr.atlas_version(), v_before_overflow + 1);
+    }
+
+    #[test]
+    fn register_rgba_image_packs_atlas_and_recovers_after_reset() {
+        let mut tr = TextRenderer::new();
+        let rgba: Vec<u8> = [0xcb, 0xa6, 0xf7, 0xff].repeat(16 * 16);
+        assert!(tr.register_rgba_image("logo", 16, 16, &rgba[..10]).is_none());
+        let uv = tr
+            .register_rgba_image("logo", 16, 16, &rgba)
+            .expect("logo image should fit in the atlas");
+        assert!(uv[0] >= 0.0 && uv[2] <= 1.0 && uv[1] >= 0.0 && uv[3] <= 1.0);
+        let ver = tr.atlas_version();
+        assert_eq!(tr.register_rgba_image("logo", 16, 16, &rgba), Some(uv));
+        assert_eq!(tr.atlas_version(), ver, "cached bitmap must not re-upload");
+
+        tr.set_scale_factor(2.0);
+        tr.begin_frame();
+        assert!(
+            tr.register_rgba_image("logo", 16, 16, &rgba).is_some(),
+            "bitmap must be re-packable after a deferred atlas reset"
+        );
     }
 
     #[test]

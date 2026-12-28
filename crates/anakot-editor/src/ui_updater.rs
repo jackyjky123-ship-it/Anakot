@@ -3,7 +3,7 @@
 
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_CANVAS, BG_ELEVATED,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL,
     STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -393,7 +393,7 @@ pub fn render_update_modal(
         overlay,
         Icon::Download,
         UiRect::new(mr.x + 16.0, mr.y + 15.0, 16.0, 16.0),
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
     );
     let title = match &updater.phase {
         UpdaterUiPhase::Checking => "Checking for Updates…",
@@ -484,7 +484,7 @@ pub fn render_update_modal(
                 text,
                 UiRect::new(ix, mr.y + 56.0, 118.0, 24.0),
                 &format!("v{current} · Latest"),
-                theme::hex_alpha(0x2ecc87, 0.16),
+                theme::hex_alpha(0xa6e3a1, 0.16),
                 STATUS_OK,
                 STATUS_OK,
             );
@@ -503,7 +503,7 @@ pub fn render_update_modal(
                 UiRect::new(mr.x + mr.w - 104.0, footer_y, 86.0, 30.0),
                 "Done",
                 None,
-                ButtonTone::Crimson,
+                ButtonTone::Accent,
                 RADIUS_CONTROL,
                 70,
             )
@@ -520,9 +520,9 @@ pub fn render_update_modal(
                 text,
                 UiRect::new(ix, mr.y + 54.0, 146.0, 24.0),
                 &ver_text,
-                ACCENT_CRIMSON_SOFT,
-                ACCENT_CRIMSON,
-                ACCENT_CRIMSON_BRIGHT,
+                ACCENT_SOFT,
+                ACCENT_MAUVE,
+                ACCENT_LAVENDER,
             );
             let size_label = if release.size_bytes > 0 {
                 format!("Download size: {}", format_bytes(release.size_bytes))
@@ -573,7 +573,7 @@ pub fn render_update_modal(
             );
             overlay.pop_clip();
 
-            // Footer buttons: Skip Version (left) | Later | Update Now (right crimson CTA)
+            // Footer buttons: Skip Version (left) | Later | Update Now (right mauve CTA)
             if draw_text_button(
                 overlay,
                 text,
@@ -621,7 +621,7 @@ pub fn render_update_modal(
                 UiRect::new(mr.x + mr.w - 130.0, footer_y, 112.0, 30.0),
                 "Update Now",
                 Some(Icon::Download),
-                ButtonTone::Crimson,
+                ButtonTone::Accent,
                 RADIUS_CONTROL,
                 70,
             )
@@ -655,7 +655,7 @@ pub fn render_update_modal(
             if frac > 0.01 {
                 overlay.push_rounded_rect(
                     UiRect::new(bar_r.x, bar_r.y, (bar_r.w * frac).max(10.0), bar_r.h),
-                    ACCENT_CRIMSON,
+                    ACCENT_MAUVE,
                     5.0,
                     [0.0; 4],
                     0.0,
@@ -710,7 +710,7 @@ pub fn render_update_modal(
                 TextStyle::ui(12.5, TEXT_PRIMARY),
             );
             let bar_r = UiRect::new(ix, mr.y + 96.0, iw, 10.0);
-            overlay.push_rounded_rect(bar_r, ACCENT_CRIMSON, 5.0, [0.0; 4], 0.0);
+            overlay.push_rounded_rect(bar_r, ACCENT_MAUVE, 5.0, [0.0; 4], 0.0);
             text.draw_label(
                 overlay,
                 UiRect::new(ix, mr.y + 114.0, iw, 18.0),
@@ -724,7 +724,7 @@ pub fn render_update_modal(
                 text,
                 UiRect::new(ix, mr.y + 56.0, 146.0, 24.0),
                 &format!("Updated to v{version}"),
-                theme::hex_alpha(0x2ecc87, 0.16),
+                theme::hex_alpha(0xa6e3a1, 0.16),
                 STATUS_OK,
                 STATUS_OK,
             );
@@ -761,7 +761,7 @@ pub fn render_update_modal(
                 UiRect::new(mr.x + mr.w - 120.0, footer_y, 102.0, 30.0),
                 "Restart Now",
                 None,
-                ButtonTone::Crimson,
+                ButtonTone::Accent,
                 RADIUS_CONTROL,
                 70,
             )
@@ -777,7 +777,7 @@ pub fn render_update_modal(
             let err_box = UiRect::new(ix, mr.y + 56.0, iw, (footer_y - (mr.y + 68.0)).max(54.0));
             overlay.push_rounded_rect(
                 err_box,
-                theme::hex_alpha(0xf2556b, 0.14),
+                theme::hex_alpha(0xf38ba8, 0.14),
                 RADIUS_CONTROL,
                 STATUS_ERR,
                 1.0,
@@ -821,7 +821,7 @@ pub fn render_update_modal(
                 UiRect::new(mr.x + mr.w - 106.0, footer_y, 88.0, 30.0),
                 "Retry",
                 None,
-                ButtonTone::Crimson,
+                ButtonTone::Accent,
                 RADIUS_CONTROL,
                 70,
             )
@@ -867,25 +867,25 @@ pub fn draw_header_update_pill(
     ui.push_rounded_rect(
         rect,
         if hov {
-            theme::hex_alpha(0xe0315a, 0.30)
+            theme::hex_alpha(0xcba6f7, 0.30)
         } else {
-            ACCENT_CRIMSON_SOFT
+            ACCENT_SOFT
         },
         RADIUS_PILL,
-        ACCENT_CRIMSON,
+        ACCENT_MAUVE,
         1.0,
     );
     draw_icon(
         ui,
         Icon::Download,
         UiRect::new(rect.x + 7.0, rect.y + (rect.h - 11.0) * 0.5, 11.0, 11.0),
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
     );
     text.draw_label(
         ui,
         UiRect::new(rect.x + 21.0, rect.y, (rect.w - 26.0).max(20.0), rect.h),
         &format!("Update v{}", rel.version),
-        TextStyle::ui_bold(10.5, ACCENT_CRIMSON_BRIGHT),
+        TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
     );
     if hov && input.mouse_pressed {
         updater.open_from_badge();
@@ -911,7 +911,7 @@ pub fn draw_header_menu_update_row(
         Icon::Download,
         UiRect::new(row.x + 8.0, row.y + (row.h - 13.0) * 0.5, 13.0, 13.0),
         if updater.available_badge.is_some() {
-            ACCENT_CRIMSON_BRIGHT
+            ACCENT_LAVENDER
         } else {
             TEXT_SECONDARY
         },
@@ -930,7 +930,7 @@ pub fn draw_header_menu_update_row(
         TextStyle::mono(
             10.5,
             if updater.available_badge.is_some() {
-                ACCENT_CRIMSON_BRIGHT
+                ACCENT_LAVENDER
             } else {
                 TEXT_MUTED
             },

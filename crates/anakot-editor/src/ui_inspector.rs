@@ -28,7 +28,7 @@ use anakot_core::{
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_ACTIVE_CONTROL,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_ACTIVE_CONTROL,
     BG_CARD, BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_SUBTLE,
     RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO,
@@ -40,21 +40,21 @@ use anakot_ui::{
 };
 
 const QUICK_SWATCHES: &[[f32; 4]] = &[
-    [0.94, 0.94, 0.96, 1.0], // White
-    [0.88, 0.19, 0.35, 1.0], // Crimson
-    [0.36, 0.49, 0.98, 1.0], // Indigo
-    [0.18, 0.80, 0.53, 1.0], // Emerald
-    [0.94, 0.65, 0.22, 1.0], // Amber
-    [0.08, 0.08, 0.11, 1.0], // Obsidian
+    [0.80, 0.84, 0.96, 1.0], // Text (Mocha #cdd6f4)
+    [0.80, 0.65, 0.97, 1.0], // Mauve (#cba6f7)
+    [0.54, 0.71, 0.98, 1.0], // Blue (#89b4fa)
+    [0.65, 0.89, 0.63, 1.0], // Green (#a6e3a1)
+    [0.98, 0.70, 0.53, 1.0], // Peach (#fab387)
+    [0.12, 0.12, 0.18, 1.0], // Base (#1e1e2e)
 ];
 
 const QUICK_HEX_COLORS: &[(&str, [f32; 4])] = &[
-    ("#f0f0f5", [0.94, 0.94, 0.96, 1.0]),
-    ("#e0315a", [0.88, 0.19, 0.35, 1.0]),
-    ("#5c7cfa", [0.36, 0.49, 0.98, 1.0]),
-    ("#2ecc87", [0.18, 0.80, 0.53, 1.0]),
-    ("#f0a538", [0.94, 0.65, 0.22, 1.0]),
-    ("#0f0f12", [0.06, 0.06, 0.07, 1.0]),
+    ("#cdd6f4", [0.80, 0.84, 0.96, 1.0]),
+    ("#cba6f7", [0.80, 0.65, 0.97, 1.0]),
+    ("#89b4fa", [0.54, 0.71, 0.98, 1.0]),
+    ("#a6e3a1", [0.65, 0.89, 0.63, 1.0]),
+    ("#fab387", [0.98, 0.70, 0.53, 1.0]),
+    ("#11111b", [0.07, 0.07, 0.11, 1.0]),
 ];
 
 const EASING_PRESETS: &[(EasingType, &str)] = &[
@@ -156,7 +156,7 @@ pub fn render_fps_dropdown_popover(
             overlay.push_rounded_rect(
                 opt_r,
                 if is_cur {
-                    ACCENT_CRIMSON_SOFT
+                    ACCENT_SOFT
                 } else {
                     BG_INPUT_HOVER
                 },
@@ -172,7 +172,7 @@ pub fn render_fps_dropdown_popover(
             TextStyle::ui(
                 12.0,
                 if is_cur {
-                    ACCENT_CRIMSON_BRIGHT
+                    ACCENT_LAVENDER
                 } else {
                     TEXT_PRIMARY
                 },
@@ -304,7 +304,7 @@ fn render_add_modifier_popover(
                 label,
                 None,
                 if active {
-                    ButtonTone::CrimsonOutline
+                    ButtonTone::AccentOutline
                 } else {
                     ButtonTone::Filled
                 },
@@ -415,14 +415,14 @@ fn render_add_modifier_popover(
     // Draw crisp scrollbar thumb inside popover when list exceeds visible height
     if has_scrollbar && list_r.h > 24.0 {
         let track_r = UiRect::new(list_r.x + list_r.w - 4.0, list_r.y + 2.0, 4.0, list_r.h - 4.0);
-        overlay.push_rounded_rect(track_r, theme::hex_alpha(0x2d2d3a, 0.55), 2.0, [0.0; 4], 0.0);
+        overlay.push_rounded_rect(track_r, theme::hex_alpha(0x45475a, 0.55), 2.0, [0.0; 4], 0.0);
         let frac_vis = (list_r.h / total_list_h.max(1.0)).clamp(0.12, 1.0);
         let thumb_h = (track_r.h * frac_vis).clamp(20.0, track_r.h);
         let scroll_frac = (state.add_modifier_scroll_y / max_scroll).clamp(0.0, 1.0);
         let thumb_y = track_r.y + (track_r.h - thumb_h) * scroll_frac;
         overlay.push_rounded_rect(
             UiRect::new(track_r.x, thumb_y, track_r.w, thumb_h),
-            theme::hex_alpha(0x8888a4, 0.78),
+            theme::hex_alpha(0x9399b2, 0.78),
             2.0,
             [0.0; 4],
             0.0,
@@ -497,7 +497,7 @@ fn render_blend_mode_popover(
             overlay.push_rounded_rect(
                 rr,
                 if mode == cur {
-                    ACCENT_CRIMSON_SOFT
+                    ACCENT_SOFT
                 } else {
                     BG_INPUT_HOVER
                 },
@@ -513,7 +513,7 @@ fn render_blend_mode_popover(
             TextStyle::ui(
                 11.5,
                 if mode == cur {
-                    ACCENT_CRIMSON_BRIGHT
+                    ACCENT_LAVENDER
                 } else {
                     TEXT_PRIMARY
                 },
@@ -627,12 +627,12 @@ fn render_transition_picker_popover(
             overlay.push_rounded_rect(
                 cr,
                 if is_cur {
-                    ACCENT_CRIMSON_SOFT
+                    ACCENT_SOFT
                 } else {
                     BG_INPUT_HOVER
                 },
                 5.0,
-                if is_cur { ACCENT_CRIMSON } else { [0.0; 4] },
+                if is_cur { ACCENT_MAUVE } else { [0.0; 4] },
                 if is_cur { 1.0 } else { 0.0 },
             );
         }
@@ -643,7 +643,7 @@ fn render_transition_picker_popover(
             TextStyle::ui(
                 11.0,
                 if is_cur {
-                    ACCENT_CRIMSON_BRIGHT
+                    ACCENT_LAVENDER
                 } else {
                     TEXT_PRIMARY
                 },
@@ -731,7 +731,7 @@ fn render_easing_picker_popover(
             overlay.push_rounded_rect(
                 rr,
                 if is_cur {
-                    ACCENT_CRIMSON_SOFT
+                    ACCENT_SOFT
                 } else {
                     BG_INPUT_HOVER
                 },
@@ -747,7 +747,7 @@ fn render_easing_picker_popover(
             TextStyle::ui(
                 11.5,
                 if is_cur {
-                    ACCENT_CRIMSON_BRIGHT
+                    ACCENT_LAVENDER
                 } else {
                     TEXT_PRIMARY
                 },
@@ -788,7 +788,7 @@ fn ui_fill_popover_row(overlay: &mut UiBatchRenderer, row: UiRect, hov: bool) {
         row,
         if hov { BG_INPUT_HOVER } else { BG_CARD },
         6.0,
-        if hov { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+        if hov { ACCENT_MAUVE } else { BORDER_SUBTLE },
         1.0,
     );
 }
@@ -1183,14 +1183,14 @@ pub fn render_inspector(
             4.0,
             (scroll_view.h - 8.0).max(16.0),
         );
-        ui.push_rounded_rect(track_r, theme::hex_alpha(0x2d2d3a, 0.55), 2.0, [0.0; 4], 0.0);
+        ui.push_rounded_rect(track_r, theme::hex_alpha(0x45475a, 0.55), 2.0, [0.0; 4], 0.0);
         let frac_visible = (scroll_view.h / (state.inspector_content_h + 18.0)).clamp(0.12, 1.0);
         let thumb_h = (track_r.h * frac_visible).clamp(20.0, track_r.h);
         let scroll_frac = (state.inspector_scroll_y / new_max_scroll).clamp(0.0, 1.0);
         let thumb_y = track_r.y + (track_r.h - thumb_h) * scroll_frac;
         ui.push_rounded_rect(
             UiRect::new(track_r.x, thumb_y, track_r.w, thumb_h),
-            theme::hex_alpha(0x8888a4, 0.72),
+            theme::hex_alpha(0x9399b2, 0.72),
             2.0,
             [0.0; 4],
             0.0,
@@ -1256,7 +1256,7 @@ fn render_project_tab(
         },
         RADIUS_CONTROL,
         if state.show_fps_dropdown {
-            ACCENT_CRIMSON
+            ACCENT_MAUVE
         } else {
             BORDER_SUBTLE
         },
@@ -1346,7 +1346,7 @@ fn render_project_tab(
             label,
             None,
             if active {
-                ButtonTone::CrimsonOutline
+                ButtonTone::AccentOutline
             } else {
                 ButtonTone::Filled
             },
@@ -1445,7 +1445,7 @@ fn render_performance_tab(
         ui,
         Icon::Activity,
         UiRect::new(card_r.x + 10.0, card_r.y + 10.0, 15.0, 15.0),
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
     );
     text.draw_label(
         ui,
@@ -1600,7 +1600,7 @@ fn render_media_bin_tab(
             ui,
             UiRect::new(back_r.x + 2.0, back_r.y, back_r.w - 4.0, back_r.h),
             "All Media",
-            TextStyle::ui(11.0, if bhov { ACCENT_CRIMSON_BRIGHT } else { TEXT_SECONDARY }),
+            TextStyle::ui(11.0, if bhov { ACCENT_LAVENDER } else { TEXT_SECONDARY }),
         );
         if bhov && input.mouse_pressed {
             state.active_media_folder_id = None;
@@ -1636,9 +1636,9 @@ fn render_media_bin_tab(
         "New Folder",
         None,
         if state.creating_media_folder {
-            ButtonTone::Crimson
+            ButtonTone::Accent
         } else {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         },
         6.0,
         6,
@@ -1678,7 +1678,7 @@ fn render_media_bin_tab(
             UiRect::new(x + inp_w + 4.0, y, 46.0, 26.0),
             "Add",
             None,
-            ButtonTone::Crimson,
+            ButtonTone::Accent,
             6.0,
             6,
         );
@@ -1715,7 +1715,7 @@ fn render_media_bin_tab(
         UiRect::new(x, y, w, 28.0),
         "Import Files…",
         Some(Icon::Video),
-        ButtonTone::Crimson,
+        ButtonTone::Accent,
         RADIUS_CONTROL,
         6,
     );
@@ -1784,7 +1784,7 @@ fn render_media_bin_tab(
                     "inspector:rename_folder_save",
                     UiRect::new(x + ren_w + 4.0, y, 22.0, 26.0),
                     Icon::Check,
-                    ButtonTone::Crimson,
+                    ButtonTone::Accent,
                     6,
                 );
                 let cancel = draw_icon_button(
@@ -1839,7 +1839,7 @@ fn render_media_bin_tab(
                 Icon::Folder,
                 UiRect::new(open_r.x + 2.0, open_r.y + 7.0, 14.0, 14.0),
                 if open_hov {
-                    ACCENT_CRIMSON_BRIGHT
+                    ACCENT_LAVENDER
                 } else {
                     TRACK_OVERLAY
                 },
@@ -2011,7 +2011,7 @@ fn render_media_bin_tab(
         if state.tts_loading {
             ButtonTone::Active
         } else {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         },
         RADIUS_CONTROL,
         6,
@@ -2095,7 +2095,7 @@ fn render_media_bin_item_row(
             13.0,
         ),
         if hov {
-            ACCENT_CRIMSON_BRIGHT
+            ACCENT_LAVENDER
         } else {
             TEXT_SECONDARY
         },
@@ -2114,7 +2114,7 @@ fn render_media_bin_item_row(
             UiRect::new(card.x + card.w - 24.0, card.y + 7.0, 20.0, 20.0),
             Icon::Folder,
             if is_moving {
-                ButtonTone::CrimsonOutline
+                ButtonTone::AccentOutline
             } else {
                 ButtonTone::Subtle
             },
@@ -2143,7 +2143,7 @@ fn render_media_bin_item_row(
             "Root",
             None,
             if in_root {
-                ButtonTone::CrimsonOutline
+                ButtonTone::AccentOutline
             } else {
                 ButtonTone::Filled
             },
@@ -2174,7 +2174,7 @@ fn render_media_bin_item_row(
                 &folder.name,
                 None,
                 if active {
-                    ButtonTone::CrimsonOutline
+                    ButtonTone::AccentOutline
                 } else {
                     ButtonTone::Filled
                 },
@@ -2254,7 +2254,7 @@ fn render_track_inspector(
             Icon::Volume
         }),
         if track.muted {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -2282,7 +2282,7 @@ fn render_track_inspector(
         if is_solo { "Solo ON" } else { "Solo" },
         None,
         if is_solo {
-            ButtonTone::Crimson
+            ButtonTone::Accent
         } else {
             ButtonTone::Filled
         },
@@ -2316,7 +2316,7 @@ fn render_track_inspector(
         if track.locked { "Locked" } else { "Unlocked" },
         Some(Icon::Lock),
         if track.locked {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -2608,7 +2608,7 @@ fn render_transform_card(
         },
         6.0,
         if state.show_blend_menu {
-            ACCENT_CRIMSON
+            ACCENT_MAUVE
         } else {
             BORDER_SUBTLE
         },
@@ -2678,7 +2678,7 @@ fn render_transitions_card(
         if tr.linked { "Linked" } else { "Link" },
         Some(Icon::Link),
         if tr.linked {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -2708,7 +2708,7 @@ fn render_transitions_card(
         &format!("In: {}", tr.intro.label()),
         None,
         if tr.intro != TransitionPreset::None {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -2771,7 +2771,7 @@ fn render_transitions_card(
         &format!("Out: {}", tr.outro.label()),
         None,
         if tr.outro != TransitionPreset::None {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -2895,7 +2895,7 @@ fn render_visual_modifier_stack(
         UiRect::new(x + w - 76.0, y, 76.0, 24.0),
         "Add Mod",
         Some(Icon::Plus),
-        ButtonTone::CrimsonOutline,
+        ButtonTone::AccentOutline,
         6.0,
         6,
     )
@@ -2951,13 +2951,13 @@ fn render_visual_modifier_stack(
         ui.push_rounded_rect(
             en_r,
             if vmod.enabled {
-                ACCENT_CRIMSON_SOFT
+                ACCENT_SOFT
             } else {
                 BG_INPUT
             },
             5.0,
             if vmod.enabled {
-                ACCENT_CRIMSON
+                ACCENT_MAUVE
             } else {
                 BORDER_SUBTLE
             },
@@ -2968,7 +2968,7 @@ fn render_visual_modifier_stack(
                 ui,
                 Icon::Check,
                 UiRect::new(en_r.x + 3.0, en_r.y + 3.0, 12.0, 12.0),
-                ACCENT_CRIMSON_BRIGHT,
+                ACCENT_LAVENDER,
             );
         }
         if en_hov && input.mouse_pressed {
@@ -3341,7 +3341,7 @@ fn render_audio_clip_effect_tab(
         UiRect::new(x + w - 86.0, y, 86.0, 24.0),
         "Add FX",
         Some(Icon::Plus),
-        ButtonTone::CrimsonOutline,
+        ButtonTone::AccentOutline,
         6.0,
         6,
     )
@@ -3394,7 +3394,7 @@ fn render_audio_clip_effect_tab(
         ui.push_rounded_rect(
             en_r,
             if amod.enabled {
-                theme::hex_alpha(0x2ecc87, 0.20)
+                theme::hex_alpha(0xa6e3a1, 0.20)
             } else {
                 BG_INPUT
             },
@@ -3675,7 +3675,7 @@ fn render_clip_source_tab(
         UiRect::new(x + half + 8.0, y, half, 28.0),
         "Delete",
         None,
-        ButtonTone::CrimsonOutline,
+        ButtonTone::AccentOutline,
         RADIUS_CONTROL,
         6,
     )
@@ -3773,7 +3773,7 @@ fn render_clip_text_tab(
             ui,
             UiRect::new(card.x + 10.0, card.y + 5.0, card.w - 20.0, 18.0),
             scene_path,
-            TextStyle::mono(11.0, ACCENT_CRIMSON_BRIGHT),
+            TextStyle::mono(11.0, ACCENT_LAVENDER),
         );
         text.draw_label(
             ui,
@@ -3815,7 +3815,7 @@ fn render_clip_text_tab(
         UiRect::new(x, y, w, 26.0),
         "Apply Text",
         None,
-        ButtonTone::CrimsonOutline,
+        ButtonTone::AccentOutline,
         RADIUS_CONTROL,
         6,
     );
@@ -3878,7 +3878,7 @@ fn render_clip_text_tab(
         "B",
         None,
         if is_bold {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -3904,7 +3904,7 @@ fn render_clip_text_tab(
         "I",
         None,
         if is_italic {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -3967,7 +3967,7 @@ fn render_clip_text_tab(
             sw,
             rgba,
             4.0,
-            if active { ACCENT_CRIMSON_BRIGHT } else { BORDER },
+            if active { ACCENT_LAVENDER } else { BORDER },
             if active { 2.0 } else { 1.0 },
         );
         if sw.contains(input.mouse_pos[0], input.mouse_pos[1])
@@ -4061,7 +4061,7 @@ fn render_clip_text_tab(
         "Outline",
         None,
         if has_outline {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -4094,7 +4094,7 @@ fn render_clip_text_tab(
         "Shadow",
         None,
         if has_shadow {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -4129,7 +4129,7 @@ fn render_clip_text_tab(
         "BG Box",
         None,
         if has_box {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Filled
         },
@@ -4576,7 +4576,7 @@ fn draw_stopwatch_keyframe_controls(
     hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
     let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if track_active {
-        ui.push_rounded_rect(sw_r, ACCENT_CRIMSON_SOFT, 4.0, ACCENT_CRIMSON, 1.0);
+        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 4.0, ACCENT_MAUVE, 1.0);
     } else if sw_hov {
         ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 4.0, BORDER, 1.0);
     }
@@ -4585,7 +4585,7 @@ fn draw_stopwatch_keyframe_controls(
         Icon::Stopwatch,
         UiRect::new(sw_r.x + 2.0, sw_r.y + 2.0, 13.0, 13.0),
         if track_active {
-            ACCENT_CRIMSON_BRIGHT
+            ACCENT_LAVENDER
         } else if sw_hov {
             TEXT_PRIMARY
         } else {
@@ -4626,7 +4626,7 @@ fn draw_stopwatch_keyframe_controls(
         UiRect::new(prev_r.x + 1.0, prev_r.y + 2.0, 10.0, 10.0),
         if prev_t.is_some() {
             if prev_hov {
-                ACCENT_CRIMSON_BRIGHT
+                ACCENT_LAVENDER
             } else {
                 TEXT_PRIMARY
             }
@@ -4641,7 +4641,7 @@ fn draw_stopwatch_keyframe_controls(
     }
     cx += 12.0;
 
-    // `◆` toggle/add/remove keyframe at current playhead (lit crimson when on a keyframe)
+    // `◆` toggle/add/remove keyframe at current playhead (lit mauve when on a keyframe)
     let dia_r = UiRect::new(cx, y + 1.0, 14.0, 15.0);
     draw_keyframe_diamond_btn(
         ui,
@@ -4679,7 +4679,7 @@ fn draw_stopwatch_keyframe_controls(
         UiRect::new(next_r.x + 1.0, next_r.y + 2.0, 10.0, 10.0),
         if next_t.is_some() {
             if next_hov {
-                ACCENT_CRIMSON_BRIGHT
+                ACCENT_LAVENDER
             } else {
                 TEXT_PRIMARY
             }
@@ -4711,7 +4711,7 @@ fn draw_keyframe_diamond_btn<F: FnOnce()>(
     let hov = rect.contains(input.mouse_pos[0], input.mouse_pos[1])
         && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
     let col = if active {
-        ACCENT_CRIMSON_BRIGHT
+        ACCENT_LAVENDER
     } else if hov {
         TEXT_PRIMARY
     } else {
@@ -4721,7 +4721,7 @@ fn draw_keyframe_diamond_btn<F: FnOnce()>(
     let cy = rect.y + rect.h * 0.5;
     let d = 4.6;
     if active {
-        ui.push_circle(cx, cy, 3.6, ACCENT_CRIMSON, [0.0; 4], 0.0);
+        ui.push_circle(cx, cy, 3.6, ACCENT_MAUVE, [0.0; 4], 0.0);
     }
     ui.push_line([cx, cy - d], [cx + d, cy], 1.25, col);
     ui.push_line([cx + d, cy], [cx, cy + d], 1.25, col);
@@ -4883,16 +4883,16 @@ fn render_modifier_param_control(
                 && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
             ui.push_rounded_rect(
                 pill_r,
-                if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT },
+                if cur { ACCENT_SOFT } else { BG_INPUT },
                 RADIUS_PILL,
-                if cur { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                if cur { ACCENT_MAUVE } else { BORDER_SUBTLE },
                 1.0,
             );
             text.draw_label(
                 ui,
                 pill_r,
                 if cur { "ON" } else { "OFF" },
-                TextStyle::ui_bold(10.0, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_MUTED })
+                TextStyle::ui_bold(10.0, if cur { ACCENT_LAVENDER } else { TEXT_MUTED })
                     .with_align(TextAlign::Center),
             );
             if hov && input.mouse_pressed {
@@ -4948,7 +4948,7 @@ fn render_modifier_param_control(
                     sw_r,
                     sw_col,
                     4.0,
-                    if same { ACCENT_CRIMSON_BRIGHT } else { BORDER },
+                    if same { ACCENT_LAVENDER } else { BORDER },
                     if same { 2.0 } else { 1.0 },
                 );
                 if sw_r.contains(input.mouse_pos[0], input.mouse_pos[1])
@@ -5003,7 +5003,7 @@ fn render_modifier_param_control(
                         BG_INPUT
                     },
                     5.0,
-                    if active { ACCENT_CRIMSON } else { BORDER_SUBTLE },
+                    if active { ACCENT_MAUVE } else { BORDER_SUBTLE },
                     1.0,
                 );
                 text.draw_label(

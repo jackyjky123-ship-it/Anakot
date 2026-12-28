@@ -863,7 +863,7 @@ impl EditorState {
     }
 
     /// Apply a live external filesystem event from [`ProjectWatcher`].
-    /// Handles incremental scene streaming, crimson AI pulse, and Follow-AI auto-jump!
+    /// Handles incremental scene streaming, mauve AI pulse, and Follow-AI auto-jump!
     pub fn apply_watch_event(&mut self, event: ProjectWatchEvent) {
         match event {
             ProjectWatchEvent::ProjectUpdated { manifest, diff } => {

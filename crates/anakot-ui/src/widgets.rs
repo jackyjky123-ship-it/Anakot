@@ -5,7 +5,7 @@ use crate::icons::{draw_icon, Icon};
 use crate::input::{InputState, TextEditResult, TextEditState};
 use crate::text::{TextAlign, TextRenderer, TextStyle};
 use crate::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_ACTIVE_CONTROL,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_ACTIVE_CONTROL,
     BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BORDER, BORDER_FOCUS, BORDER_SUBTLE, RADIUS_CONTROL,
     RADIUS_PILL, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -94,8 +94,8 @@ pub enum ButtonTone {
     Subtle,
     Filled,
     Active,
-    Crimson,
-    CrimsonOutline,
+    Accent,
+    AccentOutline,
 }
 
 /// Draw a rounded icon button (e.g., header toggle, timeline tool rail, transport button).
@@ -130,19 +130,19 @@ pub fn draw_icon_button(
             BORDER,
             TEXT_PRIMARY,
         ),
-        ButtonTone::Crimson => (
-            if hovered { ACCENT_CRIMSON_BRIGHT } else { ACCENT_CRIMSON },
-            ACCENT_CRIMSON_BRIGHT,
+        ButtonTone::Accent => (
+            if hovered { ACCENT_LAVENDER } else { ACCENT_MAUVE },
+            ACCENT_LAVENDER,
             TEXT_ON_ACCENT,
         ),
-        ButtonTone::CrimsonOutline => (
+        ButtonTone::AccentOutline => (
             if hovered {
-                theme::hex_alpha(0xe0315a, 0.30)
+                theme::hex_alpha(0xcba6f7, 0.30)
             } else {
-                ACCENT_CRIMSON_SOFT
+                ACCENT_SOFT
             },
-            ACCENT_CRIMSON,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_MAUVE,
+            ACCENT_LAVENDER,
         ),
     };
 
@@ -161,7 +161,7 @@ pub fn draw_icon_button(
     WidgetResponse {
         hovered,
         clicked,
-        active: matches!(tone, ButtonTone::Active | ButtonTone::Crimson | ButtonTone::CrimsonOutline),
+        active: matches!(tone, ButtonTone::Active | ButtonTone::Accent | ButtonTone::AccentOutline),
     }
 }
 
@@ -200,19 +200,19 @@ pub fn draw_text_button(
             BORDER,
             TEXT_PRIMARY,
         ),
-        ButtonTone::Crimson => (
-            if hovered { ACCENT_CRIMSON_BRIGHT } else { ACCENT_CRIMSON },
-            ACCENT_CRIMSON_BRIGHT,
+        ButtonTone::Accent => (
+            if hovered { ACCENT_LAVENDER } else { ACCENT_MAUVE },
+            ACCENT_LAVENDER,
             TEXT_ON_ACCENT,
         ),
-        ButtonTone::CrimsonOutline => (
+        ButtonTone::AccentOutline => (
             if hovered {
-                theme::hex_alpha(0xe0315a, 0.28)
+                theme::hex_alpha(0xcba6f7, 0.28)
             } else {
-                ACCENT_CRIMSON_SOFT
+                ACCENT_SOFT
             },
-            ACCENT_CRIMSON,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_MAUVE,
+            ACCENT_LAVENDER,
         ),
     };
 
@@ -247,7 +247,7 @@ pub fn draw_text_button(
     WidgetResponse {
         hovered,
         clicked,
-        active: matches!(tone, ButtonTone::Active | ButtonTone::Crimson | ButtonTone::CrimsonOutline),
+        active: matches!(tone, ButtonTone::Active | ButtonTone::Accent | ButtonTone::AccentOutline),
     }
 }
 
@@ -439,7 +439,7 @@ pub fn draw_text_input(
             if sel_x1 > sel_x0 + 0.5 {
                 ui.push_rounded_rect(
                     UiRect::new(sel_x0, rect.y + 5.0, sel_x1 - sel_x0, (rect.h - 10.0).max(4.0)),
-                    ACCENT_CRIMSON_SOFT,
+                    ACCENT_SOFT,
                     3.0,
                     [0.0; 4],
                     0.0,
@@ -472,14 +472,14 @@ pub fn draw_text_input(
             [caret_x, rect.y + 6.0],
             [caret_x, rect.y + rect.h - 6.0],
             1.5,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
         );
     }
 
     result
 }
 
-/// Draw a sleek crimson-filled horizontal scrubber / slider bar.
+/// Draw a sleek mauve-filled horizontal scrubber / slider bar.
 /// Returns `Some(new_t_0_to_1)` while interacted with.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_slider(
@@ -505,7 +505,7 @@ pub fn draw_slider(
     if fill_w > 0.5 {
         ui.push_rounded_rect(
             UiRect::new(rect.x, track_y, fill_w, track_h),
-            ACCENT_CRIMSON,
+            ACCENT_MAUVE,
             2.0,
             [0.0; 4],
             0.0,
@@ -520,8 +520,8 @@ pub fn draw_slider(
         knob_x,
         knob_y,
         knob_r,
-        if dragging { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY },
-        ACCENT_CRIMSON,
+        if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY },
+        ACCENT_MAUVE,
         if hovered || dragging { 1.5 } else { 0.0 },
     );
 

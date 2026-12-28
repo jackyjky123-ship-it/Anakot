@@ -13,7 +13,7 @@ use crate::state::EditorState;
 use anakot_agents::{display_name, PROVIDER_ORDER};
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_CANVAS, BG_CARD,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_CARD,
     BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_FOCUS, BORDER_SUBTLE,
     RADIUS_CARD, RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, TEXT_MUTED,
     TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_CAPTION,
@@ -76,7 +76,7 @@ pub fn render_chat_dropdown_popovers(
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
-                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
+                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
                     6.0,
                     [0.0; 4],
                     0.0,
@@ -100,7 +100,7 @@ pub fn render_chat_dropdown_popovers(
                 overlay,
                 UiRect::new(opt.x + 18.0, opt.y, opt.w - 22.0, opt.h),
                 display_name(pid),
-                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+                TextStyle::ui(11.5, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
             );
             if hov && input.mouse_pressed {
                 state.chat.select_provider(pid);
@@ -135,7 +135,7 @@ pub fn render_chat_dropdown_popovers(
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
-                    if cur { ACCENT_CRIMSON_SOFT } else { BG_INPUT_HOVER },
+                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
                     6.0,
                     [0.0; 4],
                     0.0,
@@ -145,7 +145,7 @@ pub fn render_chat_dropdown_popovers(
                 overlay,
                 UiRect::new(opt.x + 8.0, opt.y, opt.w - 14.0, opt.h),
                 &m.label,
-                TextStyle::ui(11.5, if cur { ACCENT_CRIMSON_BRIGHT } else { TEXT_PRIMARY }),
+                TextStyle::ui(11.5, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
             );
             if hov && input.mouse_pressed {
                 state.chat.selected_model_idx = idx;
@@ -189,7 +189,7 @@ pub fn render_ai_panel(
         ui,
         Icon::Sparkles,
         UiRect::new(ix, hdr_y + 4.0, 14.0, 14.0),
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
     );
     text.draw_label(
         ui,
@@ -209,7 +209,7 @@ pub fn render_ai_panel(
             stop_r,
             "Stop",
             None,
-            ButtonTone::CrimsonOutline,
+            ButtonTone::AccentOutline,
             RADIUS_CLIP,
             10,
         )
@@ -236,7 +236,7 @@ pub fn render_ai_panel(
         },
         RADIUS_CONTROL,
         if state.chat.show_provider_menu {
-            ACCENT_CRIMSON
+            ACCENT_MAUVE
         } else {
             BORDER_SUBTLE
         },
@@ -285,7 +285,7 @@ pub fn render_ai_panel(
         },
         RADIUS_CONTROL,
         if state.chat.show_model_menu {
-            ACCENT_CRIMSON
+            ACCENT_MAUVE
         } else {
             BORDER_SUBTLE
         },
@@ -389,9 +389,9 @@ pub fn render_ai_panel(
                 if card.y + card.h >= transcript_rect.y + 2.0 && card.y <= transcript_rect.y + transcript_rect.h - 2.0 {
                     ui.push_rounded_rect(
                         card,
-                        theme::hex_alpha(0xe0315a, 0.12),
+                        theme::hex_alpha(0xcba6f7, 0.12),
                         RADIUS_CARD,
-                        ACCENT_CRIMSON,
+                        ACCENT_MAUVE,
                         1.0,
                     );
                     let hdr = UiRect::new(card.x + 10.0, card.y + 5.0, card.w - 20.0, 14.0)
@@ -401,7 +401,7 @@ pub fn render_ai_panel(
                             ui,
                             hdr,
                             &format!("Instant Telemetry · {timestamp} (worker uninterrupted)"),
-                            TextStyle::ui_bold(10.0, ACCENT_CRIMSON_BRIGHT),
+                            TextStyle::ui_bold(10.0, ACCENT_LAVENDER),
                         );
                     }
                     let body_r = UiRect::new(card.x + 10.0, card.y + 20.0, card.w - 20.0, text_h + 4.0)
@@ -474,7 +474,7 @@ pub fn render_ai_panel(
                         let er = UiRect::new(card.x + 10.0, cy, card.w - 20.0, err_h);
                         ui.push_rounded_rect(
                             er,
-                            theme::hex_alpha(0xf2556b, 0.14),
+                            theme::hex_alpha(0xf38ba8, 0.14),
                             RADIUS_CLIP,
                             STATUS_ERR,
                             1.0,
@@ -564,13 +564,13 @@ pub fn render_ai_panel(
         };
 
         if visible_in_transcript(card) {
-            // Soft pulsing surgical crimson border
+            // Soft pulsing mauve accent border
             let pulse = 0.55 + 0.45 * (state.time_sec * 4.2).sin();
             ui.push_rounded_rect(
                 card,
                 BG_CARD,
                 RADIUS_CARD,
-                theme::with_alpha(ACCENT_CRIMSON, pulse),
+                theme::with_alpha(ACCENT_MAUVE, pulse),
                 1.25,
             );
 
@@ -580,13 +580,13 @@ pub fn render_ai_panel(
             if visible_in_transcript(hdr_r) {
                 let dot_x = card.x + 14.0;
                 let dot_y = cy + 9.0;
-                ui.push_circle(dot_x, dot_y, 3.8, ACCENT_CRIMSON_BRIGHT, [0.0; 4], 0.0);
+                ui.push_circle(dot_x, dot_y, 3.8, ACCENT_LAVENDER, [0.0; 4], 0.0);
                 let header_line = format!("{} · {}", elapsed, run.phase);
                 text.draw_label(
                     ui,
                     hdr_r,
                     &header_line,
-                    TextStyle::ui_bold(11.5, ACCENT_CRIMSON_BRIGHT),
+                    TextStyle::ui_bold(11.5, ACCENT_LAVENDER),
                 );
             }
             cy += 22.0;
@@ -734,7 +734,7 @@ pub fn render_ai_panel(
             ui,
             UiRect::new(q_box.x + 8.0, q_box.y + 3.0, q_box.w - 16.0, 16.0),
             &format!("Queued Follow-ups ({})", queued.len()),
-            TextStyle::ui_bold(10.5, ACCENT_CRIMSON_BRIGHT),
+            TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
         );
         let mut qy = q_box.y + 21.0;
         let mut remove_id: Option<String> = None;
@@ -761,7 +761,7 @@ pub fn render_ai_panel(
                 steer_r,
                 "Steer Now",
                 None,
-                ButtonTone::Crimson,
+                ButtonTone::Accent,
                 6.0,
                 12,
             )
@@ -805,12 +805,12 @@ pub fn render_ai_panel(
     if let Some(sel) = state.stage_selected_object.clone() {
         let chip_r = UiRect::new(ix, by, iw, 24.0);
         hits.register("chat:selected_object_chip", chip_r, 10);
-        ui.push_rounded_rect(chip_r, ACCENT_CRIMSON_SOFT, 6.0, ACCENT_CRIMSON, 1.0);
+        ui.push_rounded_rect(chip_r, ACCENT_SOFT, 6.0, ACCENT_MAUVE, 1.0);
         draw_icon(
             ui,
             Icon::SelectObject,
             UiRect::new(chip_r.x + 7.0, chip_r.y + 5.0, 13.0, 13.0),
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
         );
         let close_r = UiRect::new(chip_r.x + chip_r.w - 24.0, chip_r.y + 3.0, 18.0, 18.0);
         let label = format!("Selected · {} · {}", sel.kind_label, sel.name);
@@ -818,7 +818,7 @@ pub fn render_ai_panel(
             ui,
             UiRect::new(chip_r.x + 25.0, chip_r.y, (chip_r.w - 54.0).max(40.0), chip_r.h),
             &label,
-            TextStyle::ui_bold(10.5, ACCENT_CRIMSON_BRIGHT),
+            TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
         );
         if draw_icon_button(
             ui,
@@ -893,7 +893,7 @@ pub fn render_ai_panel(
             [caret_x, caret_y + 1.0],
             [caret_x, caret_y + comp_style.line_height - 2.0],
             1.5,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
         );
     }
 
@@ -904,7 +904,7 @@ pub fn render_ai_panel(
         "chat:send",
         send_r,
         if state.chat.is_working() { Icon::Bolt } else { Icon::Send },
-        ButtonTone::Crimson,
+        ButtonTone::Accent,
         12,
     )
     .clicked;
@@ -934,12 +934,12 @@ fn render_scene_chip(
     ui.push_rounded_rect(
         rect,
         if hov {
-            theme::hex_alpha(0xe0315a, 0.30)
+            theme::hex_alpha(0xcba6f7, 0.30)
         } else {
-            ACCENT_CRIMSON_SOFT
+            ACCENT_SOFT
         },
         RADIUS_PILL,
-        ACCENT_CRIMSON,
+        ACCENT_MAUVE,
         1.0,
     );
     let label = format!("{} · {} → Preview", chip.label, format_mm_ss(chip.time_sec));
@@ -947,7 +947,7 @@ fn render_scene_chip(
         ui,
         UiRect::new(rect.x + 8.0, rect.y, rect.w - 16.0, rect.h),
         &label,
-        TextStyle::ui_bold(10.5, if hov { TEXT_ON_ACCENT } else { ACCENT_CRIMSON_BRIGHT }),
+        TextStyle::ui_bold(10.5, if hov { TEXT_ON_ACCENT } else { ACCENT_LAVENDER }),
     );
     if hov && input.mouse_pressed {
         Some((chip.time_sec, chip.label.clone()))

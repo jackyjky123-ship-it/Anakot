@@ -1,5 +1,6 @@
-//! Anakot Original Studio Theme Tokens (Option A: Matte Obsidian/Graphite +
-//! Surgical Crimson accents + Dark-Studio track palette).
+//! Anakot Studio Theme Tokens — Catppuccin Mocha purple rebrand inspired by
+//! the multicolor Anakot play-mark logo (deep navy base with mauve/lavender,
+//! pink, peach, and sky accents).
 
 /// Convert a `#RRGGBB` or `#RRGGBBAA` hex literal at compile time into normalized RGBA floats.
 pub const fn hex(rgb: u32) -> [f32; 4] {
@@ -34,84 +35,92 @@ pub const fn with_alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
 }
 
 // ---------------------------------------------------------------------------
-// Surfaces (Matte Obsidian / Graphite)
+// Surfaces (Catppuccin Mocha: crust / mantle / base / surface0-2)
 // ---------------------------------------------------------------------------
 
-/// Deepest canvas backdrop behind the preview stage and timeline lanes (`#0f0f12`).
-pub const BG_CANVAS: [f32; 4] = hex(0x0f0f12);
-/// Main window frame / header / tool-rail background (`#15151a`).
-pub const BG_WINDOW: [f32; 4] = hex(0x15151a);
-/// Primary panel surface (Inspector, AI Co-Editor, Timeline header) (`#1b1b22`).
-pub const BG_PANEL: [f32; 4] = hex(0x1b1b22);
-/// Subtle recessed surface for cards / chat transcript (`#17171d`).
-pub const BG_CARD: [f32; 4] = hex(0x17171d);
-/// Elevated card / segmented bar track (`#21212a`).
-pub const BG_ELEVATED: [f32; 4] = hex(0x21212a);
-/// Pill inputs and idle control fills (`#25252f`).
-pub const BG_INPUT: [f32; 4] = hex(0x25252f);
-/// Hovered button / input fill (`#2d2d3a`).
-pub const BG_INPUT_HOVER: [f32; 4] = hex(0x2d2d3a);
-/// Active / selected tab or toolbar button fill (`#343444`).
-pub const BG_ACTIVE_CONTROL: [f32; 4] = hex(0x343444);
-/// Crisp structural panel borders (`#2f2f3c`).
-pub const BORDER: [f32; 4] = hex(0x2f2f3c);
-/// Hairline dividers and lane separators (`#242430`).
-pub const BORDER_SUBTLE: [f32; 4] = hex(0x242430);
-/// Subtle white highlight for glass rims and focused outlines.
-pub const BORDER_FOCUS: [f32; 4] = hex_alpha(0xe0315a, 0.85);
+/// Deepest canvas backdrop behind the preview stage and timeline lanes (`#11111b`, Mocha Crust).
+pub const BG_CANVAS: [f32; 4] = hex(0x11111b);
+/// Main window frame / header / tool-rail background (`#181825`, Mocha Mantle).
+pub const BG_WINDOW: [f32; 4] = hex(0x181825);
+/// Primary panel surface (Inspector, AI Co-Editor, Timeline header) (`#1e1e2e`, Mocha Base).
+pub const BG_PANEL: [f32; 4] = hex(0x1e1e2e);
+/// Subtle recessed surface for cards / chat transcript (`#181825`, Mocha Mantle).
+pub const BG_CARD: [f32; 4] = hex(0x181825);
+/// Elevated card / segmented bar track (`#313244`, Mocha Surface 0).
+pub const BG_ELEVATED: [f32; 4] = hex(0x313244);
+/// Pill inputs and idle control fills (`#313244`, Mocha Surface 0).
+pub const BG_INPUT: [f32; 4] = hex(0x313244);
+/// Hovered button / input fill (`#45475a`, Mocha Surface 1).
+pub const BG_INPUT_HOVER: [f32; 4] = hex(0x45475a);
+/// Active / selected tab or toolbar button fill (`#585b70`, Mocha Surface 2).
+pub const BG_ACTIVE_CONTROL: [f32; 4] = hex(0x585b70);
+/// Crisp structural panel borders (`#45475a`, Mocha Surface 1).
+pub const BORDER: [f32; 4] = hex(0x45475a);
+/// Hairline dividers and lane separators (`#313244`, Mocha Surface 0).
+pub const BORDER_SUBTLE: [f32; 4] = hex(0x313244);
+/// Mauve focus outline for inputs and active controls.
+pub const BORDER_FOCUS: [f32; 4] = hex_alpha(0xcba6f7, 0.85);
 
 // ---------------------------------------------------------------------------
-// Anakot Surgical Crimson Brand Accents
+// Anakot Catppuccin Purple Brand Accents (sampled from the logo)
 // ---------------------------------------------------------------------------
 
-/// Signature Anakot surgical crimson (`#e0315a`) — playhead, AI badge, active accent.
-pub const ACCENT_CRIMSON: [f32; 4] = hex(0xe0315a);
-/// Bright crimson highlight (`#ff5c82`) — hover, pulsing dot, Follow-AI ring.
-pub const ACCENT_CRIMSON_BRIGHT: [f32; 4] = hex(0xff5c82);
-/// Soft translucent crimson fill for pills & active badges.
-pub const ACCENT_CRIMSON_SOFT: [f32; 4] = hex_alpha(0xe0315a, 0.20);
-/// Subtle crimson tint for AI-landed scene card & live pulse.
-pub const ACCENT_CRIMSON_GLOW: [f32; 4] = hex_alpha(0xff5c82, 0.34);
+/// Signature Anakot mauve (`#cba6f7`) — playhead, AI badge, active accent.
+pub const ACCENT_MAUVE: [f32; 4] = hex(0xcba6f7);
+/// Luminous lavender (`#b4befe`) — hover, pulsing dot, Follow-AI ring.
+pub const ACCENT_LAVENDER: [f32; 4] = hex(0xb4befe);
+/// Logo pink (`#f5c2e7`) — warm glow and secondary highlight accents.
+pub const ACCENT_PINK: [f32; 4] = hex(0xf5c2e7);
+/// Logo peach (`#fab387`) — secondary warm accent.
+pub const ACCENT_PEACH: [f32; 4] = hex(0xfab387);
+/// Logo sky (`#89dceb`) — secondary cool accent.
+pub const ACCENT_SKY: [f32; 4] = hex(0x89dceb);
+/// Soft translucent mauve fill for pills & active badges.
+pub const ACCENT_SOFT: [f32; 4] = hex_alpha(0xcba6f7, 0.22);
+/// Subtle pink/lavender tint for AI-landed scene card & live pulse.
+pub const ACCENT_GLOW: [f32; 4] = hex_alpha(0xf5c2e7, 0.34);
 
 // ---------------------------------------------------------------------------
-// Dark-Studio Track & Semantic Palette
+// Dark-Studio Track & Semantic Palette (Catppuccin Mocha accents)
 // ---------------------------------------------------------------------------
 
-/// Indigo/Sky video & motion clips (`#5c7cfa`).
-pub const TRACK_VIDEO: [f32; 4] = hex(0x5c7cfa);
-pub const TRACK_VIDEO_FILL: [f32; 4] = hex(0x3a52b8);
-pub const TRACK_VIDEO_FILL_HOVER: [f32; 4] = hex(0x4763d4);
-pub const TRACK_VIDEO_BORDER: [f32; 4] = hex(0x748ffc);
+/// Catppuccin Blue video & motion clips (`#89b4fa`).
+pub const TRACK_VIDEO: [f32; 4] = hex(0x89b4fa);
+pub const TRACK_VIDEO_FILL: [f32; 4] = hex(0x3f5f9e);
+pub const TRACK_VIDEO_FILL_HOVER: [f32; 4] = hex(0x4d73bd);
+pub const TRACK_VIDEO_BORDER: [f32; 4] = hex(0xb4befe);
 
-/// Amber B-cut / overlay / warning accent (`#f0a538`).
-pub const TRACK_OVERLAY: [f32; 4] = hex(0xf0a538);
-pub const TRACK_OVERLAY_FILL: [f32; 4] = hex(0x9a671e);
-pub const TRACK_OVERLAY_BORDER: [f32; 4] = hex(0xf5b95b);
+/// Catppuccin Peach overlay / B-cut / warning accent (`#fab387`).
+pub const TRACK_OVERLAY: [f32; 4] = hex(0xfab387);
+pub const TRACK_OVERLAY_FILL: [f32; 4] = hex(0xa66c4d);
+pub const TRACK_OVERLAY_FILL_HOVER: [f32; 4] = hex(0xbd7c59);
+pub const TRACK_OVERLAY_BORDER: [f32; 4] = hex(0xfbc4a0);
 
-/// Emerald audio tracks & waveforms (`#2ecc87` / `#5be5a8`).
-pub const TRACK_AUDIO: [f32; 4] = hex(0x2ecc87);
-pub const TRACK_AUDIO_HIGH: [f32; 4] = hex(0x5be5a8);
-pub const TRACK_AUDIO_FILL: [f32; 4] = hex(0x1b5e42);
-pub const TRACK_AUDIO_FILL_HOVER: [f32; 4] = hex(0x227351);
-pub const TRACK_AUDIO_BORDER: [f32; 4] = hex(0x3dd694);
+/// Catppuccin Green audio tracks & waveforms (`#a6e3a1` / `#c6f0c2`).
+pub const TRACK_AUDIO: [f32; 4] = hex(0xa6e3a1);
+pub const TRACK_AUDIO_HIGH: [f32; 4] = hex(0xc6f0c2);
+pub const TRACK_AUDIO_FILL: [f32; 4] = hex(0x3e6e4b);
+pub const TRACK_AUDIO_FILL_HOVER: [f32; 4] = hex(0x4c845b);
+pub const TRACK_AUDIO_BORDER: [f32; 4] = hex(0xa6e3a1);
 
-/// Cyan captions & markers (`#22d3ee`).
-pub const TRACK_CAPTION: [f32; 4] = hex(0x22d3ee);
-pub const TRACK_CAPTION_FILL: [f32; 4] = hex(0x166475);
+/// Catppuccin Sky captions & markers (`#89dceb`).
+pub const TRACK_CAPTION: [f32; 4] = hex(0x89dceb);
+pub const TRACK_CAPTION_FILL: [f32; 4] = hex(0x2f6773);
 
 /// Status semantics.
-pub const STATUS_OK: [f32; 4] = hex(0x2ecc87);
-pub const STATUS_WARN: [f32; 4] = hex(0xf0a538);
-pub const STATUS_ERR: [f32; 4] = hex(0xf2556b);
+pub const STATUS_OK: [f32; 4] = hex(0xa6e3a1);
+pub const STATUS_WARN: [f32; 4] = hex(0xf9e2af);
+pub const STATUS_ERR: [f32; 4] = hex(0xf38ba8);
 
 // ---------------------------------------------------------------------------
 // Typography
 // ---------------------------------------------------------------------------
 
-pub const TEXT_PRIMARY: [f32; 4] = hex(0xf0f0f5);
-pub const TEXT_SECONDARY: [f32; 4] = hex(0xa2a2b4);
-pub const TEXT_MUTED: [f32; 4] = hex(0x6e6e82);
-pub const TEXT_ON_ACCENT: [f32; 4] = hex(0xffffff);
+pub const TEXT_PRIMARY: [f32; 4] = hex(0xcdd6f4);
+pub const TEXT_SECONDARY: [f32; 4] = hex(0xa6adc8);
+pub const TEXT_MUTED: [f32; 4] = hex(0x7f849c);
+/// Dark Mocha base text on bright mauve/lavender buttons for strong contrast.
+pub const TEXT_ON_ACCENT: [f32; 4] = hex(0x1e1e2e);
 
 // ---------------------------------------------------------------------------
 // Geometry & Ergonomic Spacing (1080p breathing room)
@@ -143,5 +152,41 @@ pub fn clear_color() -> wgpu::Color {
         g: BG_CANVAS[1] as f64,
         b: BG_CANVAS[2] as f64,
         a: 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgb_u8(color: [f32; 4]) -> [u8; 3] {
+        [
+            (color[0] * 255.0).round() as u8,
+            (color[1] * 255.0).round() as u8,
+            (color[2] * 255.0).round() as u8,
+        ]
+    }
+
+    #[test]
+    fn catppuccin_mocha_brand_palette_matches_logo() {
+        assert_eq!(rgb_u8(BG_CANVAS), [0x11, 0x11, 0x1b]);
+        assert_eq!(rgb_u8(BG_PANEL), [0x1e, 0x1e, 0x2e]);
+        assert_eq!(rgb_u8(ACCENT_MAUVE), [0xcb, 0xa6, 0xf7]);
+        assert_eq!(rgb_u8(ACCENT_LAVENDER), [0xb4, 0xbe, 0xfe]);
+        assert_eq!(rgb_u8(ACCENT_PINK), [0xf5, 0xc2, 0xe7]);
+        assert_eq!(rgb_u8(ACCENT_PEACH), [0xfa, 0xb3, 0x87]);
+        assert_eq!(rgb_u8(ACCENT_SKY), [0x89, 0xdc, 0xeb]);
+        assert_eq!(rgb_u8(TEXT_PRIMARY), [0xcd, 0xd6, 0xf4]);
+    }
+
+    #[test]
+    fn accent_is_purple_not_crimson() {
+        // Mauve has blue exceeding red and red exceeding green (purple family),
+        // whereas the old crimson had red dominating blue.
+        let mauve = rgb_u8(ACCENT_MAUVE);
+        let lavender = rgb_u8(ACCENT_LAVENDER);
+        assert!(mauve[2] > mauve[0]);
+        assert!(lavender[2] > lavender[0]);
+        assert!(mauve[1] > 127);
     }
 }

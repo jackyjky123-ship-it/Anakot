@@ -3,7 +3,7 @@
 //!   x0.5/x1/x2, safe-area guides toggle, Follow AI toggle pill ON by default).
 //! - Live 16:9 `wgpu` `StageCompositor` viewport with crisp `cosmic-text` text
 //!   layers, optional safe-area guides, and Follow-AI floating toast.
-//! - Sleek minimalist Transport Bar underneath (`<< ▶/⏸ >>`, crimson scrubber
+//! - Sleek minimalist Transport Bar underneath (`<< ▶/⏸ >>`, mauve scrubber
 //!   slider, tabular `HH:MM:SS.FF / HH:MM:SS.FF`, fullscreen toggle `F`).
 
 use crate::state::{ActiveDrag, EditorState, StageObjectSelection};
@@ -13,7 +13,7 @@ use anakot_core::{
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_CANVAS, BG_ELEVATED,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CONTROL, STATUS_OK, STATUS_WARN,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -61,7 +61,7 @@ pub fn render_preview_chrome(
     ui.push_shadow(stage, 8.0, 14.0, theme::hex_alpha(0x000000, 0.55));
     ui.push_rounded_rect(
         UiRect::new(stage.x - 1.0, stage.y - 1.0, stage.w + 2.0, stage.h + 2.0),
-        theme::hex(0x0a0a0d),
+        theme::hex(0x11111b),
         9.0,
         BORDER_SUBTLE,
         1.0,
@@ -167,7 +167,7 @@ fn render_tool_rail(
         r3,
         Icon::Pointer,
         if state.active_tool == TimelineTool::Pointer {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Subtle
         },
@@ -192,7 +192,7 @@ fn render_tool_rail(
         r_sel,
         Icon::SelectObject,
         if state.select_object_mode {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Subtle
         },
@@ -220,7 +220,7 @@ fn render_tool_rail(
         r4,
         Icon::Cut,
         if state.active_tool == TimelineTool::Cut {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Subtle
         },
@@ -359,10 +359,10 @@ fn render_preview_rail(
     let bx = cx - btn_w * 0.5;
     let mut y = rail.y + 12.0;
 
-    // 1. Live readiness check icon (or crimson AI indicator)
+    // 1. Live readiness check icon (or mauve AI indicator)
     let status_r = UiRect::new(bx, y, btn_w, 24.0);
     let icon_col = if state.chat.is_working() {
-        ACCENT_CRIMSON_BRIGHT
+        ACCENT_LAVENDER
     } else {
         STATUS_OK
     };
@@ -445,19 +445,19 @@ fn render_preview_rail(
     }
     y += btn_w + 10.0;
 
-    // 5. Follow AI toggle pill (ON by default — surgical crimson highlight!)
+    // 5. Follow AI toggle pill (ON by default — mauve highlight!)
     let follow_r = UiRect::new(bx, y, btn_w, 46.0);
     hits.register("preview:follow_ai", follow_r, 8);
     let follow_hov = follow_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     let (fill, border, fg) = if state.follow_ai {
         (
             if follow_hov {
-                theme::hex_alpha(0xe0315a, 0.34)
+                theme::hex_alpha(0xcba6f7, 0.34)
             } else {
-                ACCENT_CRIMSON_SOFT
+                ACCENT_SOFT
             },
-            ACCENT_CRIMSON,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_MAUVE,
+            ACCENT_LAVENDER,
         )
     } else if state.follow_ai_paused_by_user {
         (
@@ -725,9 +725,9 @@ fn render_stage_selection_overlay(
         );
         overlay.push_rounded_rect(
             clamped,
-            theme::hex_alpha(0xe0315a, 0.16),
+            theme::hex_alpha(0xcba6f7, 0.16),
             2.0,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
             1.5,
         );
         // Corner brackets
@@ -746,7 +746,7 @@ fn render_stage_selection_overlay(
             ([x1, y1], [x1 - arm, y1]),
             ([x1, y1], [x1, y1 - arm]),
         ] {
-            overlay.push_line(a, b, 2.0, ACCENT_CRIMSON_BRIGHT);
+            overlay.push_line(a, b, 2.0, ACCENT_LAVENDER);
         }
     }
 
@@ -755,9 +755,9 @@ fn render_stage_selection_overlay(
         if r.w > 1.0 && r.h > 1.0 {
             overlay.push_rounded_rect(
                 r,
-                theme::hex_alpha(0xe0315a, 0.06),
+                theme::hex_alpha(0xcba6f7, 0.06),
                 2.0,
-                theme::with_alpha(ACCENT_CRIMSON_BRIGHT, 0.85),
+                theme::with_alpha(ACCENT_LAVENDER, 0.85),
                 1.25,
             );
             let arm = 9.0_f32.min(r.w * 0.35).min(r.h * 0.35);
@@ -775,7 +775,7 @@ fn render_stage_selection_overlay(
                 ([x1, y1], [x1 - arm, y1]),
                 ([x1, y1], [x1, y1 - arm]),
             ] {
-                overlay.push_line(a, b, 2.0, ACCENT_CRIMSON_BRIGHT);
+                overlay.push_line(a, b, 2.0, ACCENT_LAVENDER);
             }
             let label = format!("{} · {}", sel.kind_label, sel.name);
             let style = TextStyle::ui_bold(10.5, TEXT_PRIMARY);
@@ -789,7 +789,7 @@ fn render_stage_selection_overlay(
             };
             let pill_x = r.x.clamp(stage.x + 4.0, (stage.x + stage.w - pill_w - 4.0).max(stage.x + 4.0));
             let pill_r = UiRect::new(pill_x, pill_y, pill_w, pill_h);
-            overlay.push_rounded_rect(pill_r, BG_ELEVATED, 5.0, ACCENT_CRIMSON, 1.0);
+            overlay.push_rounded_rect(pill_r, BG_ELEVATED, 5.0, ACCENT_MAUVE, 1.0);
             text.draw_label(
                 overlay,
                 UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
@@ -803,7 +803,7 @@ fn render_stage_selection_overlay(
         let (tw, _) = text.measure_line(hint, style);
         let w = (tw + 20.0).min(stage.w - 16.0);
         let pill_r = UiRect::new(stage.x + (stage.w - w) * 0.5, stage.y + 10.0, w, 24.0);
-        overlay.push_rounded_rect(pill_r, theme::hex_alpha(0x15151a, 0.88), 12.0, ACCENT_CRIMSON, 1.0);
+        overlay.push_rounded_rect(pill_r, theme::hex_alpha(0x181825, 0.88), 12.0, ACCENT_MAUVE, 1.0);
         text.draw_label(
             overlay,
             UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
@@ -858,7 +858,7 @@ fn render_transport_bar(
         UiRect::new(lx, by, btn_s + 4.0, btn_s),
         if state.is_playing { Icon::Pause } else { Icon::Play },
         if state.is_playing {
-            ButtonTone::Crimson
+            ButtonTone::Accent
         } else {
             ButtonTone::Filled
         },
@@ -925,7 +925,7 @@ fn render_transport_bar(
     let tc_r = UiRect::new(fs_r.x - tc_w - 8.0, bar.y, tc_w, bar.h);
     text.draw_label(ui, tc_r, &tc_text, tc_style);
 
-    // Center crimson scrubber slider: strictly bounded between `lx` and `tc_r.x` with knob clearance
+    // Center mauve scrubber slider: strictly bounded between `lx` and `tc_r.x` with knob clearance
     let slider_avail = tc_r.x - lx - 14.0;
     if slider_avail >= 24.0 {
         let slider_r = UiRect::new(lx, bar.y + (bar.h - 22.0) * 0.5, slider_avail, 22.0);
@@ -1112,8 +1112,8 @@ pub fn render_preview_stage_overlay(
             let mut bg_col = txt
                 .box_color
                 .as_deref()
-                .map(|c| parse_hex_rgba(c, theme::hex_alpha(0x15151a, 0.82)))
-                .unwrap_or_else(|| theme::hex_alpha(0x15151a, 0.82));
+                .map(|c| parse_hex_rgba(c, theme::hex_alpha(0x181825, 0.82)))
+                .unwrap_or_else(|| theme::hex_alpha(0x181825, 0.82));
             bg_col[3] *= 0.85 * clip_op;
             overlay.push_rounded_rect(bg_r, bg_col, 6.0, [0.0; 4], 0.0);
         }
@@ -1137,7 +1137,7 @@ pub fn render_preview_stage_overlay(
 
         // Optional crisp outline stroke (4 cardinal offsets)
         if let Some(out) = &txt.outline {
-            let mut out_col = parse_hex_rgba(&out.color, theme::hex(0x0f0f12));
+            let mut out_col = parse_hex_rgba(&out.color, theme::hex(0x11111b));
             out_col[3] *= clip_op;
             let ow = (out.width as f32 * sy_stage).clamp(1.0, 4.0);
             for (ox, oy) in [(-ow, 0.0), (ow, 0.0), (0.0, -ow), (0.0, ow)] {
@@ -1168,7 +1168,7 @@ pub fn render_preview_stage_overlay(
 
     // Optional safe-area guides (10% action safe, 20% title safe, center crosshair)
     if state.show_guides {
-        let guide_col = theme::hex_alpha(0xff5c82, 0.45);
+        let guide_col = theme::hex_alpha(0xb4befe, 0.45);
         let m1x = stage.w * 0.05;
         let m1y = stage.h * 0.05;
         overlay.push_rounded_rect(
@@ -1184,7 +1184,7 @@ pub fn render_preview_stage_overlay(
             UiRect::new(stage.x + m2x, stage.y + m2y, stage.w - m2x * 2.0, stage.h - m2y * 2.0),
             [0.0; 4],
             0.0,
-            theme::hex_alpha(0x5c7cfa, 0.45),
+            theme::hex_alpha(0x89b4fa, 0.45),
             1.0,
         );
         let cx = stage.x + stage.w * 0.5;
@@ -1206,7 +1206,7 @@ pub fn render_preview_stage_overlay(
             pill_r,
             theme::with_alpha(BG_ELEVATED, 0.94 * a),
             13.0,
-            theme::with_alpha(ACCENT_CRIMSON, 0.85 * a),
+            theme::with_alpha(ACCENT_MAUVE, 0.85 * a),
             1.0,
         );
         text.draw_label(

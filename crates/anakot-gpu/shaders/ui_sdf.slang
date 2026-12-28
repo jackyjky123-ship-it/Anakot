@@ -31,6 +31,7 @@ struct UiPrimitive {
 [[vk::binding(1, 0)]] StructuredBuffer<UiPrimitive> primitives;
 [[vk::binding(0, 1)]] Texture2D<float4> atlas_tex;
 [[vk::binding(1, 1)]] SamplerState atlas_samp;
+[[vk::binding(2, 1)]] SamplerState atlas_linear_samp;
 
 struct VsOut {
     float4 position : SV_Position;
@@ -116,7 +117,10 @@ VsOut vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 [shader("fragment")]
 float4 fs_main(VsOut input) : SV_Target {
     // Sample texture in uniform control flow for strict WGSL/naga compliance.
-    float4 sampled = atlas_tex.Sample(atlas_samp, input.uv);
+    // Glyph masks use nearest-neighbor 1:1 texel sampling; full-color images use
+    // a linear sampler so logos stay smooth at arbitrary UI sizes.
+    float4 sampled_nearest = atlas_tex.Sample(atlas_samp, input.uv);
+    float4 sampled_linear = atlas_tex.Sample(atlas_linear_samp, input.uv);
 
     UiPrimitive prim = primitives[input.instance_idx];
     float2 p = input.screen_px;
@@ -133,6 +137,7 @@ float4 fs_main(VsOut input) : SV_Target {
     float scale = max(globals.viewport_scale.z, 1.0);
     float aa = 0.5 / scale;
     float kind = prim.params.x;
+    float4 sampled = (kind > 2.5 && kind < 3.5 && prim.params.w > 0.5) ? sampled_nearest : sampled_linear;
 
     // 3 (glyph flag): Crisp 1:1 glyph mask — bypass rounded-box SDF outer_a fade completely.
     if (kind > 2.5 && kind < 3.5 && prim.params.w > 0.5) {

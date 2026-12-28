@@ -783,7 +783,7 @@ impl ChatUiState {
         let snap = self.live_snapshot();
         // Add an instant status check-in + a queued follow-up edit.
         let _ = self.submit_text("you done?", None, &anakot_core::create_demo_project().manifest, 0.0, &[]);
-        let _ = self.hybrid.submit_mid_run_message("Add Scene 3 crimson CTA card with 0.5s dissolve", &snap);
+        let _ = self.hybrid.submit_mid_run_message("Add Scene 3 mauve CTA card with 0.5s dissolve", &snap);
         self.composer.set_text("Make Scene 2 punchier...");
     }
 }

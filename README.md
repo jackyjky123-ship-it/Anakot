@@ -3,6 +3,7 @@
 A GPU-native, pure-Rust AI video & motion-graphics editor for Linux (x86_64).
 Built on `wgpu`, Slang shaders, and a fast desktop UI with a timeline, live preview,
 AI co-editor panel, media bin, and a built-in signed-checksum self-updater.
+The interface uses a Catppuccin Mocha purple theme inspired by the Anakot play-mark logo.
 
 ## Download for Linux (x86_64)
 
@@ -30,10 +31,12 @@ cd anakot-v*-linux-x86_64
 ./install-linux.sh
 ```
 
-This installs `~/.local/bin/anakot` and a desktop launcher at
-`~/.local/share/applications/anakot.desktop`. Because `~/.local/bin` is
+This installs `~/.local/bin/anakot`, a desktop launcher at
+`~/.local/share/applications/anakot.desktop`, and the Anakot icon at
+`~/.local/share/icons/hicolor/256x256/apps/anakot.png`. Because `~/.local/bin` is
 user-writable, Anakot's in-app updater can verify SHA-256 checksums and atomically
-replace the binary in place.
+replace the binary in place. The same logo is embedded in the app as the window
+icon and on the Welcome and Studio screens.
 
 Or use the helper script from a checkout:
 
@@ -116,7 +119,7 @@ cargo build --release -p anakot-editor
 Packaging outputs to `dist/`:
 
 - `anakot-linux-x86_64` — portable single-file executable
-- `anakot-v<version>-linux-x86_64.tar.gz` — binary + `install-linux.sh` + README
+- `anakot-v<version>-linux-x86_64.tar.gz` — binary + `install-linux.sh` + app icon + README
 - `SHA256SUMS.txt` — checksums for both artifacts
 - `latest.json` — manifest consumed by the in-app self-updater
 

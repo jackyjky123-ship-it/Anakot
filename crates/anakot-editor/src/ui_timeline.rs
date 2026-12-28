@@ -19,7 +19,7 @@ use anakot_core::{
 };
 use anakot_gpu::{StereoMeterDraw, UiBatchRenderer, UiRect, WaveformDraw, WaveformRenderer};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, ACCENT_CRIMSON_SOFT, BG_CANVAS, BG_ELEVATED,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_FILL,
     TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_HIGH, TRACK_CAPTION, TRACK_CAPTION_FILL, TRACK_OVERLAY,
@@ -163,7 +163,7 @@ pub fn render_timeline(
     // 7. Draggable Horizontal Scrollbar at the bottom of the tracks pane
     render_horizontal_scrollbar(state, hscroll_rect, tracks_rect.w, ui, hits, input);
 
-    // 8. Anakot Surgical Crimson Pentagonal Playhead (drawn on `overlay` above clips & waveforms)
+    // 8. Anakot Surgical Accent Pentagonal Playhead (drawn on `overlay` above clips & waveforms)
     render_playhead(state, ruler_rect, tracks_rect, overlay);
 
     // 9. Right-Edge Vertical Stereo dB Meter (0 to -60 dB)
@@ -259,7 +259,7 @@ fn render_action_bar(
         if compact { "Del" } else { "Delete" },
         None,
         if has_sel {
-            ButtonTone::CrimsonOutline
+            ButtonTone::AccentOutline
         } else {
             ButtonTone::Subtle
         },
@@ -462,7 +462,7 @@ fn render_tracks_and_clips(
                 [gx, tracks_rect.y],
                 [gx, tracks_rect.y + tracks_rect.h],
                 1.0,
-                theme::hex_alpha(0x242430, 0.55),
+                theme::hex_alpha(0x313244, 0.55),
             );
         }
         gt += step_sec;
@@ -497,11 +497,11 @@ fn render_tracks_and_clips(
 
         let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
         let hdr_bg = if is_selected_track {
-            theme::hex(0x232330)
+            theme::hex(0x313244)
         } else if tr.locked {
-            theme::hex(0x16161e)
+            theme::hex(0x11111b)
         } else {
-            theme::hex(0x181820)
+            theme::hex(0x181825)
         };
         ui.push_rect(hdr_r, hdr_bg);
         ui.push_rect(
@@ -512,7 +512,7 @@ fn render_tracks_and_clips(
                 hdr_r.h - 4.0,
             ),
             if is_selected_track {
-                ACCENT_CRIMSON_BRIGHT
+                ACCENT_LAVENDER
             } else {
                 accent
             },
@@ -606,7 +606,7 @@ fn render_tracks_and_clips(
             lock_r,
             if tr.locked { Icon::Lock } else { Icon::Unlock },
             if tr.locked {
-                ButtonTone::CrimsonOutline
+                ButtonTone::AccentOutline
             } else {
                 ButtonTone::Subtle
             },
@@ -679,9 +679,9 @@ fn render_tracks_and_clips(
         ui.push_rect(
             *lane_r,
             if is_locked {
-                theme::hex_alpha(0x121218, 0.92)
+                theme::hex_alpha(0x11111b, 0.92)
             } else {
-                theme::hex_alpha(0x16161d, 0.85)
+                theme::hex_alpha(0x181825, 0.85)
             },
         );
         ui.push_line(
@@ -754,9 +754,9 @@ fn render_tracks_and_clips(
             fill = theme::with_alpha(fill, 0.55);
         }
         let border = if ai_pulse > 0.05 {
-            theme::lerp_color(base_border, ACCENT_CRIMSON_BRIGHT, ai_pulse)
+            theme::lerp_color(base_border, ACCENT_LAVENDER, ai_pulse)
         } else if selected {
-            ACCENT_CRIMSON_BRIGHT
+            ACCENT_LAVENDER
         } else if is_locked {
             BORDER
         } else {
@@ -769,7 +769,7 @@ fn render_tracks_and_clips(
                 clip_r,
                 RADIUS_CLIP,
                 8.0,
-                theme::with_alpha(ACCENT_CRIMSON_BRIGHT, ai_pulse * 0.65),
+                theme::with_alpha(ACCENT_LAVENDER, ai_pulse * 0.65),
             );
         }
 
@@ -785,7 +785,7 @@ fn render_tracks_and_clips(
                     (clip_r.w - 2.0).max(2.0),
                     title_strip_h,
                 ),
-                theme::hex_alpha(0x113d2a, 0.88),
+                theme::hex_alpha(0x274a34, 0.88),
                 [RADIUS_CLIP - 1.0, RADIUS_CLIP - 1.0, 0.0, 0.0],
                 [0.0; 4],
                 0.0,
@@ -860,7 +860,7 @@ fn render_tracks_and_clips(
                 clip_r.x + 7.0,
                 clip_r.y + 6.0,
                 3.0,
-                ACCENT_CRIMSON_BRIGHT,
+                ACCENT_LAVENDER,
                 [0.0; 4],
                 0.0,
             );
@@ -868,7 +868,7 @@ fn render_tracks_and_clips(
                 clip_r.x + clip_r.w - 7.0,
                 clip_r.y + 6.0,
                 3.0,
-                ACCENT_CRIMSON_BRIGHT,
+                ACCENT_LAVENDER,
                 [0.0; 4],
                 0.0,
             );
@@ -1005,13 +1005,13 @@ fn render_tracks_and_clips(
             [input.mouse_pos[0], tracks_rect.y],
             [input.mouse_pos[0], tracks_rect.y + tracks_rect.h],
             1.5,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
         );
         draw_icon(
             overlay,
             Icon::Cut,
             UiRect::new(input.mouse_pos[0] + 4.0, tracks_rect.y + 4.0, 12.0, 12.0),
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
         );
     }
 
@@ -1135,9 +1135,9 @@ fn render_tracks_and_clips(
     if let Some(mr) = state.marquee_rect {
         overlay.push_rounded_rect(
             mr,
-            ACCENT_CRIMSON_SOFT,
+            ACCENT_SOFT,
             3.0,
-            ACCENT_CRIMSON_BRIGHT,
+            ACCENT_LAVENDER,
             1.0,
         );
     }
@@ -1188,7 +1188,7 @@ fn render_horizontal_scrollbar(
     ui.push_rounded_rect(
         thumb_r,
         if dragging {
-            ACCENT_CRIMSON_BRIGHT
+            ACCENT_LAVENDER
         } else if thumb_hov {
             BG_INPUT_HOVER
         } else {
@@ -1196,7 +1196,7 @@ fn render_horizontal_scrollbar(
         },
         3.0,
         if dragging || thumb_hov {
-            ACCENT_CRIMSON
+            ACCENT_MAUVE
         } else {
             BORDER
         },
@@ -1250,12 +1250,12 @@ fn render_playhead(
         return;
     }
 
-    // Vertical Anakot Surgical Crimson playhead beam
+    // Vertical Anakot Surgical Accent playhead beam
     overlay.push_line(
         [px, ruler.y + 11.0],
         [px, tracks.y + tracks.h],
         1.75,
-        ACCENT_CRIMSON,
+        ACCENT_MAUVE,
     );
 
     // Pentagonal playhead cap at top of ruler
@@ -1263,7 +1263,7 @@ fn render_playhead(
     let top_y = ruler.y + 3.0;
     overlay.push_rounded_rect_radii(
         UiRect::new(px - head_w * 0.5, top_y, head_w, 8.0),
-        ACCENT_CRIMSON_BRIGHT,
+        ACCENT_LAVENDER,
         [3.0, 3.0, 1.0, 1.0],
         [0.0; 4],
         0.0,
@@ -1272,7 +1272,7 @@ fn render_playhead(
         let t = i as f32 / 4.0;
         let half = (head_w * 0.5) * (1.0 - t);
         let y = top_y + 8.0 + t * 5.0;
-        overlay.push_line([px - half, y], [px + half, y], 1.6, ACCENT_CRIMSON_BRIGHT);
+        overlay.push_line([px - half, y], [px + half, y], 1.6, ACCENT_LAVENDER);
     }
 }
 

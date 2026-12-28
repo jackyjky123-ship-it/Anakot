@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build and package portable Linux x86_64 release artifacts for Anakot Native:
 #   - dist/anakot-linux-x86_64
-#   - dist/anakot-v<ver>-linux-x86_64.tar.gz (contains anakot, install-linux.sh, README-LINUX.txt)
+#   - dist/anakot-v<ver>-linux-x86_64.tar.gz (contains anakot, install-linux.sh, anakot-logo-256.png, README-LINUX.txt)
 #   - dist/SHA256SUMS.txt
 #   - dist/latest.json (schema consumed by crates/anakot-updater)
 
@@ -112,7 +112,7 @@ if [[ -n "$NOTES_FILE" ]]; then
 elif [[ -n "$NOTES_OVERRIDE" ]]; then
     RELEASE_NOTES="$NOTES_OVERRIDE"
 else
-    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — GPU-native AI video editor with Welcome/Recent Projects launcher, preview-stage Select Object AI tool, native GTK3 file/folder import, relocated preview tool rail, and safe in-app self-updater."
+    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — Catppuccin Mocha purple rebrand with the new Anakot play-mark logo, GPU-native AI video editor with Welcome/Recent Projects launcher, preview-stage Select Object AI tool, native GTK3 file/folder import, relocated preview tool rail, and safe in-app self-updater."
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
@@ -154,6 +154,8 @@ cp "$STANDALONE_OUT" "$PKG_DIR/anakot"
 chmod 0755 "$PKG_DIR/anakot"
 cp "$REPO_ROOT/scripts/install-linux.sh" "$PKG_DIR/install-linux.sh"
 chmod 0755 "$PKG_DIR/install-linux.sh"
+cp "$REPO_ROOT/assets/branding/anakot-logo-256.png" "$PKG_DIR/anakot-logo-256.png"
+chmod 0644 "$PKG_DIR/anakot-logo-256.png"
 
 cat > "$PKG_DIR/README-LINUX.txt" <<EOF
 Anakot Native ${TAG} (Linux x86_64)
@@ -172,7 +174,8 @@ Run:
   ./install-linux.sh
 
 This installs Anakot to ~/.local/bin/anakot (no sudo needed) and adds an
-application launcher at ~/.local/share/applications/anakot.desktop.
+application launcher at ~/.local/share/applications/anakot.desktop plus the
+Anakot app icon under ~/.local/share/icons/hicolor/256x256/apps/anakot.png.
 Because ~/.local/bin is user-writable, Anakot's in-app self-updater can
 verify SHA-256 checksums and atomically upgrade itself in place.
 

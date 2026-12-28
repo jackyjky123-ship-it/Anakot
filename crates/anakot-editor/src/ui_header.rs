@@ -1,14 +1,14 @@
 //! Top 40px minimal studio header bar:
 //! - Left: pane visibility toggles (Inspector Ctrl+1, Timeline Ctrl+2, AI Co-Editor Ctrl+3)
 //! - Center: click-to-rename project title
-//! - Right: subtle `Update vX.Y.Z` pill (when available), live pulsing crimson AI dot,
+//! - Right: subtle `Update vX.Y.Z` pill (when available), live pulsing mauve AI dot,
 //!   Export (Ctrl+E), and Menu dropdown (Check for Updates / Shortcuts / Export).
 
 use crate::state::EditorState;
 use crate::ui_updater;
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, ACCENT_CRIMSON_BRIGHT, BG_ELEVATED, BG_PANEL, BG_WINDOW, BORDER,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, BG_ELEVATED, BG_PANEL, BG_WINDOW, BORDER,
     BORDER_SUBTLE, RADIUS_CONTROL, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use anakot_ui::{
@@ -116,6 +116,7 @@ pub fn render_header_menu_popover(
     consumed
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_header(
     state: &mut EditorState,
     rect: UiRect,
@@ -123,6 +124,7 @@ pub fn render_header(
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
+    brand_logo_uv: Option<[f32; 4]>,
 ) {
     ui.push_rect(rect, BG_WINDOW);
     ui.push_line(
@@ -132,10 +134,19 @@ pub fn render_header(
         BORDER_SUBTLE,
     );
 
-    // Left pane toggles: Inspector (Ctrl+1), Timeline (Ctrl+2), AI Co-Editor (Ctrl+3)
+    // Left brand mark + pane toggles: Inspector (Ctrl+1), Timeline (Ctrl+2), AI Co-Editor (Ctrl+3)
     let btn_size = 28.0;
     let btn_y = rect.y + (rect.h - btn_size) * 0.5;
-    let mut lx = rect.x + 10.0;
+    let logo_size = 24.0;
+    let logo_rect = UiRect::new(
+        rect.x + 9.0,
+        rect.y + (rect.h - logo_size) * 0.5,
+        logo_size,
+        logo_size,
+    );
+    crate::branding::draw_logo(ui, logo_rect, brand_logo_uv);
+    hits.register("header:brand", logo_rect, 8);
+    let mut lx = logo_rect.x + logo_rect.w + 8.0;
 
     let insp_tone = if state.layout_cfg.show_inspector {
         ButtonTone::Active
@@ -180,7 +191,7 @@ pub fn render_header(
     lx += btn_size + 6.0;
 
     let ai_tone = if state.layout_cfg.show_ai_panel {
-        ButtonTone::CrimsonOutline
+        ButtonTone::AccentOutline
     } else {
         ButtonTone::Subtle
     };
@@ -292,7 +303,7 @@ pub fn render_header(
         UiRect::new(rx, btn_y, btn_size, btn_size),
         Icon::Export,
         if state.show_export_modal {
-            ButtonTone::Crimson
+            ButtonTone::Accent
         } else {
             ButtonTone::Subtle
         },
@@ -305,7 +316,7 @@ pub fn render_header(
         state.show_header_menu = false;
     }
 
-    // Live AI status pill with pulsing crimson dot
+    // Live AI status pill with pulsing mauve dot
     let ai_working = state.chat.is_working();
     let status_label = if ai_working { "AI Working" } else { "AI Ready" };
     let pill_w = if ai_working { 92.0 } else { 78.0 };
@@ -319,9 +330,9 @@ pub fn render_header(
 
     let (pill_bg, pill_border, label_col) = if ai_working {
         (
-            theme::ACCENT_CRIMSON_SOFT,
-            ACCENT_CRIMSON,
-            ACCENT_CRIMSON_BRIGHT,
+            theme::ACCENT_SOFT,
+            ACCENT_MAUVE,
+            ACCENT_LAVENDER,
         )
     } else {
         (BG_ELEVATED, BORDER_SUBTLE, TEXT_SECONDARY)
@@ -336,11 +347,11 @@ pub fn render_header(
             dot_cx,
             dot_cy,
             4.0 + pulse * 3.0,
-            theme::with_alpha(ACCENT_CRIMSON_BRIGHT, 0.35 * (1.0 - pulse * 0.5)),
+            theme::with_alpha(ACCENT_LAVENDER, 0.35 * (1.0 - pulse * 0.5)),
             [0.0; 4],
             0.0,
         );
-        ui.push_circle(dot_cx, dot_cy, 3.6, ACCENT_CRIMSON_BRIGHT, [0.0; 4], 0.0);
+        ui.push_circle(dot_cx, dot_cy, 3.6, ACCENT_LAVENDER, [0.0; 4], 0.0);
     } else {
         ui.push_circle(
             dot_cx,

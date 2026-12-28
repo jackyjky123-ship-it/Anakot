@@ -202,6 +202,7 @@ impl ApplicationHandler for AnakotApp {
         }
         let attrs = WindowAttributes::default()
             .with_title("Anakot Studio — Pure-Rust GPU NLE")
+            .with_window_icon(crate::branding::window_icon())
             .with_inner_size(LogicalSize::new(
                 self.initial_size.0 as f64,
                 self.initial_size.1 as f64,

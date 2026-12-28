@@ -148,6 +148,12 @@ impl UiBatchRenderer {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
 
@@ -219,7 +225,15 @@ impl UiBatchRenderer {
         });
 
         let (atlas_texture, atlas_bind_group) =
-            Self::create_atlas(ctx, &atlas_bind_group_layout, &atlas_sampler, 1, 1, &[255, 255, 255, 255]);
+            Self::create_atlas(
+                ctx,
+                &atlas_bind_group_layout,
+                &atlas_sampler,
+                &linear_sampler,
+                1,
+                1,
+                &[255, 255, 255, 255],
+            );
 
         Self {
             pipeline,
@@ -271,10 +285,12 @@ impl UiBatchRenderer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_atlas(
         ctx: &GpuContext,
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
+        linear_sampler: &wgpu::Sampler,
         width: u32,
         height: u32,
         rgba: &[u8],
@@ -329,6 +345,10 @@ impl UiBatchRenderer {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(linear_sampler),
+                },
             ],
         });
         (texture, bind_group)
@@ -341,6 +361,7 @@ impl UiBatchRenderer {
                 ctx,
                 &self.atlas_bind_group_layout,
                 &self.atlas_sampler,
+                &self.linear_sampler,
                 width,
                 height,
                 rgba,
@@ -625,6 +646,10 @@ impl UiBatchRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
                 },
             ],

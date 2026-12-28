@@ -10,6 +10,8 @@ BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 APP_DIR="$DATA_DIR/applications"
 DESKTOP_FILE="$APP_DIR/anakot.desktop"
+ICON_DIR="$DATA_DIR/icons/hicolor/256x256/apps"
+ICON_FILE="$ICON_DIR/anakot.png"
 BINARY_SOURCE=""
 INSTALL_DESKTOP=1
 UNINSTALL=0
@@ -26,7 +28,7 @@ Options:
                        or target/release/anakot.
   --prefix-bin <dir>   Target bin directory (default: ~/.local/bin).
   --no-desktop         Skip installing the ~/.local/share/applications/anakot.desktop launcher.
-  --uninstall          Remove the installed Anakot binary and desktop launcher.
+  --uninstall          Remove the installed Anakot binary, desktop launcher, and app icon.
   -h, --help           Show this help message.
 EOF
 }
@@ -66,8 +68,8 @@ done
 TARGET_BIN="$BIN_DIR/anakot"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
-    rm -f "$TARGET_BIN" "$DESKTOP_FILE"
-    echo "Removed Anakot from $TARGET_BIN and $DESKTOP_FILE."
+    rm -f "$TARGET_BIN" "$DESKTOP_FILE" "$ICON_FILE"
+    echo "Removed Anakot from $TARGET_BIN, $DESKTOP_FILE, and $ICON_FILE."
     exit 0
 fi
 
@@ -125,6 +127,27 @@ escape_desktop_exec_arg() {
 
 if [[ "$INSTALL_DESKTOP" -eq 1 ]]; then
     mkdir -p "$APP_DIR"
+    ICON_SOURCE=""
+    for candidate in \
+        "$SCRIPT_DIR/anakot-logo-256.png" \
+        "$SCRIPT_DIR/anakot.png" \
+        "$SCRIPT_DIR/assets/branding/anakot-logo-256.png" \
+        "$SCRIPT_DIR/../assets/branding/anakot-logo-256.png"
+    do
+        if [[ -f "$candidate" ]]; then
+            ICON_SOURCE="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$ICON_SOURCE" ]]; then
+        mkdir -p "$ICON_DIR"
+        cp "$ICON_SOURCE" "$ICON_FILE"
+        chmod 0644 "$ICON_FILE"
+        DESKTOP_ICON="Icon=anakot"
+        echo "Installed app icon -> $ICON_FILE"
+    else
+        DESKTOP_ICON="Icon=applications-multimedia"
+    fi
     EXEC_QUOTED="$(escape_desktop_exec_arg "$TARGET_BIN")"
     cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
@@ -134,12 +157,17 @@ GenericName=AI Video Editor
 Comment=GPU-native AI video & motion graphics editor
 Exec=${EXEC_QUOTED} %U
 Terminal=false
+${DESKTOP_ICON}
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true
+StartupWMClass=anakot
 EOF
     chmod 0644 "$DESKTOP_FILE"
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t "$DATA_DIR/icons/hicolor" >/dev/null 2>&1 || true
     fi
     echo "Installed desktop launcher -> $DESKTOP_FILE"
 fi

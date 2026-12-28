@@ -7,6 +7,7 @@
 //!   anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming]
 
 mod app;
+mod branding;
 mod chat;
 mod renderer;
 mod state;
@@ -236,6 +237,7 @@ mod tests {
 
         // Verify key interactive hit targets registered
         for key in [
+            "header:brand",
             "header:toggle_inspector",
             "header:toggle_timeline",
             "header:toggle_ai",
@@ -1134,7 +1136,7 @@ mod tests {
         state.manifest.clips[0].text = Some(anakot_core::TextStripData {
             text: "Standalone Styled Caption".into(),
             size: 56.0,
-            color: "#e0315a".into(),
+            color: "#cba6f7".into(),
             align: anakot_core::TextAlign::Left,
             valign: None,
             wrap_width: None,

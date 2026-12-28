@@ -6,7 +6,7 @@ use crate::state::{ActiveDrag, EditorState};
 use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater, ui_welcome};
 use anakot_gpu::{GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer};
 use anakot_ui::theme::{
-    self, ACCENT_CRIMSON, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
+    self, ACCENT_MAUVE, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
     RADIUS_CONTROL, STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use anakot_ui::{
@@ -78,6 +78,13 @@ impl StudioRenderer {
         self.waveform
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
 
+        // Pack (or re-pack after an atlas reset) the embedded brand logo into
+        // the shared UI atlas so every screen can draw it as a crisp textured quad.
+        let brand_logo_uv = crate::branding::logo_rgba().and_then(|(w, h, rgba)| {
+            self.text
+                .register_rgba_image("anakot-brand-logo", w, h, rgba)
+        });
+
         // Welcome / Recent Projects launcher: full-window screen before Studio editor.
         if state.welcome_active {
             let t = state.time_sec;
@@ -88,6 +95,7 @@ impl StudioRenderer {
                 &mut self.text,
                 &mut self.hits,
                 input,
+                brand_logo_uv,
                 t,
             );
             self.text
@@ -180,6 +188,7 @@ impl StudioRenderer {
             &mut self.text,
             &mut self.hits,
             panel_input,
+            brand_logo_uv,
         );
 
         // 2. Left Contextual Inspector / Media Bin
@@ -333,9 +342,9 @@ impl StudioRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.06,
-                            g: 0.06,
-                            b: 0.08,
+                            r: 0.0667,
+                            g: 0.0667,
+                            b: 0.1059,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -580,7 +589,7 @@ fn render_export_modal(
             "Start Export"
         },
         Some(Icon::Export),
-        ButtonTone::Crimson,
+        ButtonTone::Accent,
         RADIUS_CONTROL,
         60,
     )
@@ -657,7 +666,7 @@ fn render_shortcuts_modal(
             overlay,
             UiRect::new(row.x + 8.0, row.y, 124.0, row.h),
             keys,
-            TextStyle::mono(11.0, ACCENT_CRIMSON),
+            TextStyle::mono(11.0, ACCENT_MAUVE),
         );
         text.draw_label(
             overlay,

@@ -1,15 +1,33 @@
 ---
 name: cutcode-video-editor
-description: Edit footage, audio, voiceovers (zero-leak Gemini TTS), captions, and Canvas2D motion graphics in a live anakot project (project.json + motion/*.ts). Use for cutting, trimming, pacing, AI voiceovers, captions, titles, B-roll, lower thirds, keyframes, template selection, reference-video matching, learned skills, or other timeline edits.
-version: 2.2.0
+description: Edit footage, audio, voiceovers (zero-leak Gemini TTS), captions, and native declarative JSON Motion Scenes (motion/*.motion.json) in a live Anakot Native project (project.json + motion/*.motion.json). Enforces incremental per-scene atomic commits for real-time timeline and Follow-AI GPU preview streaming.
+version: 3.0.0
 ---
 
-# anakot — Professional Video Editing & Motion Skill
+# Anakot Native — Professional Video Editing & Motion Scene Skill
 
-You are editing a live, file-driven **anakot** project: the studio watches the
-folder and updates the preview as you work. Source of truth is `project.json`
-(timeline manifest) + `motion/*.ts` (Canvas2D modules). **Act on the files**;
-report exactly what changed.
+You are editing a live, file-driven **Anakot Native** (pure-Rust `wgpu` + Slang)
+project. The studio watches this folder in real time, hot-reloads modified
+`motion/*.motion.json` scenes directly onto the 60fps GPU stage, and streams
+newly committed clips onto the timeline immediately in **Follow AI** mode.
+
+**Act on the files**; report concisely what changed.
+
+## Non-Negotiable Incremental Per-Scene Commit Workflow
+
+When authoring multi-scene edits or motion graphics, **NEVER batch all scenes
+until the end**. Commit **one scene at a time**, atomically:
+
+1. **Scene 1**: Write `motion/scene-1.motion.json` -> atomically update
+   `project.json` (temp sibling + rename) adding Scene 1's clip so Scene 1
+   immediately materializes on the timeline and previews live in Follow-AI mode.
+2. **Scene 2**: Write `motion/scene-2.motion.json` -> atomically update
+   `project.json` adding Scene 2's clip.
+3. **Scene N**: Repeat per scene until all scenes are committed.
+
+This guarantees the user sees live visual progress scene-by-scene without waiting
+for the entire run to finish, and ensures that if the user clicks **Steer Now**
+mid-run, all previously completed scenes are safely preserved on disk.
 
 ## Workflow & shared continuity
 
@@ -19,187 +37,158 @@ report exactly what changed.
    `## Learned Skills & Templates`, `## Reference Video Blueprint`,
    `## Voiceover / Gemini TTS`) and `.ai-editor/CONVERSATION.md`.
 2. **Continue across providers.** Shared history in `.ai-editor/CONVERSATION.md`
-   may span Claude, Codex, Antigravity, and OpenCode—continue the prior plan
-   and decisions unless the user redirects (no provider-native resume flags
-   required).
+   may span Claude, Codex, Antigravity, and OpenCode—continue prior editorial
+   decisions unless the user redirects.
 3. **Target selected objects & inspect images.** When `## Selected Object` is
-   present, treat vague references ("this", "it", "this object") as targeting
-   that exact clip id. When `## Attached Images` lists `.ai-editor/attachments/*`,
-   inspect those files directly via file/image tools—never guess from filenames.
-4. **Edit atomically & fast.** Read only the target `project.json` / `motion/*.ts`
-   files; preserve ids and unrelated edits. Batch edits in parallel; write
-   `project.json` atomically (temp sibling + rename) and `motion/*.ts` directly.
-5. **Never launch the app or headless browsers.** Saving files updates the live
-   studio preview automatically. Never run `"$ANAKOT_CLI_BIN"` except with
-   `--tts-cli`, never spin up Chrome/Playwright screenshot scripts, and stay
-   inside the project folder.
-6. **Quick validate & report.** Check JSON/syntax (`references/troubleshooting.md`),
-   then concisely report files changed, clip ids/timestamps, templates used,
-   any staged learned-skill proposal, and preview/export approximations.
+   present, vague references ("this", "it", "this clip") target that clip id.
+   When `## Attached Images` lists `.ai-editor/attachments/*`, inspect those
+   files directly.
+4. **Never launch the GUI app or headless browsers.** Saving files updates the
+   live `wgpu` studio preview automatically. Never run `"$ANAKOT_CLI_BIN"`
+   except with `--tts-cli`.
 
-## Editorial preferences & first-time onboarding
+## Native Declarative JSON Motion Scene Schema (`motion/*.motion.json`)
 
-- Check `## Editorial Preferences` in `CONTEXT.md`. Obey `videoFormat` (`16:9` →
-  1920×1080, `9:16` → 1080×1920) for canvas sizing, pacing, safe margins, and
-  template `aspectRatios`.
-- Obey `voiceoverMode`: `tts` → generate narration via zero-leak
-  `"$ANAKOT_CLI_BIN" --tts-cli`; `user` → do **not** generate AI TTS, leave
-  voiceover tracks and spacing to the user's own recordings.
-- On first footage drop or first editing prompt when preferences are incomplete,
-  ask for video format (`16:9` vs `9:16`) and voiceover choice (generated TTS vs
-  user voiceover) via a `cutcode-question` block unless already specified.
+Every motion graphic clip on a `video` track points to a self-contained JSON
+scene via `"motionScene": "motion/scene-1.motion.json"` and
+`"stripType": "motion"`.
 
-## Editorial craft rules
+```json
+{
+  "version": "1.0",
+  "id": "scene-1-hook",
+  "name": "Scene 1 · Hook",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 4.0,
+  "background": "#141720",
+  "layers": [
+    {
+      "id": "bg-grad",
+      "kind": "gradient",
+      "startTime": 0.0,
+      "x": 0, "y": 0, "width": 1920, "height": 1080,
+      "gradient": {
+        "startColor": "#111b2e",
+        "endColor": "#19191f",
+        "angleDeg": 135
+      }
+    },
+    {
+      "id": "card",
+      "kind": "rounded_rect",
+      "startTime": 0.1,
+      "x": 200, "y": 320, "width": 1520, "height": 420,
+      "cornerRadius": 24,
+      "fill": "#1e2330ee",
+      "stroke": { "color": "#3584e4", "width": 2.5 },
+      "keyframes": {
+        "y": [
+          { "id": "k1", "time": 0.0, "value": 400, "easing": "linear" },
+          { "id": "k2", "time": 0.55, "value": 320, "easing": "spring" }
+        ],
+        "opacity": [
+          { "id": "o1", "time": 0.0, "value": 0.0, "easing": "linear" },
+          { "id": "o2", "time": 0.35, "value": 1.0, "easing": "easeOut" }
+        ]
+      }
+    },
+    {
+      "id": "headline",
+      "kind": "text",
+      "startTime": 0.2,
+      "x": 260, "y": 420, "width": 1400, "height": 120,
+      "text": {
+        "content": "Fast, Pure-Rust Video Editing",
+        "fontSize": 76,
+        "color": "#f2f2f4",
+        "fontWeight": 800,
+        "align": "left",
+        "lineHeight": 1.15
+      }
+    }
+  ]
+}
+```
 
-- **Hook in the first 3 seconds.** Open on motion, a strong visual, or the sharpest line—never a slow fade, countdown, or dead air.
-- **Cut dead air and filler.** Remove pauses, false starts, "um/uh", repeated takes, and setup that delays the point; keep speech rhythmic.
-- **Use J-cuts and L-cuts.** Offset audio 0.2–0.5s ahead (J-cut) or behind (L-cut) video cuts so scenes flow instead of stopping at each splice.
-- **B-roll rhythm every 3–5s.** Change the visual during narration with cutaways, punch-ins, graphics, or reactions; cover jump cuts with B-roll.
-- **Clean, readable typography.** Keep titles, captions, and lower thirds in title-safe margins (1920×1080: ≥80px sides, ≥100px top/bottom); use high contrast, bold weights, short lines, legible sizes; never clip text.
-- **Balance voice and music.** Dialogue/VO is primary; duck or lower music under speech (roughly 0.15–0.30 clip volume or split around lines), with short audio fades to avoid clicks.
-- **Tasteful cuts over gimmicks.** Prefer clean hard cuts and a few motivated dissolves/wipes; never stack transitions or flashy motion on every clip.
-- **Fast long-footage rough cuts (>2 min):** Follow `references/long-video-rough-cut.md` — run ONE keyframe-only scan (`ffmpeg -skip_frame nokey` into 2–4 small contact sheets) + `silencedetect`, read at most 8 images total, and NEVER run full-video `cv2.VideoCapture` loops or OCR/pip installs.
-- **Cut on action and beats.** Match cuts to movement, gestures, or beats; vary pacing (fast hook, breathing room, clean ending).
+Supported `layer.kind` values:
+- `"rect"` — crisp solid rectangle (`fill`, optional `stroke`)
+- `"rounded_rect"` — antialiased SDF rounded rectangle (`cornerRadius`, `fill`, `stroke`)
+- `"circle"` — antialiased SDF disc/ellipse (`fill`, `stroke`)
+- `"gradient"` — linear gradient quad (`gradient: { startColor, endColor, angleDeg }`, `cornerRadius`)
+- `"text"` — crisp GPU-rendered typography (`text: { content, fontSize, color, fontWeight, align, lineHeight }`)
+- `"image"` — project-relative image layer (`imagePath`, `cornerRadius`)
+- `"shader_quad"` — procedural Slang GPU effect (`shader: { effect: "radial_glow" | "grid" | "vignette", params: [f32; 4], colorA, colorB }`)
 
-## Voiceover generation (zero-leak Gemini TTS)
-
-- **Zero-leak rule:** NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, or pass `--api-key`. Keys stay isolated inside the binary.
-- Check `Configured: yes/no` in `CONTEXT.md` (or run `"$ANAKOT_CLI_BIN" --tts-cli --status`). If unconfigured, ask the user to save their Gemini API key in Voice → Speech settings and retry.
-- When `voiceoverMode` allows TTS, clean narration text, use UTF-8 `--text-file` for long or Khmer scripts, run `"$ANAKOT_CLI_BIN" --tts-cli --project-root .`, then place `relativePath`, `durationSec`, and `waveformPeaks` on an unlocked `voice` track (`stripType: "sound"`, subtle `fadeIn`/`fadeOut`). Synthesize first so captions/B-roll align to real `durationSec` (`references/voiceover-tts.md`).
-
-## Motion template selection
-
-1. Check `## Available Templates` in `.ai-editor/CONTEXT.md` for `id`, `category`,
-   `tags`, `aspectRatios`, `defaultDuration`, `modulePath`, `propSchema`, and
-   `previewThumbnail`.
-2. Pick the template matching **category/purpose**, **aspect ratio** (16:9,
-   9:16, 1:1, …), and **duration**; insert a `motion_gfx` clip with
-   `motionModule: "motion/<id>.ts"` and `props` from `propSchema` defaults.
-3. If none fits, create `motion/<unique-id>.ts` exporting `render` and register
-   a `TemplateMeta` in `project.json.templates[]` (`references/templates-and-export.md`).
-
-## Learned skills & reusable templates
-
-- Consult `## Learned Skills & Templates` in `CONTEXT.md` and
-  `.ai-editor/skills/learned/INDEX.md` before inventing new workflows or styles.
-- After completing a reusable video or motion task, stage a proposal JSON ONLY
-  under `.ai-editor/skills/learned/pending/<runId>-<slug>.json` (using
-  `$ANAKOT_RUN_ID`). Never overwrite active files under
-  `.ai-editor/skills/learned/`; pending items are not active until accepted.
-- Ask the user in your final reply whether to save the staged workflow/template
-  as a reusable skill (`references/learned-skills.md`).
-
-## Reference video reverse-engineering
-
-When `.ai-editor/CONTEXT.md` includes `## Reference Video Blueprint`, inspect
-the actual `.ai-editor/reference_frames/` JPEGs (never guess from filenames) and
-analyze: **shot timing & rhythm** (3s hook, hard cuts vs dissolves), **pacing &
-energy** (B-roll rhythm, beat sync), **layout & framing** (title-safe text,
-captions), **palette & lighting**, **typography & graphics**, and **audio vibe**.
-Rebuild the style as editable timeline clips and `motion/*.ts` modules—never
-copy watermarks, faces, logos, or brand assets.
+Supported keyframe properties on layers (`layer.keyframes`):
+- `"x"`, `"y"`, `"width"`, `"height"`, `"scale"`, `"scaleX"`, `"scaleY"`, `"rotation"` (degrees), `"opacity"`, `"cornerRadius"`, `"param0"`..`"param3"`.
+- Supported easings: `"linear"`, `"easeIn"`, `"easeOut"`, `"easeInOut"`, `"spring"`, or `{"cubicBezier":{"x1":0.2,"y1":0.0,"x2":0.2,"y2":1.0}}`.
 
 ## `project.json` quick schema
 
 ```json
 {
-  "version": "1.0.0", "id": "proj_...", "name": "My Video",
+  "version": "2.0.0", "id": "proj_...", "name": "My Video",
   "rootDir": "/absolute/path/to/project", "width": 1920, "height": 1080, "fps": 30,
   "tracks": [
-    { "id": "track-motion", "kind": "motion_gfx", "name": "Motion GFX", "muted": false, "hidden": false, "locked": false, "order": 0, "channel": 4 },
-    { "id": "track-bcut", "kind": "b_cut", "name": "B-Cut", "muted": false, "hidden": false, "locked": false, "order": 1, "channel": 3 },
-    { "id": "track-acut", "kind": "a_cut", "name": "A-Cut", "muted": false, "hidden": false, "locked": false, "order": 2, "channel": 2 },
-    { "id": "track-voice", "kind": "voice", "name": "Voice", "muted": false, "hidden": false, "locked": false, "order": 3, "channel": 1 }
+    { "id": "track-v2", "kind": "video", "name": "V2", "muted": false, "hidden": false, "locked": false, "order": 0, "channel": 4 },
+    { "id": "track-v1", "kind": "video", "name": "V1", "muted": false, "hidden": false, "locked": false, "order": 1, "channel": 3 },
+    { "id": "track-a1", "kind": "audio", "name": "A1", "muted": false, "hidden": false, "locked": false, "order": 2, "channel": 2 }
   ],
   "clips": [
-    { "id": "clip-intro", "trackId": "track-acut", "kind": "a_cut", "stripType": "movie", "name": "Intro A-Roll",
-      "timelineStart": 0, "duration": 5, "sourcePath": "assets/a-cut/intro.mp4", "sourceIn": 1.5,
-      "sourceDuration": 12, "volume": 1,
-      "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 } }
+    {
+      "id": "clip-scene-1", "trackId": "track-v2", "kind": "video", "stripType": "motion",
+      "name": "Scene 1 · Hook", "timelineStart": 0, "duration": 4.0,
+      "motionScene": "motion/scene-1.motion.json",
+      "introTransition": { "kind": "fade", "placement": "intro", "duration": 0.4, "easing": "easeOut" },
+      "outroTransition": { "kind": "dissolve", "placement": "outro", "duration": 0.4, "easing": "easeInOut" },
+      "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 }
+    }
   ],
-  "markers": [{ "id": "marker-1", "name": "Beat", "time": 3.2, "color": "#F59E0B" }],
-  "templates": [], "createdAt": "...", "updatedAt": "..."
+  "markers": [{ "id": "marker-1", "name": "Hook", "time": 1.5, "color": "#3584e4" }]
 }
 ```
 
-Hard schema rules:
-- Use exact **camelCase** keys (`rootDir`, `timelineStart`, `sourcePath`, `sourceIn`, `sourceDuration`, `motionModule`, `fadeIn`, `fadeOut`, `keyframes`, `stripType`, `blendMode`, `colorTag`, `flipX`, `flipY`, `propSchema`, `defaultDuration`, `modulePath`, `defaultValue`).
-- Tracks are 1-based sequencer channels (`channel >= 1`; higher `channel` composites on top). `track.kind` is presentation only: `motion_gfx`, `b_cut`, `a_cut`, `voice`, or `channel`.
-- Every `clip.trackId` references an existing track; all ids are unique (including nested `metaClips`). Keep `rootDir` on the project folder; never edit locked clips/tracks unless asked.
-- `timelineStart >= 0`, `duration > 0` (min 0.05s), `fps > 0`. Times are seconds; keyframe `time` and motion `state.time` are clip-local (0 = clip start).
-- Clip fields: `sourcePath`/`sourceIn`/`sourceDuration`, `motionModule`/`props`, `volume`/`muted`/`fadeIn`/`fadeOut`, `transform`, `keyframes`, optional `stripType`, `blendMode`, `effect`, `text`, `modifiers`, `crop`, `flipX`/`flipY`, `filter`, `saturation`, `multiply`, `color`, `colorTag`, `locked`, `notes`, plus extended `metaClips`, `connectedGroupId`, `reverseFrames`, `pan`, `showWaveform`, `soundOffset`, `holdStart`/`holdEnd`, `colorWidth`/`colorHeight`, `multiplyAlpha`, `strobe`.
-- Root supports `markers[]`, `previewRange` (`{ enabled, start, end }`), and `colorManagement` (`{ viewTransform, exposure, gamma }`). Details: `references/sequencer-and-effects.md`.
+Track kinds: `"video"`, `"audio"`, `"caption"`, `"comment"` (legacy `"motion_gfx"`, `"a_cut"`, `"b_cut"`, `"voice"` aliases remain accepted).
+Native transition kinds: `"fade"`, `"dissolve"`, `"slide_left"`, `"slide_right"`, `"slide_up"`, `"slide_down"`, `"zoom_in"`, `"zoom_out"`, `"wipe_left"`, `"wipe_right"`, `"wipe_up"`, `"wipe_down"`.
 
-## Motion graphics & keyframes essentials
+## Editorial craft rules
 
-```ts
-export function render(ctx: CanvasRenderingContext2D, state: {
-  width: number; height: number; time: number; duration: number;
-  progress: number; props: Record<string, string | number | boolean>;
-}): void {
-  ctx.save(); // deterministic Canvas2D from state.progress/time/props
-  ctx.restore();
-}
-```
+- **Hook in the first 3 seconds.** Open on motion, contrast, or the sharpest line—never dead air.
+- **Cut dead air and filler.** Keep speech rhythmic; use J-cuts and L-cuts (0.2–0.5s audio lead/lag).
+- **B-roll rhythm every 3–5s.** Change visuals frequently to sustain momentum.
+- **Title-safe margins.** Keep typography inside safe margins (1920×1080: >=80px sides, >=100px top/bottom) with bold contrast.
+- **Balance voice and music.** Duck music under narration (~0.15–0.30) with short audio fades.
+- **Tasteful cuts.** Prefer clean cuts and purposeful transitions over gimmicks.
 
-- Export a **named `render`** function; a missing export or thrown error shows
-  a red `MOTION ERROR` badge. No imports, `require`, React, DOM, network,
-  `Math.random()`, or `Date.now`; draw in full project coordinates (`0..width`,
-  `0..height`), restore `ctx`, and read props with safe defaults.
-- Keyframes live under `clip.keyframes` (`x`, `y`, `scale`, `rotation`,
-  `opacity`, `volume`, `prop.<key>`), sorted by clip-local `time`, easings
-  `linear`, `easeIn`, `easeOut`, `easeInOut`, `spring` (`references/keyframes.md`).
+## Voiceover generation (zero-leak Gemini TTS)
+
+- **Zero-leak rule:** NEVER read `~/.config/anakot/secrets.json`, inspect `GEMINI_API_KEY`, or pass `--api-key`.
+- Check `## Voiceover / Gemini TTS` in `CONTEXT.md` (or run `"$ANAKOT_CLI_BIN" --tts-cli --status`).
+- Synthesize via `"$ANAKOT_CLI_BIN" --tts-cli --project-root .` (use `--text-file` for long/Khmer scripts), then place the returned `relativePath`, `durationSec`, and `waveformPeaks` onto an unlocked `audio` track (`stripType: "sound"`). See `references/voiceover-tts.md`.
 
 ## Reference library
 
 | Task | Reference |
 | :--- | :--- |
-| Channels, strip types, effects/transitions, blend modes, all 8 modifiers, meta strips, extended fields, scene settings, markers | `references/sequencer-and-effects.md` |
-| Long-video rough cuts (>2 min): fast keyframe-only scan, 2–4 contact sheets, no-OCR/no-OpenCV-loop speed budget, story-arc assembly | `references/long-video-rough-cut.md` |
-| Cut/trim/split/ripple/layer footage, J/L cuts, B-roll, audio, captions, transitions, reference matching | `references/footage-editing.md` |
-| Canvas2D motion modules, helpers, lower thirds, counters, callouts | `references/motion-graphics.md` |
-| Transform/prop/volume keyframes, easings, timing patterns, split/trim remapping | `references/keyframes.md` |
-| Built-in/custom templates, `TemplateMeta`, export behavior and approximations | `references/templates-and-export.md` |
-| Zero-leak Gemini 3.8 TTS voiceover CLI, script cleanup, Khmer/vocal tags, voice track placement | `references/voiceover-tts.md` |
-| Reusing active learned skills & staging pending workflow/template proposals | `references/learned-skills.md` |
-| Validation checklist, errors, limits, pitfalls | `references/troubleshooting.md` |
-
-## Capabilities & limits (be accurate)
-
-- **Preview:** applies the 7 visual modifiers (`brightness_contrast`, `blur`,
-  `color_balance`, `curves`, `hue_correct`, `white_balance`, `tone_map`) as
-  approximate CSS/Canvas filters, plus transforms, crops/flips, `metaClips`,
-  `reverseFrames`, holds, `strobe`, `colorWidth`/`colorHeight`, `multiplyAlpha`,
-  and approximate `colorManagement`. Preview audio ignores `sound_eq` and
-  extended audio fields.
-- **Export (FFmpeg):** composites channels, strip types (`movie`/`image`/`color`/
-  `text`/`adjustment`/`effect`/`motion`/`meta`), 14 blend modes, 12 effect types,
-  all 8 modifiers (visual + audio `sound_eq`), static transforms/crop/flip,
-  `reverseFrames`, `holdStart`/`holdEnd`, `strobe`, `colorWidth`/`colorHeight`,
-  `multiplyAlpha`, meta flattening, `motion` PNG overlays (validated non-empty),
-  and `colorManagement` curves. Exported audio applies `volume`/`fadeIn`/`fadeOut`,
-  `pan`, `soundOffset`, holds, `reverseFrames`, `sound_eq`, aligned `speed`
-  `atempo`, and master limiting (`alimiter`).
-- **Preview-only gaps:** animated non-motion keyframes (transform/`opacity`/
-  `volume`) are preview-only (`motion` keyframes export via overlays);
-  `previewRange` restricts preview playback only; `showWaveform` toggles
-  waveform display; `connectedGroupId` selects groups; **Proxy/cache** controls
-  are local UI state only.
-- Prefer `effect` strips (`crossfade`, `gamma_cross`, `wipe`) or short
-  `motion_gfx` overlays for exported transitions. Do not invent unsupported
-  fields or run export unless asked.
+| Channels, strip types, effects, blend modes, modifiers, markers | `references/sequencer-and-effects.md` |
+| Footage cutting, trimming, J/L cuts, B-roll, pacing | `references/footage-editing.md` |
+| Motion graphics patterns and visual recipes | `references/motion-graphics.md` |
+| Keyframes, easings, split/trim remapping | `references/keyframes.md` |
+| Templates and FFmpeg/GPU export capabilities | `references/templates-and-export.md` |
+| Zero-leak Gemini 3.8 TTS voiceover CLI | `references/voiceover-tts.md` |
+| Reusing active learned skills & staging proposals | `references/learned-skills.md` |
+| Validation checklist & troubleshooting | `references/troubleshooting.md` |
 
 ## Asking the user a question
 
-When you need a decision before continuing, finish that reply with a fenced
-`cutcode-question` block:
+When you need a user decision before continuing, finish with a fenced `cutcode-question` block:
 
 ```cutcode-question
-{ "questions": [{ "id": "style", "header": "Style", "multiSelect": false,
-  "question": "Which look should I use?", "options": [
-    { "label": "Cinematic", "description": "Moody pacing", "recommended": true },
-    { "label": "Playful", "description": "Bright pacing" } ] }] }
+{ "questions": [{ "id": "style", "header": "Style", "question": "Which look should I use?",
+  "multiSelect": false, "options": [
+    { "label": "Cinematic", "description": "Moody, deliberate pacing", "recommended": true },
+    { "label": "Kinetic", "description": "Snappy, high-energy typography" }
+  ]}] }
 ```
-
-The studio renders choices as buttons, highlights the recommended option, and
-sends the answer back next turn.

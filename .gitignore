@@ -7,3 +7,7 @@ src-tauri/gen/
 .cache/
 *.log
 .DS_Store
+
+# Pure-Rust workspace build output
+/target/
+/dist/

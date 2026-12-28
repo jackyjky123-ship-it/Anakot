@@ -193,13 +193,10 @@ Guidelines:
 - **Synthesize first, time visuals second.** Never guess spoken duration before
   running `--tts-cli`; read the returned `durationSec` and size B-roll cuts,
   titles, and captions to match the actual audio.
-- **Batch calls to avoid free-tier rate limits (3 RPM):** Free-tier Gemini TTS
-  allows roughly **3 requests per minute**. Do **not** fire 10–15 tiny
-  per-sentence `--tts-cli` calls (each retry costs 20–60s). Instead, combine
-  narration into **1–3 consolidated `--text-file` calls** (e.g. Intro, Body,
-  Outro — `--tts-cli` already chunks scripts >1,200 chars internally) and use
-  `<short pause>` between beats. For a rough cut of long footage, deliver the
-  video cuts first unless the user explicitly asked for voiceover.
+- **Segment long scripts by scene or beat.** For multi-scene edits, synthesize
+  one clip per beat (e.g. Hook, Point 1, Point 2, CTA) and place them with
+  natural 0.2–0.4s pauses between beats so every visual cut lands cleanly on
+  the exact start of each spoken line.
 - **Balance voice and music:** keep voice at `volume: 1`; duck or lower
   background music tracks under speech (`0.15`–`0.30`) with short audio fades.
 - **Pair with J-cuts / L-cuts:** let the voiceover lead or trail visual cuts by

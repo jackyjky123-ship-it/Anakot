@@ -1,0 +1,144 @@
+name: Release Linux x86_64
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional GitHub Release tag to publish (e.g. v0.1.0); leave blank for build-only dry run"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  SLANG_VERSION: "2026.24.2"
+
+jobs:
+  release-linux:
+    name: Build, Test & Package Linux x86_64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI, Vulkan & FFmpeg dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            ffmpeg
+
+      - name: Install Khronos Slang compiler (slangc)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/opt/slang" "$HOME/.local/bin"
+          curl -fsSL \
+            "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64.tar.gz" \
+            -o /tmp/slang.tar.gz
+          tar -xzf /tmp/slang.tar.gz -C "$HOME/.local/opt/slang"
+          rm -f /tmp/slang.tar.gz
+          ln -sf "$HOME/.local/opt/slang/bin/slangc" "$HOME/.local/bin/slangc"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/slangc" -v
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests & clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Resolve and validate release tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          RAW_TAG=""
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
+            RAW_TAG="${REF_NAME#refs/tags/}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RAW_TAG="$INPUT_TAG"
+          fi
+
+          if [[ -n "$RAW_TAG" ]]; then
+            if [[ ! "$RAW_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Error: invalid semver release tag: '$RAW_TAG'" >&2
+              exit 1
+            fi
+            VERSION="${RAW_TAG#v}"
+            NORM_TAG="v${VERSION}"
+            echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=${NORM_TAG}" >> "$GITHUB_ENV"
+            echo "Resolved normalized release tag: ${NORM_TAG} (version ${VERSION})"
+          else
+            echo "RELEASE_VERSION=" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "No release tag provided; running build-only packaging dry run."
+          fi
+
+      - name: Package portable Linux release artifacts
+        env:
+          ANAKOT_REPO_OWNER: ${{ github.repository_owner }}
+          ANAKOT_REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/package-linux.sh scripts/install-linux.sh
+          if [[ -n "${RELEASE_VERSION:-}" ]]; then
+            ./scripts/package-linux.sh --version "$RELEASE_VERSION"
+          else
+            ./scripts/package-linux.sh
+          fi
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          cat dist/latest.json
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: anakot-linux-x86_64-dist
+          path: |
+            dist/anakot-linux-x86_64
+            dist/anakot-v*-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
+            dist/latest.json
+
+      - name: Publish GitHub Release
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          ASSETS=(
+            dist/anakot-linux-x86_64
+            dist/anakot-v*-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
+            dist/latest.json
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Anakot Native ${TAG}" \
+              --generate-notes
+          fi

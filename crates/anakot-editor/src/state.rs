@@ -1,0 +1,1701 @@
+//! Central mutable state for the Anakot native desktop studio: project
+//! manifest, undo/redo history, motion scenes, Follow-AI live preview sync,
+//! timeline interactions, inspector fields, and AI co-editor integration.
+
+use crate::chat::{ChatUiState, LandedSceneChip};
+use crate::ui_updater::UpdaterUiState;
+use anakot_core::{
+    add_visual_modifier, box_select_clips, compute_snap, copy_modifiers, create_demo_project,
+    delete_clips, duplicate_clips, evaluate_visual_modifiers_at, move_clips, normalize_manifest,
+    paste_modifiers, replace_clip_properties, ripple_delete, ripple_trim_to_playhead,
+    set_clip_transitions, set_intro_outro_transition, split_at_playhead, trim_clip, Clip,
+    ClipTransitions, CollisionMode, EasingType, HistoryStack, ModifierCategory, ModifierClipboard,
+    MotionScene, ProjectManifest, RationalTime, RippleTrimSide, SnapQuery, TimelineTool, Track,
+    TrackKind, TransitionKind, TransitionPlacement, TransitionPreset, TrimEdge, VisualModifier,
+    VisualModifierEffect,
+};
+use anakot_gpu::{ActiveTransitionPreset, UiRect};
+use anakot_media::import_media_files;
+use anakot_project::{
+    open_project, read_motion_scenes, suppress_manifest, write_project_file, ProjectWatchEvent,
+    ProjectWatcher, SuppressionCache,
+};
+use anakot_tts::{tts_synthesize, TtsModelId, TtsSynthesizeRequest, TtsVoiceName};
+use anakot_ui::{LayoutConfig, TextEditState};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+
+/// Idle inspector tabs (when no clip or track is selected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorIdleTab {
+    Project,
+    Info,
+    Performance,
+    MediaBin,
+}
+
+/// Clip inspector tabs (contextual: Video/Audio use Effect|Source|Info; Text uses Text|Effect|Source).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorClipTab {
+    Effect,
+    Source,
+    Info,
+    Text,
+}
+
+/// Unified float slider target for smooth pointer-captured Inspector dragging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorFloatProp {
+    PosX,
+    PosY,
+    ScaleX,
+    ScaleY,
+    Rotation,
+    Opacity,
+    Volume,
+    Pan,
+    FadeIn,
+    FadeOut,
+    Speed,
+    IntroDuration,
+    OutroDuration,
+    TextSize,
+    OutlineWidth,
+    ShadowBlur,
+    LetterSpacing,
+    LineHeight,
+}
+
+/// User-created folder inside the Media Bin tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaBinFolder {
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+}
+
+/// Media bin entry shown in the left Inspector -> Media Bin tab.
+#[derive(Debug, Clone)]
+pub struct MediaBinItem {
+    pub name: String,
+    pub kind: TrackKind,
+    pub duration: f64,
+    pub path: Option<String>,
+    pub motion_scene: Option<String>,
+    pub folder_id: Option<String>,
+}
+
+/// Active pointer-captured drag interaction.
+#[derive(Debug, Clone)]
+pub enum ActiveDrag {
+    ScrubRuler,
+    ScrubTransport,
+    TimelineHScroll {
+        start_mouse_x: f32,
+        initial_scroll_x: f64,
+        sec_per_px: f64,
+    },
+    MoveClips {
+        anchor_mouse_x: f32,
+        initial_manifest: ProjectManifest,
+        clip_ids: Vec<String>,
+        dragged_clip_kind: TrackKind,
+        initial_start_sec: f64,
+    },
+    TrimClip {
+        clip_id: String,
+        edge: TrimEdge,
+        initial_manifest: ProjectManifest,
+    },
+    TransitionHandle {
+        clip_id: String,
+        placement: TransitionPlacement,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorClipFloat {
+        clip_id: String,
+        prop: InspectorFloatProp,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorVisualModParam {
+        clip_id: String,
+        mod_id: String,
+        param_key: &'static str,
+        initial_manifest: ProjectManifest,
+    },
+    InspectorAudioModParam {
+        clip_id: String,
+        mod_id: String,
+        param_key: &'static str,
+        initial_manifest: ProjectManifest,
+    },
+    MarqueeSelect {
+        origin: [f32; 2],
+    },
+    ResizeLeftPane {
+        start_x: f32,
+        initial_w: f32,
+    },
+    ResizeRightPane {
+        start_x: f32,
+        initial_w: f32,
+    },
+    ResizeTimeline {
+        start_y: f32,
+        initial_h: f32,
+    },
+}
+
+type TtsJobResult = Result<(String, f64, Vec<f32>), String>;
+pub type ActiveStageScene<'a> = (
+    &'a Clip,
+    &'a MotionScene,
+    f64,
+    Option<ActiveTransitionPreset>,
+    Vec<VisualModifier>,
+);
+
+/// Complete studio state shared across layout, UI panels, preview, and tests.
+pub struct EditorState {
+    pub manifest: ProjectManifest,
+    pub history: HistoryStack<ProjectManifest>,
+    pub motion_scenes: BTreeMap<String, MotionScene>,
+    pub project_root: Option<PathBuf>,
+    pub suppression: Arc<SuppressionCache>,
+    watcher: Option<ProjectWatcher>,
+    watch_rx: Option<Receiver<ProjectWatchEvent>>,
+
+    // Layout & playback
+    pub layout_cfg: LayoutConfig,
+    pub playhead_sec: f64,
+    pub is_playing: bool,
+    pub playback_speed: f64,
+    pub live_fps: f32,
+    pub frame_time_ms: f32,
+    pub last_draw_primitives: usize,
+    pub show_guides: bool,
+    pub time_sec: f32,
+
+    // Follow-AI live preview state
+    pub follow_ai: bool,
+    pub follow_ai_paused_by_user: bool,
+    pub toast: Option<(String, f32)>,
+    pub ai_pulse_clips: HashMap<String, f32>,
+
+    // Timeline interaction
+    pub active_tool: TimelineTool,
+    pub collision_mode: CollisionMode,
+    pub magnet_snap: bool,
+    pub show_keyframes: bool,
+    pub pixels_per_sec: f64,
+    pub scroll_x_sec: f64,
+    pub scroll_y_px: f32,
+    pub selected_clip_ids: Vec<String>,
+    pub active_drag: Option<ActiveDrag>,
+    pub active_snap_guide: Option<f64>,
+    pub marquee_rect: Option<UiRect>,
+
+    // Inspector & header editing
+    pub idle_tab: InspectorIdleTab,
+    pub clip_tab: InspectorClipTab,
+    pub inspector_scroll_y: f32,
+    pub inspector_content_h: f32,
+    pub selected_track_id: Option<String>,
+    pub track_solo_id: Option<String>,
+    pub collapsed_modifiers: HashSet<String>,
+    pub modifier_clipboard: Option<ModifierClipboard>,
+    pub show_add_modifier_menu: bool,
+    pub add_modifier_is_audio: bool,
+    pub add_modifier_scroll_y: f32,
+    pub modifier_search_edit: TextEditState,
+    pub modifier_category_filter: Option<ModifierCategory>,
+    pub open_transition_picker: Option<TransitionPlacement>,
+    pub show_blend_menu: bool,
+    pub show_easing_menu: Option<TransitionPlacement>,
+    pub show_header_menu: bool,
+    pub text_letter_spacing: f32,
+    pub text_line_height: f32,
+    pub editing_header_title: bool,
+    pub header_title_edit: TextEditState,
+    pub project_name_edit: TextEditState,
+    pub fps_edit: TextEditState,
+    pub width_edit: TextEditState,
+    pub height_edit: TextEditState,
+    pub clip_name_edit: TextEditState,
+    pub clip_text_edit: TextEditState,
+    pub tts_script_edit: TextEditState,
+    pub media_path_edit: TextEditState,
+    pub export_path_edit: TextEditState,
+    pub show_fps_dropdown: bool,
+    pub show_shortcuts_modal: bool,
+    pub show_export_modal: bool,
+    pub prev_focused_field: Option<String>,
+    pub media_bin: Vec<MediaBinItem>,
+    pub media_folders: Vec<MediaBinFolder>,
+    pub active_media_folder_id: Option<String>,
+    pub creating_media_folder: bool,
+    pub new_folder_name_edit: TextEditState,
+    pub renaming_media_folder_id: Option<String>,
+    pub rename_folder_edit: TextEditState,
+    pub moving_media_item_idx: Option<usize>,
+    pub tts_loading: bool,
+    pub tts_status: Option<String>,
+    tts_rx: Option<Receiver<TtsJobResult>>,
+    pub export_loading: bool,
+    pub export_status: Option<String>,
+    export_rx: Option<Receiver<Result<String, String>>>,
+
+    // Audio stereo meter (left, right, left_peak, right_peak) in 0..=1
+    pub stereo_meter: [f32; 4],
+
+    // Right AI Co-Editor & Phase 5 Self-Updater
+    pub chat: ChatUiState,
+    pub updater: UpdaterUiState,
+}
+
+impl EditorState {
+    /// Launch into the instant playable demo project (with optional CLI provider probing).
+    pub fn new_demo(probe_providers: bool) -> Self {
+        let demo = create_demo_project();
+        Self::from_bundle(demo.manifest, demo.motion_scenes, None, probe_providers)
+    }
+
+    /// Open a project folder on disk and attach a live [`ProjectWatcher`].
+    pub fn open_folder(root: &Path, probe_providers: bool) -> Result<Self, String> {
+        let manifest = open_project(root).map_err(|e| e.to_string())?;
+        let motion_scenes = read_motion_scenes(root).unwrap_or_default();
+        let mut state =
+            Self::from_bundle(manifest, motion_scenes, Some(root.to_path_buf()), probe_providers);
+        state.attach_watcher(root)?;
+        Ok(state)
+    }
+
+    pub fn from_bundle(
+        mut manifest: ProjectManifest,
+        motion_scenes: BTreeMap<String, MotionScene>,
+        project_root: Option<PathBuf>,
+        probe_providers: bool,
+    ) -> Self {
+        normalize_manifest(&mut manifest);
+        let history = HistoryStack::new(manifest.clone());
+
+        // Populate Media Bin dynamically from the project's actual clips and motion scenes.
+        let mut media_bin = Vec::new();
+        let mut seen_motion = HashSet::new();
+        let mut seen_source = HashSet::new();
+        let mut welcome_scenes = Vec::new();
+
+        for clip in &manifest.clips {
+            if let Some(mpath) = clip.motion_path() {
+                if seen_motion.insert(mpath.to_string()) {
+                    media_bin.push(MediaBinItem {
+                        name: clip.name.clone(),
+                        kind: clip.kind,
+                        duration: clip.duration,
+                        path: None,
+                        motion_scene: Some(mpath.to_string()),
+                        folder_id: None,
+                    });
+                }
+                if welcome_scenes.len() < 3 {
+                    welcome_scenes.push(LandedSceneChip {
+                        clip_id: clip.id.clone(),
+                        label: clip.name.clone(),
+                        time_sec: clip.timeline_start,
+                    });
+                }
+            } else if let Some(spath) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                if seen_source.insert(spath.to_string()) {
+                    media_bin.push(MediaBinItem {
+                        name: clip.name.clone(),
+                        kind: clip.kind,
+                        duration: clip.duration,
+                        path: Some(spath.to_string()),
+                        motion_scene: None,
+                        folder_id: None,
+                    });
+                }
+            } else if project_root.is_none() && clip.kind == TrackKind::Audio {
+                media_bin.push(MediaBinItem {
+                    name: clip.name.clone(),
+                    kind: clip.kind,
+                    duration: clip.duration,
+                    path: None,
+                    motion_scene: None,
+                    folder_id: None,
+                });
+            }
+        }
+        // Include any standalone motion/*.motion.json files not yet placed on the timeline.
+        for (rel_path, scene) in &motion_scenes {
+            if seen_motion.insert(rel_path.clone()) {
+                media_bin.push(MediaBinItem {
+                    name: scene
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| rel_path.clone()),
+                    kind: TrackKind::Video,
+                    duration: scene.duration.max(0.5),
+                    path: None,
+                    motion_scene: Some(rel_path.clone()),
+                    folder_id: None,
+                });
+            }
+        }
+
+        let header_title_edit = TextEditState::new(&manifest.name, false);
+        let project_name_edit = TextEditState::new(&manifest.name, false);
+        let fps_edit = TextEditState::new(format!("{}", manifest.fps.round() as i32), false);
+        let width_edit = TextEditState::new(format!("{}", manifest.width), false);
+        let height_edit = TextEditState::new(format!("{}", manifest.height), false);
+
+        Self {
+            manifest,
+            history,
+            motion_scenes,
+            project_root,
+            suppression: Arc::new(SuppressionCache::default()),
+            watcher: None,
+            watch_rx: None,
+            layout_cfg: LayoutConfig::default(),
+            playhead_sec: 1.25,
+            is_playing: false,
+            playback_speed: 1.0,
+            live_fps: 60.0,
+            frame_time_ms: 16.6,
+            last_draw_primitives: 0,
+            show_guides: false,
+            time_sec: 0.0,
+            follow_ai: true,
+            follow_ai_paused_by_user: false,
+            toast: None,
+            ai_pulse_clips: HashMap::new(),
+            active_tool: TimelineTool::Pointer,
+            collision_mode: CollisionMode::Block,
+            magnet_snap: true,
+            show_keyframes: false,
+            pixels_per_sec: 86.0,
+            scroll_x_sec: 0.0,
+            scroll_y_px: 0.0,
+            selected_clip_ids: Vec::new(),
+            active_drag: None,
+            active_snap_guide: None,
+            marquee_rect: None,
+            idle_tab: InspectorIdleTab::Project,
+            clip_tab: InspectorClipTab::Effect,
+            inspector_scroll_y: 0.0,
+            inspector_content_h: 0.0,
+            selected_track_id: None,
+            track_solo_id: None,
+            collapsed_modifiers: HashSet::new(),
+            modifier_clipboard: None,
+            show_add_modifier_menu: false,
+            add_modifier_is_audio: false,
+            add_modifier_scroll_y: 0.0,
+            modifier_search_edit: TextEditState::new("", false),
+            modifier_category_filter: None,
+            open_transition_picker: None,
+            show_blend_menu: false,
+            show_easing_menu: None,
+            show_header_menu: false,
+            text_letter_spacing: 0.0,
+            text_line_height: 1.2,
+            editing_header_title: false,
+            header_title_edit,
+            project_name_edit,
+            fps_edit,
+            width_edit,
+            height_edit,
+            clip_name_edit: TextEditState::new("", false),
+            clip_text_edit: TextEditState::new("", false),
+            tts_script_edit: TextEditState::new("Welcome to Anakot Native Studio.", true),
+            media_path_edit: TextEditState::new("", false),
+            export_path_edit: TextEditState::new("out/anakot-export.mp4", false),
+            show_fps_dropdown: false,
+            show_shortcuts_modal: false,
+            show_export_modal: false,
+            prev_focused_field: None,
+            media_bin,
+            media_folders: Vec::new(),
+            active_media_folder_id: None,
+            creating_media_folder: false,
+            new_folder_name_edit: TextEditState::new("", false),
+            renaming_media_folder_id: None,
+            rename_folder_edit: TextEditState::new("", false),
+            moving_media_item_idx: None,
+            tts_loading: false,
+            tts_status: None,
+            tts_rx: None,
+            export_loading: false,
+            export_status: None,
+            export_rx: None,
+            stereo_meter: [0.34, 0.29, 0.56, 0.51],
+            chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
+            updater: UpdaterUiState::new(probe_providers, std::env::args().skip(1).collect()),
+        }
+    }
+
+    pub fn attach_watcher(&mut self, root: &Path) -> Result<(), String> {
+        let (watcher, rx) = ProjectWatcher::start_channel(root, Arc::clone(&self.suppression))
+            .map_err(|e| e.to_string())?;
+        watcher.sync_baseline(self.manifest.clone());
+        self.watcher = Some(watcher);
+        self.watch_rx = Some(rx);
+        self.project_root = Some(root.to_path_buf());
+        Ok(())
+    }
+
+    /// Returns `true` when external filesystem watchers or background async jobs
+    /// require periodic idle polling in the `winit` event loop.
+    pub fn has_background_watchers(&self) -> bool {
+        self.watch_rx.is_some()
+            || self.chat.has_pending_provider_probe()
+            || self.updater.is_busy()
+            || self.tts_rx.is_some()
+            || self.export_rx.is_some()
+    }
+
+    /// Poll only non-blocking background channels (ProjectWatcher, provider probe,
+    /// agent events, TTS, export) without advancing playback clocks. Returns `true`
+    /// if any external state changed and a UI redraw is needed.
+    pub fn poll_background_events(&mut self) -> bool {
+        let mut dirty = false;
+
+        let mut watch_events = Vec::new();
+        if let Some(rx) = &self.watch_rx {
+            while let Ok(evt) = rx.try_recv() {
+                watch_events.push(evt);
+            }
+        }
+        for evt in watch_events {
+            self.apply_watch_event(evt);
+            dirty = true;
+        }
+
+        if self.chat.poll_events(
+            self.project_root.as_deref(),
+            &self.manifest,
+            self.playhead_sec,
+            &self.selected_clip_ids,
+        ) {
+            dirty = true;
+        }
+
+        if self.updater.poll_events() {
+            dirty = true;
+        }
+
+        if let Some(rx) = &self.tts_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.tts_loading = false;
+                self.tts_rx = None;
+                match result {
+                    Ok((rel_path, duration, peaks)) => {
+                        self.add_generated_tts_clip(rel_path, duration, peaks);
+                        self.tts_status = Some("Voiceover added to A1".to_string());
+                        self.show_toast("TTS Voiceover added to A1");
+                    }
+                    Err(err) => {
+                        self.tts_status = Some(format!("TTS error: {err}"));
+                    }
+                }
+                dirty = true;
+            }
+        }
+
+        if let Some(rx) = &self.export_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.export_loading = false;
+                self.export_rx = None;
+                match result {
+                    Ok(out_path) => {
+                        self.export_status = Some(format!("Exported → {out_path}"));
+                        self.show_toast(format!("Exported {out_path}"));
+                    }
+                    Err(err) => {
+                        self.export_status = Some(format!("Export failed: {err}"));
+                    }
+                }
+                dirty = true;
+            }
+        }
+
+        dirty
+    }
+
+    /// Total timeline duration used by transport scrubber and ruler.
+    pub fn total_duration_sec(&self) -> f64 {
+        self.manifest.duration_sec().max(10.0)
+    }
+
+    pub fn stage_aspect(&self) -> f32 {
+        (self.manifest.width.max(1) as f32) / (self.manifest.height.max(1) as f32)
+    }
+
+    /// Format a timestamp using `RationalTime` exact frame math.
+    pub fn format_timecode(&self, sec: f64) -> String {
+        RationalTime::from_seconds(sec.max(0.0)).format_timecode(self.manifest.fps)
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), 3.2));
+    }
+
+    /// User manually scrubbed/seeked the timeline ruler or transport slider.
+    /// Automatically pauses Follow-AI if it was enabled!
+    pub fn user_scrub_to(&mut self, time_sec: f64) {
+        self.playhead_sec = time_sec.clamp(0.0, self.total_duration_sec().max(60.0));
+        if self.follow_ai {
+            self.follow_ai = false;
+            self.follow_ai_paused_by_user = true;
+            self.show_toast("Follow AI paused — manual scrub");
+        }
+    }
+
+    /// Toggle Follow-AI mode explicitly from the Preview Tool Rail.
+    pub fn toggle_follow_ai(&mut self) {
+        self.follow_ai = !self.follow_ai;
+        if self.follow_ai {
+            self.follow_ai_paused_by_user = false;
+            self.show_toast("Follow AI enabled — auto-previewing AI scenes");
+        } else {
+            self.show_toast("Follow AI off");
+        }
+    }
+
+    /// Jump playhead explicitly from a clickable Scene Landed chip in chat.
+    pub fn jump_to_scene_chip(&mut self, time_sec: f64, label: &str) {
+        self.playhead_sec = time_sec.max(0.0);
+        self.ensure_time_visible(time_sec);
+        self.show_toast(format!("Jumped to {label}"));
+    }
+
+    pub fn ensure_time_visible(&mut self, time_sec: f64) {
+        if time_sec < self.scroll_x_sec {
+            self.scroll_x_sec = (time_sec - 0.5).max(0.0);
+        }
+    }
+
+    /// Commit a manifest mutation to undo/redo history and atomically persist
+    /// to disk (with self-write suppression) if a project folder is attached.
+    pub fn commit_manifest(&mut self, next: ProjectManifest) {
+        let mut normalized = next;
+        normalize_manifest(&mut normalized);
+        self.manifest = normalized.clone();
+        self.history.push(normalized.clone());
+        self.sync_inspector_fields();
+        self.persist_if_disk();
+    }
+
+    pub fn persist_if_disk(&self) {
+        let Some(root) = &self.project_root else {
+            return;
+        };
+        if let Ok(content) = suppress_manifest(&self.suppression, &self.manifest) {
+            let _ = write_project_file(root, &content);
+        }
+        if let Some(watcher) = &self.watcher {
+            watcher.sync_baseline(self.manifest.clone());
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.history.undo().cloned() {
+            self.manifest = prev;
+            self.sync_inspector_fields();
+            self.persist_if_disk();
+            self.show_toast("Undo");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.history.redo().cloned() {
+            self.manifest = next;
+            self.sync_inspector_fields();
+            self.persist_if_disk();
+            self.show_toast("Redo");
+        }
+    }
+
+    pub fn select_single_clip(&mut self, clip_id: Option<String>) {
+        self.selected_clip_ids.clear();
+        if let Some(id) = clip_id {
+            self.selected_clip_ids.push(id);
+            self.selected_track_id = None;
+            self.inspector_scroll_y = 0.0;
+            // Auto-switch to Text tab for Caption/Text clips, Effect tab otherwise.
+            if let Some(c) = self.primary_selected_clip() {
+                let is_text = c.kind == TrackKind::Caption || c.text.is_some();
+                if is_text {
+                    self.clip_tab = InspectorClipTab::Text;
+                } else if self.clip_tab == InspectorClipTab::Text {
+                    self.clip_tab = InspectorClipTab::Effect;
+                }
+            }
+        }
+        self.sync_inspector_fields();
+    }
+
+    pub fn select_track(&mut self, track_id: Option<String>) {
+        self.selected_clip_ids.clear();
+        self.selected_track_id = track_id;
+        self.inspector_scroll_y = 0.0;
+    }
+
+    pub fn selected_track(&self) -> Option<&Track> {
+        let tid = self.selected_track_id.as_deref()?;
+        self.manifest.tracks.iter().find(|t| t.id == tid)
+    }
+
+    pub fn copy_selected_modifiers(&mut self) {
+        let Some(cid) = self.selected_clip_ids.first().cloned() else {
+            return;
+        };
+        if let Ok(cb) = copy_modifiers(&self.manifest, &cid) {
+            self.modifier_clipboard = Some(cb);
+            self.show_toast("Copied clip modifiers & properties");
+        }
+    }
+
+    pub fn paste_selected_modifiers(&mut self) {
+        let (Some(cid), Some(cb)) = (
+            self.selected_clip_ids.first().cloned(),
+            self.modifier_clipboard.clone(),
+        ) else {
+            return;
+        };
+        let mut next = self.manifest.clone();
+        if let Ok(ids) = paste_modifiers(&mut next, &cid, &cb) {
+            self.commit_manifest(next);
+            self.show_toast(format!("Pasted {} modifier(s)", ids.len()));
+        }
+    }
+
+    pub fn replace_selected_clip_properties(&mut self) {
+        let (Some(cid), Some(cb)) = (
+            self.selected_clip_ids.first().cloned(),
+            self.modifier_clipboard.clone(),
+        ) else {
+            return;
+        };
+        let mut next = self.manifest.clone();
+        if replace_clip_properties(&mut next, &cid, &cb).is_ok() {
+            self.commit_manifest(next);
+            self.show_toast("Replaced clip properties (Ctrl+Shift+V)");
+        }
+    }
+
+    /// Seed a realistic multi-modifier stack on `clip-scene-1` for `--demo-modifiers`
+    /// visual snapshot QA (renders live GPU effects + stacked Inspector modifier cards).
+    pub fn seed_demo_modifiers(&mut self) {
+        let mut next = self.manifest.clone();
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::ColorCorrection {
+                exposure: 0.18,
+                brightness: 0.04,
+                contrast: 1.18,
+                saturation: 1.25,
+                temperature: 0.12,
+                tint: 0.0,
+                hue: 0.0,
+            },
+        );
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::Vignette {
+                intensity: 0.45,
+                softness: 0.55,
+                roundness: 1.0,
+            },
+        );
+        let _ = add_visual_modifier(
+            &mut next,
+            "clip-scene-1",
+            VisualModifierEffect::GlowBloom {
+                threshold: 0.65,
+                intensity: 0.55,
+                radius: 8.0,
+            },
+        );
+        let _ = set_clip_transitions(
+            &mut next,
+            "clip-scene-1",
+            ClipTransitions {
+                intro: TransitionPreset::CrashZoom,
+                intro_duration: 0.45,
+                intro_easing: EasingType::EaseOut,
+                outro: TransitionPreset::Dissolve,
+                outro_duration: 0.5,
+                outro_easing: EasingType::EaseInOut,
+                linked: false,
+            },
+        );
+        self.commit_manifest(next);
+        self.select_single_clip(Some("clip-scene-1".to_string()));
+        self.clip_tab = InspectorClipTab::Effect;
+        // Collapse the 3rd modifier so the first two show crisp live sliders cleanly.
+        if let Some(c) = self.primary_selected_clip() {
+            if let Some(m3) = c.visual_modifiers.get(2) {
+                self.collapsed_modifiers.insert(m3.id.clone());
+            }
+        }
+    }
+
+    pub fn primary_selected_clip(&self) -> Option<&Clip> {
+        let id = self.selected_clip_ids.first()?;
+        self.manifest.clips.iter().find(|c| &c.id == id)
+    }
+
+    pub fn sync_inspector_fields(&mut self) {
+        self.header_title_edit.set_text(&self.manifest.name);
+        self.project_name_edit.set_text(&self.manifest.name);
+        self.fps_edit
+            .set_text(format!("{}", self.manifest.fps.round() as i32));
+        self.width_edit.set_text(format!("{}", self.manifest.width));
+        self.height_edit
+            .set_text(format!("{}", self.manifest.height));
+
+        if let Some(clip) = self.primary_selected_clip().cloned() {
+            self.clip_name_edit.set_text(&clip.name);
+            let txt = clip
+                .text
+                .as_ref()
+                .map(|t| t.text.clone())
+                .unwrap_or_default();
+            self.clip_text_edit.set_text(txt);
+        }
+    }
+
+    /// Apply a live external filesystem event from [`ProjectWatcher`].
+    /// Handles incremental scene streaming, crimson AI pulse, and Follow-AI auto-jump!
+    pub fn apply_watch_event(&mut self, event: ProjectWatchEvent) {
+        match event {
+            ProjectWatchEvent::ProjectUpdated { manifest, diff } => {
+                self.manifest = manifest.clone();
+                self.history.replace_current(manifest);
+                self.sync_inspector_fields();
+
+                // Reload motion scenes from disk if attached so newly written scenes render immediately.
+                if let Some(root) = &self.project_root {
+                    if let Ok(scenes) = read_motion_scenes(root) {
+                        for (k, v) in scenes {
+                            self.motion_scenes.insert(k, v);
+                        }
+                    }
+                }
+
+                if let Some(diff) = diff {
+                    for id in diff
+                        .added_clip_ids
+                        .iter()
+                        .chain(diff.updated_clip_ids.iter())
+                    {
+                        self.ai_pulse_clips.insert(id.clone(), 1.0);
+                        if let Some(clip) = self.manifest.clips.iter().find(|c| &c.id == id) {
+                            self.chat.record_landed_scene(
+                                clip.id.clone(),
+                                clip.name.clone(),
+                                clip.timeline_start,
+                            );
+                        }
+                    }
+
+                    if self.follow_ai {
+                        if let Some(target_t) = diff.latest_scene_time {
+                            self.playhead_sec = target_t;
+                            self.ensure_time_visible(target_t);
+                            let label = diff
+                                .latest_scene_label
+                                .unwrap_or_else(|| "AI Scene".to_string());
+                            self.show_toast(format!("Follow AI → {label}"));
+                        }
+                    }
+                }
+            }
+            ProjectWatchEvent::MotionSceneChanged {
+                relative_path,
+                scene,
+                ..
+            } => {
+                self.motion_scenes.insert(relative_path.clone(), scene);
+                // Pulse any clip referencing this motion scene and follow if Follow-AI is on.
+                let matching: Vec<(String, String, f64)> = self
+                    .manifest
+                    .clips
+                    .iter()
+                    .filter(|c| c.motion_path() == Some(relative_path.as_str()))
+                    .map(|c| (c.id.clone(), c.name.clone(), c.timeline_start))
+                    .collect();
+                for (id, name, start) in matching {
+                    self.ai_pulse_clips.insert(id.clone(), 1.0);
+                    self.chat.record_landed_scene(id, name.clone(), start);
+                    if self.follow_ai {
+                        self.playhead_sec = start;
+                        self.ensure_time_visible(start);
+                    }
+                }
+            }
+            ProjectWatchEvent::MotionFileChanged(_) => {}
+        }
+    }
+
+    /// Advance playback clock, animations, stereo audio meters, watcher events,
+    /// AI stream events, TTS/export background jobs. Returns `true` if another
+    /// frame redraw should be requested immediately.
+    pub fn tick(&mut self, dt_sec: f32) -> bool {
+        let dt = dt_sec.clamp(0.0, 0.1);
+        self.time_sec += dt;
+        let mut animate = self.is_playing || self.chat.is_working();
+
+        if dt > 0.001 {
+            let inst_fps = (1.0 / dt).clamp(1.0, 240.0);
+            self.live_fps = self.live_fps * 0.9 + inst_fps * 0.1;
+            self.frame_time_ms = self.frame_time_ms * 0.85 + (dt * 1000.0) * 0.15;
+        }
+
+        if self.is_playing {
+            let total = self.total_duration_sec();
+            self.playhead_sec += dt as f64 * self.playback_speed;
+            if self.playhead_sec >= total {
+                self.playhead_sec = 0.0;
+            }
+        }
+
+        // Decay AI scene highlight pulses smoothly.
+        if !self.ai_pulse_clips.is_empty() {
+            self.ai_pulse_clips.retain(|_, v| {
+                *v -= dt * 0.45;
+                *v > 0.01
+            });
+            animate = true;
+        }
+
+        // Decay toast timer.
+        if let Some((_, rem)) = self.toast.as_mut() {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.toast = None;
+            } else {
+                animate = true;
+            }
+        }
+
+        // Poll ProjectWatcher, AI stream, provider probe, TTS, and Export channels.
+        if self.poll_background_events() {
+            animate = true;
+        }
+
+        // Update stereo dB meter from audio clips at playhead.
+        self.update_stereo_meter(dt);
+
+        animate
+    }
+
+    fn update_stereo_meter(&mut self, dt: f32) {
+        let mut energy = 0.0_f32;
+        if self.is_playing {
+            let t = self.playhead_sec;
+            for clip in &self.manifest.clips {
+                if clip.kind != TrackKind::Audio || clip.muted == Some(true) {
+                    continue;
+                }
+                let track_muted = self
+                    .manifest
+                    .tracks
+                    .iter()
+                    .find(|tr| tr.id == clip.track_id)
+                    .is_some_and(|tr| tr.muted);
+                if track_muted {
+                    continue;
+                }
+                if t >= clip.timeline_start && t <= clip.timeline_end() {
+                    let frac = ((t - clip.timeline_start) / clip.duration.max(0.01)).clamp(0.0, 0.999);
+                    let sample = clip
+                        .waveform_peaks
+                        .as_ref()
+                        .and_then(|p| {
+                            if p.is_empty() {
+                                None
+                            } else {
+                                Some(p[(frac * p.len() as f64) as usize])
+                            }
+                        })
+                        .unwrap_or(0.45);
+                    energy = (energy + sample * clip.volume as f32).min(0.98);
+                }
+            }
+        }
+
+        let target_l = if self.is_playing {
+            (energy * (0.92 + 0.08 * (self.time_sec * 11.0).sin())).clamp(0.04, 0.98)
+        } else {
+            self.stereo_meter[0] * (1.0 - (dt * 4.0).min(0.5))
+        };
+        let target_r = if self.is_playing {
+            (energy * (0.88 + 0.12 * (self.time_sec * 13.7 + 0.9).cos())).clamp(0.04, 0.98)
+        } else {
+            self.stereo_meter[1] * (1.0 - (dt * 4.0).min(0.5))
+        };
+
+        self.stereo_meter[0] = self.stereo_meter[0] * 0.65 + target_l * 0.35;
+        self.stereo_meter[1] = self.stereo_meter[1] * 0.65 + target_r * 0.35;
+        self.stereo_meter[2] = self.stereo_meter[2].max(self.stereo_meter[0]) - dt * 0.18;
+        self.stereo_meter[3] = self.stereo_meter[3].max(self.stereo_meter[1]) - dt * 0.18;
+        self.stereo_meter[2] = self.stereo_meter[2].clamp(self.stereo_meter[0], 1.0);
+        self.stereo_meter[3] = self.stereo_meter[3].clamp(self.stereo_meter[1], 1.0);
+    }
+
+    /// Resolve the highest-channel visible clip with a [`MotionScene`] at
+    /// `self.playhead_sec`, along with its local time, active 29-preset transition,
+    /// and keyframe-evaluated live GPU [`VisualModifier`] stack.
+    pub fn active_stage_scene(&self) -> Option<ActiveStageScene<'_>> {
+        let t = self.playhead_sec;
+        let mut best: Option<(i32, &Clip, &MotionScene)> = None;
+
+        for clip in &self.manifest.clips {
+            if clip.kind != TrackKind::Video || clip.muted == Some(true) {
+                continue;
+            }
+            if t < clip.timeline_start || t > clip.timeline_end() {
+                continue;
+            }
+            let Some(track) = self.manifest.tracks.iter().find(|tr| tr.id == clip.track_id) else {
+                continue;
+            };
+            if track.hidden || track.muted {
+                continue;
+            }
+            let Some(path) = clip.motion_path() else {
+                continue;
+            };
+            let Some(scene) = self.motion_scenes.get(path) else {
+                continue;
+            };
+            let ch = anakot_core::channel_of_track(track, &self.manifest.tracks);
+            if best.is_none_or(|(best_ch, _, _)| ch > best_ch) {
+                best = Some((ch, clip, scene));
+            }
+        }
+
+        let (_, clip, scene) = best?;
+        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+
+        // Compute active intro or outro transition preset with easing.
+        let tr_cfg = ClipTransitions::from_clip(clip);
+        let mut active_trans = None;
+        if tr_cfg.intro != TransitionPreset::None
+            && tr_cfg.intro_duration > 0.001
+            && local_t < tr_cfg.intro_duration
+        {
+            let raw = (local_t / tr_cfg.intro_duration).clamp(0.0, 1.0);
+            let eased = anakot_core::eval_easing(tr_cfg.intro_easing, raw).clamp(0.0, 1.0);
+            active_trans = Some(ActiveTransitionPreset {
+                preset: tr_cfg.intro,
+                placement: TransitionPlacement::Intro,
+                progress: eased as f32,
+            });
+        }
+        if active_trans.is_none()
+            && tr_cfg.outro != TransitionPreset::None
+            && tr_cfg.outro_duration > 0.001
+        {
+            let remaining = clip.duration - local_t;
+            if remaining < tr_cfg.outro_duration {
+                let raw = (remaining / tr_cfg.outro_duration).clamp(0.0, 1.0);
+                let eased = anakot_core::eval_easing(tr_cfg.outro_easing, raw).clamp(0.0, 1.0);
+                active_trans = Some(ActiveTransitionPreset {
+                    preset: tr_cfg.outro,
+                    placement: TransitionPlacement::Outro,
+                    progress: eased as f32,
+                });
+            }
+        }
+
+        let evaluated_mods = evaluate_visual_modifiers_at(clip, local_t);
+        Some((clip, scene, local_t, active_trans, evaluated_mods))
+    }
+
+    // -----------------------------------------------------------------------
+    // Timeline editing commands (delegating cleanly to `anakot_core`)
+    // -----------------------------------------------------------------------
+
+    pub fn split_at_current_playhead(&mut self) {
+        let mut next = self.manifest.clone();
+        let filter = if self.selected_clip_ids.is_empty() {
+            None
+        } else {
+            Some(self.selected_clip_ids.as_slice())
+        };
+        if let Ok(created) = split_at_playhead(&mut next, self.playhead_sec, filter) {
+            if !created.is_empty() {
+                self.commit_manifest(next);
+                self.selected_clip_ids = created;
+                self.show_toast("Split clip at playhead");
+            }
+        }
+    }
+
+    pub fn ripple_trim_selected(&mut self, side: RippleTrimSide) {
+        let Some(clip_id) = self.selected_clip_ids.first().cloned() else {
+            return;
+        };
+        let mut next = self.manifest.clone();
+        if ripple_trim_to_playhead(&mut next, &clip_id, self.playhead_sec, side).is_ok() {
+            self.commit_manifest(next);
+            let label = if side == RippleTrimSide::Start {
+                "Ripple trim start (Q)"
+            } else {
+                "Ripple trim end (W)"
+            };
+            self.show_toast(label);
+        }
+    }
+
+    pub fn delete_selected(&mut self, ripple: bool) {
+        if self.selected_clip_ids.is_empty() {
+            return;
+        }
+        let mut next = self.manifest.clone();
+        let removed = if ripple {
+            ripple_delete(&mut next, &self.selected_clip_ids)
+        } else {
+            delete_clips(&mut next, &self.selected_clip_ids)
+        };
+        if !removed.is_empty() {
+            self.selected_clip_ids.clear();
+            self.commit_manifest(next);
+            self.show_toast(if ripple {
+                "Ripple deleted clip"
+            } else {
+                "Deleted clip"
+            });
+        }
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        if self.selected_clip_ids.is_empty() {
+            return;
+        }
+        let mut next = self.manifest.clone();
+        let created = duplicate_clips(&mut next, &self.selected_clip_ids, None);
+        if !created.is_empty() {
+            self.selected_clip_ids = created;
+            self.commit_manifest(next);
+            self.show_toast("Duplicated clip");
+        }
+    }
+
+    pub fn add_track(&mut self, kind: TrackKind) {
+        let mut next = self.manifest.clone();
+        let prefix = match kind {
+            TrackKind::Video => "V",
+            TrackKind::Audio => "A",
+            TrackKind::Caption => "T",
+            TrackKind::Comment => "C",
+        };
+        let existing_ids: HashSet<String> = next.tracks.iter().map(|t| t.id.clone()).collect();
+        let existing_names: HashSet<String> = next.tracks.iter().map(|t| t.name.clone()).collect();
+        let mut idx = next.tracks.iter().filter(|t| t.kind == kind).count() + 1;
+        let (track_id, track_name) = loop {
+            let cand_id = format!("track-{}-{idx}", prefix.to_ascii_lowercase());
+            let cand_name = format!("{prefix}{idx}");
+            if !existing_ids.contains(&cand_id) && !existing_names.contains(&cand_name) {
+                break (cand_id, cand_name);
+            }
+            idx += 1;
+        };
+        let order = if kind == TrackKind::Audio {
+            next.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1
+        } else {
+            next.tracks.iter().map(|t| t.order).min().unwrap_or(0) - 1
+        };
+        next.tracks.push(Track {
+            id: track_id,
+            kind,
+            name: track_name.clone(),
+            muted: false,
+            hidden: false,
+            locked: false,
+            order,
+            channel: None,
+        });
+        self.commit_manifest(next);
+        self.show_toast(format!("Added track {track_name}"));
+    }
+
+    pub fn insert_media_bin_item(&mut self, item: &MediaBinItem) {
+        let mut next = self.manifest.clone();
+        let target_track = next
+            .tracks
+            .iter()
+            .find(|t| t.kind == item.kind)
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "track-v2".to_string());
+        let id = format!("clip-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            id.clone(),
+            target_track,
+            item.kind,
+            item.name.clone(),
+            self.playhead_sec,
+            item.duration,
+        );
+        clip.source_path = item.path.clone();
+        clip.motion_scene = item.motion_scene.clone();
+        next.clips.push(clip);
+        self.commit_manifest(next);
+        self.select_single_clip(Some(id));
+        self.show_toast(format!("Inserted {}", item.name));
+    }
+
+    pub fn import_media_path(&mut self, path_str: &str) {
+        let trimmed = path_str.trim();
+        if trimmed.is_empty() {
+            self.show_toast("Enter a file path to import");
+            return;
+        }
+        let path = Path::new(trimmed);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let kind = if matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "flac" | "aac") {
+            TrackKind::Audio
+        } else {
+            TrackKind::Video
+        };
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        match import_media_files(&root, path, kind) {
+            Ok(meta) => {
+                let item = MediaBinItem {
+                    name: meta.file_name.clone(),
+                    kind: meta.kind,
+                    duration: meta.duration.max(1.0),
+                    path: Some(meta.relative_path),
+                    motion_scene: None,
+                    folder_id: self.active_media_folder_id.clone(),
+                };
+                self.media_bin.push(item.clone());
+                self.insert_media_bin_item(&item);
+                self.media_path_edit.clear();
+            }
+            Err(err) => {
+                self.show_toast(format!("Import error: {err}"));
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Media Bin Folder CRUD & Item Organization
+    // -----------------------------------------------------------------------
+
+    /// Create a new Media Bin folder with a unique ID and return its ID.
+    pub fn create_media_bin_folder(&mut self, raw_name: &str) -> Option<String> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let existing: HashSet<&str> = self.media_folders.iter().map(|f| f.id.as_str()).collect();
+        let mut idx = self.media_folders.len() + 1;
+        let id = loop {
+            let cand = format!("folder-{idx}");
+            if !existing.contains(cand.as_str()) {
+                break cand;
+            }
+            idx += 1;
+        };
+        self.media_folders.push(MediaBinFolder {
+            id: id.clone(),
+            name: name.to_string(),
+            collapsed: false,
+        });
+        self.show_toast(format!("Created folder \"{name}\""));
+        Some(id)
+    }
+
+    /// Rename an existing Media Bin folder.
+    pub fn rename_media_bin_folder(&mut self, folder_id: &str, raw_name: &str) -> bool {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        if let Some(folder) = self.media_folders.iter_mut().find(|f| f.id == folder_id) {
+            folder.name = name.to_string();
+            self.show_toast(format!("Renamed folder → \"{name}\""));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Delete a Media Bin folder, moving any contained items safely back to root (`All Media`).
+    pub fn delete_media_bin_folder(&mut self, folder_id: &str) -> bool {
+        let before = self.media_folders.len();
+        self.media_folders.retain(|f| f.id != folder_id);
+        if self.media_folders.len() == before {
+            return false;
+        }
+        for item in &mut self.media_bin {
+            if item.folder_id.as_deref() == Some(folder_id) {
+                item.folder_id = None;
+            }
+        }
+        if self.active_media_folder_id.as_deref() == Some(folder_id) {
+            self.active_media_folder_id = None;
+        }
+        if self.renaming_media_folder_id.as_deref() == Some(folder_id) {
+            self.renaming_media_folder_id = None;
+        }
+        self.show_toast("Deleted folder (items moved to All Media)");
+        true
+    }
+
+    /// Move a Media Bin item by index into `folder_id` (`None` = root / All Media).
+    pub fn move_media_bin_item_to_folder(
+        &mut self,
+        item_idx: usize,
+        folder_id: Option<String>,
+    ) -> bool {
+        if let Some(ref fid) = folder_id {
+            if !self.media_folders.iter().any(|f| f.id == *fid) {
+                return false;
+            }
+        }
+        let Some(item) = self.media_bin.get_mut(item_idx) else {
+            return false;
+        };
+        item.folder_id = folder_id;
+        true
+    }
+
+    /// Fit the entire timeline duration comfortably inside `viewport_w` logical pixels.
+    pub fn zoom_timeline_fit(&mut self, viewport_w: f32) {
+        let total = self.total_duration_sec().max(2.0);
+        let target_pps = ((viewport_w.max(120.0) - 32.0) as f64 / total).clamp(18.0, 420.0);
+        self.pixels_per_sec = target_pps;
+        self.scroll_x_sec = 0.0;
+    }
+
+    pub fn trigger_tts_voiceover(&mut self) {
+        if self.tts_loading {
+            return;
+        }
+        let script = self.tts_script_edit.text.trim().to_string();
+        if script.is_empty() {
+            self.tts_status = Some("Enter voiceover script first".to_string());
+            return;
+        }
+        let root = self
+            .project_root
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.manifest.root_dir.clone());
+        let (tx, rx) = mpsc::channel();
+        self.tts_loading = true;
+        self.tts_status = Some("Synthesizing Gemini 3.8 TTS…".to_string());
+        self.tts_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let res = match rt {
+                Ok(rt) => rt.block_on(tts_synthesize(TtsSynthesizeRequest {
+                    project_root: root,
+                    text: script,
+                    model: TtsModelId::Gemini38FlashLiteTts,
+                    voice: TtsVoiceName::Kore,
+                    style_prompt: None,
+                })),
+                Err(e) => Err(e.to_string()),
+            };
+            let mapped = res.map(|r| (r.relative_path, r.duration_sec, r.waveform_peaks));
+            let _ = tx.send(mapped);
+        });
+    }
+
+    fn add_generated_tts_clip(&mut self, rel_path: String, duration: f64, peaks: Vec<f32>) {
+        let mut next = self.manifest.clone();
+        let track_id = next
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "track-a1".to_string());
+        let mut clip = Clip::new(
+            format!("clip-tts-{}", uuid::Uuid::new_v4().simple()),
+            track_id,
+            TrackKind::Audio,
+            "Gemini TTS Voiceover",
+            self.playhead_sec,
+            duration.max(0.5),
+        );
+        clip.source_path = Some(rel_path);
+        clip.waveform_peaks = Some(peaks);
+        next.clips.push(clip);
+        self.commit_manifest(next);
+    }
+
+    pub fn trigger_export(&mut self) {
+        if self.export_loading {
+            return;
+        }
+        let out_path = self.export_path_edit.text.trim().to_string();
+        if out_path.is_empty() {
+            self.export_status = Some("Specify an output file path".to_string());
+            return;
+        }
+        let manifest = self.manifest.clone();
+        let scenes = self.motion_scenes.clone();
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&manifest.root_dir));
+        let (tx, rx) = mpsc::channel();
+        self.export_loading = true;
+        self.export_status = Some("Rendering offscreen wgpu → FFmpeg…".to_string());
+        self.export_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let output_file = if Path::new(&out_path).is_absolute() {
+                PathBuf::from(&out_path)
+            } else {
+                root.join(&out_path)
+            };
+            if let Some(parent) = output_file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let mut opts = anakot_export::PipeExportOptions::from_manifest(
+                &manifest,
+                output_file.to_string_lossy().into_owned(),
+            );
+            opts.project_root = root.to_string_lossy().into_owned();
+            let res =
+                anakot_export::export_timeline_with_wgpu_pipe(&manifest, &scenes, &opts, |_| {})
+                    .map(|_| output_file.to_string_lossy().into_owned())
+                    .map_err(|e| e.to_string());
+            let _ = tx.send(res);
+        });
+    }
+
+    /// Snap helper used during timeline drags and trims.
+    pub fn snap_time(&mut self, raw_time: f64, exclude_ids: &[String]) -> f64 {
+        let threshold_sec = (10.0 / self.pixels_per_sec.max(10.0)).clamp(0.03, 0.35);
+        let res = compute_snap(
+            &self.manifest,
+            &SnapQuery {
+                time_sec: raw_time,
+                threshold_sec,
+                playhead_sec: self.playhead_sec,
+                exclude_clip_ids: exclude_ids.to_vec(),
+                snap_to_grid_fps: Some(self.manifest.fps),
+                enabled: self.magnet_snap,
+            },
+        );
+        self.active_snap_guide = res.guide_time;
+        res.snapped_time
+    }
+
+    /// Helper invoked by timeline drag update.
+    /// In `CollisionMode::Block`, smoothly edge-clamps dragged clips flush against
+    /// adjacent clips on the same track (zero overlap, never feels frozen/stuck!).
+    pub fn preview_move_clips(
+        &mut self,
+        initial: &ProjectManifest,
+        clip_ids: &[String],
+        delta_sec: f64,
+        target_track: Option<&str>,
+    ) {
+        let effective_delta = if self.collision_mode == CollisionMode::Block {
+            clamp_move_delta_non_overlapping(initial, clip_ids, delta_sec, target_track)
+        } else {
+            delta_sec
+        };
+
+        let mut working = initial.clone();
+        if move_clips(
+            &mut working,
+            clip_ids,
+            effective_delta,
+            target_track,
+            self.collision_mode,
+        )
+        .is_ok()
+        {
+            self.manifest = working;
+        } else if target_track.is_some() && self.collision_mode == CollisionMode::Block {
+            // If cross-track landing was completely blocked, still slide smoothly on original track.
+            let same_track_delta =
+                clamp_move_delta_non_overlapping(initial, clip_ids, delta_sec, None);
+            let mut fallback = initial.clone();
+            if move_clips(
+                &mut fallback,
+                clip_ids,
+                same_track_delta,
+                None,
+                self.collision_mode,
+            )
+            .is_ok()
+            {
+                self.manifest = fallback;
+            }
+        }
+    }
+
+    pub fn preview_trim_clip(
+        &mut self,
+        initial: &ProjectManifest,
+        clip_id: &str,
+        edge: TrimEdge,
+        target_time: f64,
+    ) {
+        let effective_time = if self.collision_mode == CollisionMode::Block {
+            clamp_trim_target_non_overlapping(initial, clip_id, edge, target_time)
+        } else {
+            target_time
+        };
+        let mut working = initial.clone();
+        if trim_clip(&mut working, clip_id, edge, effective_time, self.collision_mode).is_ok() {
+            self.manifest = working;
+        }
+    }
+
+    pub fn preview_transition_handle(
+        &mut self,
+        initial: &ProjectManifest,
+        clip_id: &str,
+        placement: TransitionPlacement,
+        duration_sec: f64,
+    ) {
+        let mut working = initial.clone();
+        let kind = if duration_sec <= 0.04 {
+            TransitionKind::None
+        } else {
+            TransitionKind::Fade
+        };
+        if set_intro_outro_transition(&mut working, clip_id, placement, kind, duration_sec).is_ok()
+        {
+            self.manifest = working;
+        }
+    }
+
+    pub fn apply_marquee_select(
+        &mut self,
+        min_time: f64,
+        max_time: f64,
+        track_ids: &[String],
+    ) {
+        self.selected_clip_ids = box_select_clips(&self.manifest, min_time, max_time, track_ids);
+        self.sync_inspector_fields();
+    }
+}
+
+/// Smoothly edge-clamp a drag `delta_sec` in `CollisionMode::Block` so dragged clips
+/// slide flush against adjacent clips on the same track (zero overlap, never feels stuck).
+pub fn clamp_move_delta_non_overlapping(
+    initial: &ProjectManifest,
+    clip_ids: &[String],
+    delta_sec: f64,
+    target_track: Option<&str>,
+) -> f64 {
+    if !delta_sec.is_finite() || clip_ids.is_empty() {
+        return 0.0;
+    }
+    let moving_set: HashSet<&str> = clip_ids.iter().map(String::as_str).collect();
+    let moving_clips: Vec<&Clip> = initial
+        .clips
+        .iter()
+        .filter(|c| moving_set.contains(c.id.as_str()))
+        .collect();
+    if moving_clips.is_empty() {
+        return delta_sec;
+    }
+
+    // Never allow any moving clip to cross below t = 0.0.
+    let min_start = moving_clips
+        .iter()
+        .map(|c| c.timeline_start)
+        .fold(f64::INFINITY, f64::min);
+    let mut clamped = delta_sec.max(-min_start);
+
+    // Cross-track single-clip landing: if desired placement overlaps a neighbor on `dest_tid`,
+    // snap flush to the closest valid edge on `dest_tid`.
+    if moving_clips.len() == 1 {
+        if let Some(dest_tid) = target_track {
+            let c = moving_clips[0];
+            if dest_tid != c.track_id {
+                let desired_start = (c.timeline_start + clamped).max(0.0);
+                let desired_end = desired_start + c.duration;
+                let others: Vec<&Clip> = initial
+                    .clips
+                    .iter()
+                    .filter(|o| o.track_id == dest_tid && !moving_set.contains(o.id.as_str()))
+                    .collect();
+                let overlaps = |s: f64, e: f64| -> bool {
+                    others
+                        .iter()
+                        .any(|o| s < o.timeline_end() - 1e-6 && e > o.timeline_start + 1e-6)
+                };
+                if overlaps(desired_start, desired_end) {
+                    let mut best_start: Option<(f64, f64)> = None;
+                    for o in &others {
+                        for cand_s in [o.timeline_end(), (o.timeline_start - c.duration).max(0.0)] {
+                            if cand_s >= 0.0 && !overlaps(cand_s, cand_s + c.duration) {
+                                let dist = (cand_s - desired_start).abs();
+                                if best_start.is_none_or(|(bd, _)| dist < bd) {
+                                    best_start = Some((dist, cand_s));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((_, snap_s)) = best_start {
+                        return snap_s - c.timeline_start;
+                    }
+                }
+                return clamped;
+            }
+        }
+    }
+
+    // Same-track smooth edge clamping (works for both single-clip & multi-clip drags).
+    for c in &moving_clips {
+        let dest_tid = target_track.unwrap_or(c.track_id.as_str());
+        for other in &initial.clips {
+            if other.track_id != dest_tid || moving_set.contains(other.id.as_str()) {
+                continue;
+            }
+            if clamped > 0.0 && other.timeline_start >= c.timeline_end() - 1e-6 {
+                let max_right = (other.timeline_start - c.timeline_end()).max(0.0);
+                clamped = clamped.min(max_right);
+            } else if clamped < 0.0 && other.timeline_end() <= c.timeline_start + 1e-6 {
+                let max_left = (other.timeline_end() - c.timeline_start).min(0.0);
+                clamped = clamped.max(max_left);
+            }
+        }
+    }
+    clamped
+}
+
+/// Smoothly edge-clamp a trim `target_time` in `CollisionMode::Block` flush against
+/// adjacent clips on the same track.
+pub fn clamp_trim_target_non_overlapping(
+    initial: &ProjectManifest,
+    clip_id: &str,
+    edge: TrimEdge,
+    target_time: f64,
+) -> f64 {
+    if !target_time.is_finite() {
+        return 0.0;
+    }
+    let Some(clip) = initial.clips.iter().find(|c| c.id == clip_id) else {
+        return target_time.max(0.0);
+    };
+    const MIN_CLIP_DUR: f64 = 0.08;
+    match edge {
+        TrimEdge::Start => {
+            let mut min_t = 0.0_f64;
+            for other in &initial.clips {
+                if other.id != clip.id
+                    && other.track_id == clip.track_id
+                    && other.timeline_end() <= clip.timeline_start + 1e-6
+                {
+                    min_t = min_t.max(other.timeline_end());
+                }
+            }
+            let max_t = (clip.timeline_end() - MIN_CLIP_DUR).max(min_t);
+            target_time.clamp(min_t, max_t)
+        }
+        TrimEdge::End => {
+            let mut max_t = f64::INFINITY;
+            for other in &initial.clips {
+                if other.id != clip.id
+                    && other.track_id == clip.track_id
+                    && other.timeline_start >= clip.timeline_end() - 1e-6
+                {
+                    max_t = max_t.min(other.timeline_start);
+                }
+            }
+            let min_t = clip.timeline_start + MIN_CLIP_DUR;
+            target_time.clamp(min_t, max_t.max(min_t))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anakot_project::SceneDiff;
+
+    #[test]
+    fn follow_ai_jumps_to_landed_scene_and_auto_pauses_on_manual_scrub() {
+        let mut state = EditorState::new_demo(false);
+        assert!(state.follow_ai);
+        assert!(!state.follow_ai_paused_by_user);
+
+        // External AI scene lands at t=8.5s -> Follow-AI jumps playhead and pulses clip.
+        let mut next = state.manifest.clone();
+        next.clips.push(Clip::new(
+            "clip-ai-3",
+            "track-v2",
+            TrackKind::Video,
+            "Scene 3 · AI CTA",
+            8.5,
+            3.5,
+        ));
+        let diff = SceneDiff {
+            added_clip_ids: vec!["clip-ai-3".into()],
+            updated_clip_ids: Vec::new(),
+            removed_clip_ids: Vec::new(),
+            latest_scene_time: Some(8.5),
+            latest_scene_label: Some("Scene 3 · AI CTA".into()),
+        };
+        state.apply_watch_event(ProjectWatchEvent::ProjectUpdated {
+            manifest: next,
+            diff: Some(diff),
+        });
+        assert!((state.playhead_sec - 8.5).abs() < 1e-6);
+        assert!(state.ai_pulse_clips.contains_key("clip-ai-3"));
+
+        // User manually scrubs -> Follow-AI auto-pauses immediately.
+        state.user_scrub_to(2.0);
+        assert!((state.playhead_sec - 2.0).abs() < 1e-6);
+        assert!(!state.follow_ai);
+        assert!(state.follow_ai_paused_by_user);
+
+        // Subsequent AI scene landing does NOT hijack user's manual playhead!
+        let mut next2 = state.manifest.clone();
+        next2.clips.push(Clip::new(
+            "clip-ai-4",
+            "track-v2",
+            TrackKind::Video,
+            "Scene 4 · Outro",
+            12.0,
+            2.5,
+        ));
+        let diff2 = SceneDiff {
+            added_clip_ids: vec!["clip-ai-4".into()],
+            updated_clip_ids: Vec::new(),
+            removed_clip_ids: Vec::new(),
+            latest_scene_time: Some(12.0),
+            latest_scene_label: Some("Scene 4 · Outro".into()),
+        };
+        state.apply_watch_event(ProjectWatchEvent::ProjectUpdated {
+            manifest: next2,
+            diff: Some(diff2),
+        });
+        assert!(
+            (state.playhead_sec - 2.0).abs() < 1e-6,
+            "paused Follow-AI must not hijack playhead"
+        );
+        assert!(state.ai_pulse_clips.contains_key("clip-ai-4"));
+    }
+}

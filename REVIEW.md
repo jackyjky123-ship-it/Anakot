@@ -1,788 +1,735 @@
-# Anakot — Code Review & Live Verification (`REVIEW.md`)
+# Review 1 — Light (`feat/native-core-engine`, Wave 1 Task 1)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-native`
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 5 & Section 7)
+- **Round 1 Commit (`5bbc8ed`):** FAIL (4 High + 2 Medium bugs found)
+- **Round 2 Commit (`25a29ff`):** **PASS** (all 6 findings resolved, regression-tested, and verified via adversarial execution)
 
 ---
 
-## Branch 1: `feat/providers-and-skill` (Light)
+## Round 2 Verification Summary (`25a29ff`)
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light`
-- **Commit:** `1193892` (`feat(agents): harden providers, overhaul editing skill, add future hooks`)
-- **Reviewer:** Near
-- **Verdict:** **FAIL** (2 Blockers, 4 Majors, 3 Minors)
-
-### Test & Live Verification Runs
-
-| Check | Result | Notes |
-| :--- | :--- | :--- |
-| `cargo test` (`src-tauri`) | PASS | 168 passed, 0 failed |
-| `cargo clippy --all-targets` | PASS (with 1 pre-existing warning) | 0 warnings in Light's files; 1 pre-existing `clippy::large_enum_variant` in `src/project/watcher.rs:26` |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run src/types` | PASS | 2 files, 11 passed |
-| `npx vitest run` (full suite) | FAIL (1/432) | `src/components/chat/__tests__/AiChatPane.test.tsx:220` expects removed `"gpt-5-codex"` option (Misa-owned file; flag for Task 4 merge) |
-| Live `agy 1.6.4` (`--version`, `login --status`, `models`, `stream-json` single + tool call, `--model`) | PARTIAL | Models (`3.55s`) and `write_file` tool run work; `--version` took `0.458s` (close to 600ms timeout); `ask_question`/`sed_file`/error-tool edge cases noted below |
-| Live `opencode v2.6.7` (`--version`, `auth list`, `models`, `run --format json --auto` single + tool call + `#high` variant) | **FAIL** | Multi-step tool run emits `"step_finish"` with `"reason":"tool-calls"` before final prose — parser prematurely completes the run (Blocker #1) |
-| Live `claude 2.1.332` (`--version`, `auth status`, `--help`) | PASS | Verified `"fable"` is a real CLI alias; piped `claude auth status` completes in `0.38s` |
-| Secrets / exposed API keys scan | PASS | Zero exposed keys, tokens, or credentials in diff |
-
-### Positive Highlights
-- `SKILL.md` (220 lines) is crisp, accurate against `project.json` and FFmpeg capabilities, and well-synced with `skill.rs`, `templates-and-export.md`, and `src/templates/agentGuide.ts`.
-- `TemplateMeta` additive optional fields (`aspectRatios`, `previewThumbnail`) and `CONTEXT.md` sections (`## Available Templates`, `## Reference Video Blueprint`) are 100% backward-compatible with legacy manifests.
-- `detect_providers` parallelization via `std::thread::scope` preserves stable `PROVIDER_ORDER` and catches thread panics safely via `unavailable_provider`.
-- `claude` (`sonnet`/`opus`/`fable`/`haiku`) and `codex` (`gpt-5.3-codex`, `gpt-5.4`, etc.) static catalogs and `opencode` `#variant` flag forwarding work cleanly.
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **65 / 65 unit tests passed** (up from 57, +8 new regression tests across 8 crates), 0 failed, 0 ignored |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| Clean-room hygiene & secrets | **PASS** | Zero GPL-3.0 code copied; zero real API keys/secrets; `0600` secrets permissions & zero-leak `--tts-cli` verified |
+| File ownership | **PASS** | `5bbc8ed..25a29ff` modifies only 11 files inside Light's owned crates (`anakot-{agents,core,export,gpu,project}`); zero edits to `anakot-ui`, `anakot-editor`, `PLAN.md`, or `main` |
+| Slang shader compilation (`anakot-slang-build`) | **PASS** | Updated `ui_sdf.slang` and `compositor.slang` + `waveform.slang` compile cleanly to WGSL |
+| Headless `wgpu` rendering | **PASS** | Sub-viewport compositing, zero-readback `OffscreenTarget` blit, and white+alpha glyph mask pixel readback all verified |
+| Adversarial verification harness | **PASS** | All 6 Review 1 reproduction scenarios re-run against `25a29ff` — 100% pass |
 
 ---
 
-### Findings
+## Round 1 Findings Resolution Audit
 
-#### 1. [Blocker] OpenCode multi-step tool runs prematurely emit `Completed` on `"reason": "tool-calls"`
-- **File:** `src-tauri/src/agents/dispatcher.rs:247-263` (and `1453-1464`, `1518-1522`)
+### [HIGH-1] `HybridChatController` edit prompt classification & blank input — **RESOLVED**
+- **Fix verified (`crates/anakot-agents/src/hybrid_chat.rs`):**
+  - Replaced unanchored `.contains(...)` matching with whole-word/whole-phrase tokenization (`tokenize_lower`, `equals_tokens`, `contains_token_seq`).
+  - Expanded imperative `EDIT_START_VERBS` (`update`, `use`, `give`, `set`, `retake`, `check`, etc.) and restricted standalone check-ins (`"update"`, `"eta"`, `"finished"`, etc.) to exact whole-prompt matches.
+  - Added `MidRunAction::Ignored` for blank/whitespace-only inputs and updated `steer_now_inline` to return `Option<SteerCommand>`.
+- **Verification:** `review1_high1_edit_prompts_never_swallowed_and_blank_input_ignored` passes + adversarial harness confirmed all 8 edit prompts dispatch/queue cleanly and blank input returns `MidRunAction::Ignored`.
+
+### [HIGH-2] `ProjectWatcher` rapid commits & self-write `SceneDiff` baseline — **RESOLVED**
+- **Fix verified (`crates/anakot-project/src/watcher.rs`):**
+  - Deduplication now keys on `(path, content_hash)` via `is_duplicate_event` so distinct rapid commits within 80ms are never dropped.
+  - Suppressed studio self-writes advance `last_manifest` before returning `None`, and `ProjectWatcher::sync_baseline` is exposed for immediate in-app sync.
+- **Verification:** `review1_high2_rapid_consecutive_commits_never_dropped` and `review1_high2_suppressed_self_write_advances_baseline_for_subsequent_ai_diff` pass + adversarial harness verified 25ms rapid commits deliver all 4 clips and post-self-write AI diffs contain only `["ai-scene-1"]`.
+
+### [HIGH-3] `anakot-gpu` sub-viewport compositing, external blit API, and glyph mask alpha — **RESOLVED**
+- **Fix verified (`crates/anakot-gpu/src/{compositor.rs,ui_batch.rs,lib.rs}`, `shaders/{compositor.slang,ui_sdf.slang}`):**
+  - Added `StageCompositor::render_scene_in_viewport` and `render_evaluated_frame_in_viewport(..., viewport: Option<UiRect>, clear_background: bool)` using `LoadOp::Load` + `set_viewport` + `set_scissor_rect` + transition-exempt backdrop quad (`extra.w = 1.0`).
+  - Added `UiBatchRenderer::draw_texture_view` and `draw_offscreen_target` for zero-readback GPU blitting of `OffscreenTarget` in the same `CommandEncoder`.
+  - Fixed `ui_sdf.slang` glyph coverage to `float cov = sampled.a;` matching standard white+alpha RGBA8 `cosmic-text` masks.
+- **Verification:** `review1_high3_sub_viewport_compositing_external_blit_and_white_alpha_glyphs` passes with actual GPU pixel readback assertions for all three behaviors.
+
+### [HIGH-4] `export_timeline_with_wgpu_pipe` stderr deadlock, track priority/hidden, and odd dimensions — **RESOLVED**
+- **Fix verified (`crates/anakot-export/src/{pipe_export.rs,lib.rs}`):**
+  - Added `validate_pipe_export_options` rejecting empty `output_path`, odd or `< 2` dimensions, and non-finite/non-positive FPS with `ExportError::InvalidRequest`.
+  - Added `-nostats` and a concurrent `stderr_thread` draining FFmpeg `stderr` while piping frames (preventing pipe buffer deadlocks).
+  - Added `select_active_motion_clip` skipping `track.hidden` and selecting by highest sequencer `channel`.
+- **Verification:** `review1_high4_rejects_odd_dimensions_and_honors_hidden_tracks_and_channel_priority` passes + adversarial harness confirmed odd dimensions return `Err(ExportError::InvalidRequest)` and 36-frame MP4 pipe export completes cleanly.
+
+### [MEDIUM-1] `timeline_edit` NaN guard, batch `Overwrite` bisection, and `trim_clip` `NewTrack` — **RESOLVED**
+- **Fix verified (`crates/anakot-core/src/timeline_edit.rs`):**
+  - Guarded `ripple_trim_to_playhead`, `move_clips`, and `set_intro_outro_transition` against non-finite inputs.
+  - `apply_overwrite_collisions` pushes bisected right halves back into `next_fragments` and allocates globally unique IDs via `allocate_unique_id`.
+  - `trim_clip` now handles `CollisionMode::NewTrack` by allocating an overflow track on collision.
+- **Verification:** `review1_medium1_nan_rejected_batch_overwrite_splits_all_and_trim_new_track` passes + adversarial harness verified sequential double bisection maintains globally unique IDs.
+
+### [MEDIUM-2] `RationalTime` deserialization invariants & `to_frames`/`Add` overflow — **RESOLVED**
+- **Fix verified (`crates/anakot-core/src/time.rs`):**
+  - Custom `Deserialize` rejects `den == 0` and canonicalizes sign/GCD via `RationalTime::new`.
+  - `reduce_and_fit` scales `num` and `den` together by the same divisor when `lcm > i64::MAX`, preserving fractional accuracy (`rel_err = 0.00e0` on `1/4_000_000_007 + 1/4_000_000_009`).
+  - `to_frames` handles `den <= 0` and saturates cleanly to `i64::MIN..=i64::MAX`.
+- **Verification:** `review1_medium2_deserialize_canonicalizes_and_rejects_zero_den` and `review1_medium2_to_frames_saturates_and_add_preserves_value_on_large_lcm` pass + adversarial harness confirmed all checks.
+
+---
+
+## Informational Notes for Merge / Task 2 (Non-Blocking)
+
+1. **Headless motion text layers in `anakot-export`:** `StageCompositor` still expects caller-uploaded rasterized text textures for `EvaluatedPrimitiveKind::Text`; live preview in `anakot-ui` will render text via `cosmic-text`, while headless export text rasterization can be wired in Wave 1/Wave 2 as needed.
+2. **Workspace `.gitignore` (for L):** Add `/target/` to root `.gitignore` on `native-rust` so pure-Rust builds don't show `target/` as untracked.
+3. **Merge onto `native-rust` (for L):** `feat/native-core-engine` branched from `252cc14` before `67bd8c3` (`PLAN.md` Option A theme lock) and did not modify `PLAN.md`; merging into `native-rust` will preserve `67bd8c3` cleanly.
+
+---
+
+## Verdict
+
+**PASS** — `feat/native-core-engine` (`25a29ff`) is ready for L to merge into `native-rust` and unblock Misa's Wave 1 Task 2.
+
+
+---
+
+# Review 2 — Misa (`feat/native-nori-ui`, Wave 1 Task 2)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Worktree / Commit:** `/media/spiderweb/DATA/AiVideoEditor-misa-native` (`29eaac8`, base `native-rust` `00767b4`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 6 & Section 7)
+- **Verdict:** **FAIL** (1 Critical crash on live Vulkan window launch, 4 High bugs, 3 Medium bugs — must fix before merging into `native-rust`)
+
+---
+
+## Baseline Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | 74 / 74 tests passed across all 10 crates (`anakot-ui`: 4, `anakot-editor`: 5, Light's 8 crates: 65) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| File ownership | **PASS** | Only `Cargo.toml` workspace registration + `crates/anakot-ui/**` + `crates/anakot-editor/**` (20 files); zero edits to Light's 8 crates or `main` |
+| Clean-room hygiene & Option A visual identity | **PASS** | Matte obsidian/graphite + Anakot Surgical Crimson theme tokens, zero GPL code copied, zero exposed secrets/API keys |
+| 1440×900 idle & AI streaming PNG snapshots | **PARTIAL** | Studio layout, typography, waveforms, stereo dB meter, and Live Process Card look strong overall, but 3 concrete visual overlap/clipping bugs were found (see HIGH-4) |
+| Live desktop Vulkan/X11 window launch (`./target/debug/anakot`) | **FAIL (CRASH)** | Immediate Frame-1 `wgpu` validation panic on `Bgra8Unorm` swapchain (see CRITICAL-1) |
+| Zero-leak TTS CLI (`anakot --tts-cli --status`) | **FAIL** | Ignores `--tts-cli` and attempts to open a GUI window (see HIGH-1) |
+
+---
+
+## Findings (Ranked by Severity)
+
+### [CRITICAL-1] Live desktop window crashes immediately on Frame 1 on BGRA8 swapchains (`wgpu` format mismatch)
+- **File:** `crates/anakot-editor/src/renderer.rs` (`StudioRenderer::new`, line 36)
 - **Steps to repeat:**
-  1. Run OpenCode live with any prompt that edits a file:
-     `opencode run --format json --auto "Create a file named test.txt containing hello world, then say DONE."`
-  2. Feed the real NDJSON stream into `NdjsonParser`:
-     - Line 1: `{"type":"step_start",...}`
-     - Line 2: `{"type":"tool_use",...,"part":{"type":"tool","tool":"write","state":{"status":"completed","input":{"content":"hello world\n","path":"/tmp/near-live-tool/test.txt"},...}}}`
-     - Line 3: `{"type":"step_finish",...,"part":{"type":"step-finish","reason":"tool-calls",...}}`
-     - Line 4: `{"type":"step_start",...}`
-     - Line 5: `{"type":"text",...,"part":{"type":"text","text":"DONE",...}}`
-     - Line 6: `{"type":"step_finish",...,"part":{"type":"step-finish","reason":"stop",...}}`
-- **Expected:** `step_finish` with `"reason": "tool-calls"` is an intermediate step boundary, NOT run completion. Only a terminal finish reason (or process exit) should emit `AgentChatEventKind::Completed`, and internal machine reasons (`"tool-calls"`, `"stop"`) must never be emitted as user-visible assistant message text.
-- **Actual:** `NdjsonParser::handle_value` unconditionally matches `"step_finish"` and emits `AgentChatEventKind::Completed` with `text: Some("tool-calls")` right after step 1:
-  - Because `AiChatPane.tsx:788-797` fills empty assistant content with `event.text` on `completed` and calls `finish()`, the assistant bubble becomes `"tool-calls"`, the Stop button disappears while OpenCode is still running, and step 2's `"DONE"` delta appends into `"tool-callsDONE"` (corrupting user-visible output).
-  - `dispatcher.rs:1460` sets `saw_terminal = true` after step 1, so if OpenCode later exits non-zero in step 2 without emitting an NDJSON error event, the crash is silently swallowed (`dispatcher.rs:1519`).
-  - Even on single-step edit-only turns, `reason: "stop"` leaks `"stop"` as `Completed.text`.
+  Run `./target/debug/anakot --width 1280 --height 720` on a live Linux Vulkan/X11 (or macOS/Windows) display whose swapchain format is `Bgra8Unorm`.
+- **Expected result:**
+  The native `anakot` studio window opens cleanly and renders the 5-zone studio at 60fps.
+- **Actual result (reproduced live on `DISPLAY=:0`):**
+  Immediate panic on Frame 1:
+  ```
+  wgpu error: Validation Error
+  In RenderPass::end -> In a set_pipeline command:
+  Incompatible color attachments at indices [0]: the RenderPass uses textures with formats
+  [Some(Rgba8Unorm)] but the RenderPipeline with 'compositor-pipeline' label uses attachments
+  with formats [Some(Bgra8Unorm)]
+  ```
+  Root cause: `StudioRenderer::new` creates `stage_target = ctx.create_offscreen_target(960, 540)` (which is always `Rgba8Unorm`), then builds `StageCompositor::new(ctx, target_format)` using the window swapchain's `Bgra8Unorm` format instead of `stage_target.format`. Headless snapshot tests masked this because headless `OffscreenTarget` also uses `Rgba8Unorm`.
+- **Severity:** **Critical** (complete crash on live launch)
 
-#### 2. [Blocker] `list_models_with_cache` caches failed / static-fallback results for 5 minutes, and `clear_model_cache()` is never called on sign-in
-- **Files:** `src-tauri/src/agents/providers.rs:407-455`, `src-tauri/src/agents/mod.rs:98-137`
+---
+
+### [HIGH-1] `--tts-cli` entrypoint missing in `anakot` binary (breaks zero-leak Gemini TTS for AI agents)
+- **File:** `crates/anakot-editor/src/main.rs` (`parse_args` / `main`, lines 29–80)
 - **Steps to repeat:**
-  1. Call `list_ai_models("agy", null, null)` (or `"opencode"`) when logged out, offline, when the probe times out / exits non-zero, or when a custom binary path does not yet exist.
-  2. Sign in via `agent_provider_login` (or restore network / create the binary), then call `list_ai_models("agy", null, null)` again within 5 minutes.
-- **Expected:** Only successful, non-empty live CLI catalog results should be cached in `MODEL_CACHE`. Fallback `static_models(id)` results must never be cached. Additionally, `agent_provider_login` should clear the cache (via `providers::clear_model_cache()`) when login completes so freshly authenticated accounts immediately load live models.
-- **Actual:** `fetch_models` returns `Vec<AiModelInfo>` without distinguishing live vs static fallback, and `list_models_with_cache` unconditionally inserts the result into `MODEL_CACHE` for 300 seconds. Failed/unauthenticated probes poison the cache with stale static models (e.g. `gemini-3-pro` instead of real `agy 1.6.4` models) for 5 minutes. `clear_model_cache()` has zero callers anywhere in the codebase.
+  Run `env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/anakot --tts-cli --status` (the exact command AI agents run via `"$ANAKOT_CLI_BIN" --tts-cli --status` per `SKILL.md` and `anakot-agents/src/dispatcher.rs`).
+- **Expected result:**
+  Routes directly to `anakot_tts::cli::run_from_args(...)` without initializing `winit` or `wgpu`, printing `{"ok":true,"configured":...,"source":...}` and exiting with the CLI exit code.
+- **Actual result (reproduced):**
+  `parse_args` ignores `--tts-cli` / `--status`, tries to launch the `winit` desktop window, and exits `1` (`neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`).
+- **Severity:** **High** (breaks zero-leak TTS integration for all AI providers)
 
-#### 3. [Major] Synchronous `#[tauri::command]` on `detect_ai_providers` and `list_ai_models` blocks the Tauri main UI thread for up to 20s
-- **File:** `src-tauri/src/agents/mod.rs:72-92`
-- **Steps to repeat:** Invoke `list_ai_models("agy", null, true)` (took `3.55s` live on this machine, bounded by `MODEL_LIST_TIMEOUT = 20_000ms`) or `detect_ai_providers(null)` (up to `~2.1s`) from the desktop frontend.
-- **Expected:** Blocking CLI subprocess probes run off the main UI thread using `pub async fn` + `tokio::task::spawn_blocking` (matching `export_video`, `import_media`, `extract_reference_video`, and `tts_synthesize`).
-- **Actual:** Both commands are synchronous `pub fn`. In Tauri v2, synchronous commands execute on the main event-loop thread, freezing the entire studio UI window for the full duration of the CLI probe (up to 20 seconds now that `MODEL_LIST_TIMEOUT` was raised from 5s to 20s).
+---
 
-#### 4. [Major] `run_probe` does not kill child process groups — hanging wrapper scripts/binaries deadlock `detect_providers` and `list_models` past their timeout
-- **File:** `src-tauri/src/agents/providers.rs:629-665`
+### [HIGH-2] Event loop sleeps indefinitely when idle — external `ProjectWatcher` edits & provider probe results do not render until user input
+- **File:** `crates/anakot-editor/src/app.rs` (`run`, line 47; `about_to_wait`, lines 307–319)
 - **Steps to repeat:**
-  1. Point a provider's custom binary path to a hanging wrapper script (`#!/bin/sh\nsleep 30`).
-  2. Call `detect_providers` (600ms version timeout / 1500ms auth timeout) or `list_models`.
-- **Expected:** After the timeout expires, the process and all spawned child processes are terminated immediately and `run_probe` returns `None` within ~timeout.
-- **Actual:** `run_probe` does not call `pty_manager::configure_new_process_group(&mut cmd)` before spawning, and on timeout only calls `child.kill()`. Killing `/bin/sh` leaves the grandchild `sleep 30` alive holding the inherited `stdout`/`stderr` pipe write ends open, causing `stdout_thread.join()` and `stderr_thread.join()` to block for the entire 30s (or indefinitely), completely bypassing the timeout.
+  Open a project folder with `anakot --project <dir>`, leave the app idle (paused, no in-app AI run, pointer stationary), and write an updated `project.json` or `motion/scene-1.motion.json` from an external terminal/AI agent.
+- **Expected result:**
+  The app wakes promptly when external filesystem changes or background provider probe results arrive (e.g., via `EventLoopProxy` wakeup or `ControlFlow::WaitUntil(Instant::now() + 80ms)` while a watcher/probe is active), runs `state.tick()`, hot-reloads the scene onto the GPU stage, and Follow-AI auto-jumps.
+- **Actual result:**
+  `ControlFlow::Wait` + `about_to_wait` only requests redraws when `is_playing || chat.is_working() || !ai_pulse_clips.is_empty() || toast.is_some() || tts_loading || export_loading`. When idle, `state.tick()` is never invoked until the user moves the mouse or presses a key.
+- **Severity:** **High** (breaks live external-edit hot reload & Follow-AI guarantee)
 
-#### 5. [Major] `read_pipe` 64 KB cap truncates mid-line/mid-UTF-8 into bogus model IDs, and `parse_opencode_models` accepts non-model lines
-- **File:** `src-tauri/src/agents/providers.rs:294-329, 684-701`
+---
+
+### [HIGH-3] Click-through on modals and floating dropdowns; outside click does not dismiss dropdowns
+- **Files:**
+  - `crates/anakot-editor/src/renderer.rs` (`render_frame`, lines 79–163)
+  - `crates/anakot-editor/src/ui_chat.rs` (lines 729–802)
+  - `crates/anakot-editor/src/ui_inspector.rs` (lines 250–291)
 - **Steps to repeat:**
-  1. Feed >64 KB of `opencode models` output to `read_pipe` where byte 65536 splits `"openrouter/anthropic/claude-sonnet-4-5\n"` → `"openrouter/anthr"`.
-  2. Pass single-token noise (`"Loading..."`), a leading-slash path (`"/home/user/.config/opencode/config.json"`), or a trailing `#` (`"opencode/model#"`) to `parse_opencode_models`.
-- **Expected:**
-  - When `read_pipe` hits `MAX_PIPE_BYTES`, discard any incomplete trailing line after the last `\n` so a truncated line (or split UTF-8 codepoint) is never parsed as a valid model ID.
-  - `parse_opencode_models` should require `provider/model[#variant]` with non-empty `provider` and `base_name`, reject/strip empty variant after `#`, and ignore single-token log/status lines without `/`.
-  - `parse_agy_models` should also deduplicate IDs.
-- **Actual:**
-  - Truncated tail at 64 KB is emitted as a bogus selectable model ID (`"openrouter/anthr"`).
-  - Lines without `/` fall into `.unwrap_or(("opencode", trimmed))`, turning `"Loading..."` into model `"Loading..."`.
-  - Leading-slash paths like `"/tmp/err"` pass with `provider = ""`, producing hint `" via OpenCode"`.
-  - `"opencode/model#"` keeps the invalid trailing `#` in `id`.
+  1. Open the Export modal (`Ctrl+E`) or Shortcuts modal and click inside it (e.g. `"Start Export"`, the export path input, or the dimmed backdrop).
+  2. Open the AI panel's Provider or Model dropdown and click an option overlapping a Scene Jump chip or Live Code Preview toggle.
+  3. Open the Inspector's FPS dropdown and click `"60 fps"` overlapping `"Canvas Width"`.
+  4. Click anywhere outside an open dropdown (FPS, Provider, or Model).
+- **Expected result:**
+  The topmost modal/popover intercepts and consumes pointer input so underlying controls never fire; clicking outside a dropdown/modal backdrop closes it cleanly.
+- **Actual result:**
+  1. All 5 studio panels process `input.mouse_pressed` before modals/popovers render, so clicks inside a modal or dropdown also trigger underlying buttons, text fields, timeline clips, or scrubber.
+  2. In `ui_inspector.rs`, clicking an FPS option does not consume `input.mouse_pressed`, so `"Canvas Width"` / `"Canvas Height"` rendered below it in the same frame also receives the click and grabs focus.
+  3. Clicking outside an open dropdown leaves `show_fps_dropdown` / `show_provider_menu` / `show_model_menu` stuck open.
+- **Severity:** **High** (corrupts interactive state whenever modals or dropdowns are used)
 
-#### 6. [Major] `dispatcher.rs` stdout/stderr streaming decodes raw `read()` chunks via `from_utf8_lossy`, corrupting multi-byte UTF-8 across buffer boundaries
-- **File:** `src-tauri/src/agents/dispatcher.rs:1469-1505`
-- **Steps to repeat:** Stream NDJSON containing multi-byte UTF-8 text (e.g., Thai titles/captions, em-dashes `—`, emojis) where a multi-byte sequence straddles the 4096-byte `stdout` buffer boundary (or 1024-byte `stderr` boundary).
-- **Expected:** Decode UTF-8 on complete newline-delimited byte frames (e.g., `BufReader::read_until(b'\n', &mut bytes)`) so multi-byte UTF-8 characters are never split mid-codepoint.
-- **Actual:** `String::from_utf8_lossy(&buffer[..n])` replaces split boundary bytes with `U+FFFD` (``), silently corrupting streamed assistant text, file paths, or JSON keys.
+---
 
-#### 7. [Minor] `VERSION_PROBE_TIMEOUT` (600ms) is too tight for `agy --version` (~458ms warm)
-- **File:** `src-tauri/src/agents/providers.rs:20`
-- **Steps to repeat:** Run `time agy --version` on this host (`real 0m0.458s` warm). Under cold start or 4-way concurrent probing at app launch, `agy --version` can exceed 600ms.
-- **Expected:** Give `VERSION_PROBE_TIMEOUT` sufficient headroom (e.g., 1500–2000ms) so `agy` does not intermittently report `version: None`.
-- **Actual:** Hardcoded at `600ms`.
+### [HIGH-4] Visual clipping & overlap reproduced in rendered PNG snapshots
+- **Files:**
+  - `crates/anakot-editor/src/ui_chat.rs` (lines 421–428, 538–555)
+  - `crates/anakot-editor/src/ui_timeline.rs` (lines 655–680)
+  - `crates/anakot-editor/src/ui_preview.rs` (lines 320–340)
+- **Steps to repeat:**
+  1. Run `cargo run -p anakot-editor -- --snapshot /tmp/anakot-review-ai.png --width 1440 --height 900 --demo-ai-streaming` and inspect the `Live Code / Manifest Preview` box.
+  2. Run `cargo run -p anakot-editor -- --snapshot /tmp/anakot-review-idle.png --width 1440 --height 900` and inspect `A1` (`Narration · Demo VO`) and `A2` (`Ambient Synth Bed`).
+  3. Run `cargo run -p anakot-editor -- --snapshot /tmp/anakot-review-small.png --width 960 --height 600` and inspect the Transport Bar.
+- **Expected result:**
+  1. All 4 lines in `Live Code / Manifest Preview` render completely with vertical padding.
+  2. Audio clip titles are readable without waveform bars slicing across the text.
+  3. Transport scrubber never overlaps the timecode readout at smaller supported window sizes (minimum window size is 720×480).
+- **Actual result (verified visually in PNGs):**
+  1. **`anakot-review-ai.png`:** Line 4 (`"layers": [`) is vertically sliced in half at the bottom of the code preview box because `box_h` equals `measure_wrapped_height(...)` while `inner_code.h = box_h - 8.0` removes 8px of vertical room without adding padding to `box_h`.
+  2. **`anakot-review-idle.png` & `anakot-review-ai.png`:** Pass C (`self.waveform.render`) draws over `ui_base` starting at `clip_r.y + 12.0` while clip titles span `clip_r.y + 2.0..18.0`, causing bright emerald waveform bars to paint directly over the bottom half of `"Narration · Demo VO"` and `"Ambient Synth Bed"`.
+  3. **`anakot-review-small.png` (960×600):** `slider_w = (tc_r.x - lx - 14.0).max(40.0)` pushes the scrubber knob directly on top of the first `0` of `00:00:01.08 / ...`.
+- **Severity:** **High** (visible UI overlap/clipping on primary studio views)
 
-#### 8. [Minor] `NdjsonParser` minor `agy 1.6.4` tool/question edge cases
-- **File:** `src-tauri/src/agents/dispatcher.rs:341-418, 857-861, 1020-1026`
+---
+
+### [MEDIUM-1] Text-editing & Inspector slider interaction bugs
+- **Files:**
+  - `crates/anakot-editor/src/ui_inspector.rs` (lines 206–345, 651–706, 810–872)
+  - `crates/anakot-editor/src/ui_header.rs` (lines 113–124)
+  - `crates/anakot-editor/src/ui_chat.rs` (lines 686–718)
+  - `crates/anakot-ui/src/widgets.rs` (lines 409–419)
+- **Steps to repeat / Details:**
+  1. **Inspector sliders don't drag:** `Opacity`, `Scale`, and `Volume` pass `dragging: false` to `draw_slider` and have no `ActiveDrag` capture, so dragging the slider knob does nothing after the initial click.
+  2. **Escape commits Header project rename:** Pressing `Escape` while editing `header:title_input` calls `input.blur()`, which triggers `!input.is_focused("header:title_input")` in `ui_header.rs` line 113 and **commits** the edited title instead of cancelling.
+  3. **Blur discards Inspector text edits:** Typing into `Name`, `Canvas Width`, `Canvas Height`, or `Clip Label` and clicking another field (without pressing Enter) never commits to `state.manifest` and silently reverts on the next `sync_inspector_fields()`.
+  4. **Missing composer caret / fixed end-of-line caret:** `chat:composer` renders no caret when focused, and `draw_text_input` always draws the caret at `inner.x + drawn_w` even when `field.cursor` is moved left via ArrowLeft/Home.
+- **Severity:** **Medium**
+
+---
+
+### [MEDIUM-2] Timeline drag allows cross-kind track corruption and collapses multi-selected clips onto one track
+- **File:** `crates/anakot-editor/src/ui_timeline.rs` (lines 803–817)
+- **Steps to repeat:**
+  1. Drag a Video MotionScene clip (`Scene 1 · Studio Hook`) down onto Audio track `A1`.
+  2. Marquee-select two clips on different tracks (`V2` and `V1`) and drag horizontally.
+- **Expected result:**
+  1. Dragging constrains clips to compatible track kinds (Video↔Video, Audio↔Audio) so a MotionScene clip cannot be silently turned into an Audio clip and disappear from the stage.
+  2. Multi-selected clips maintain their separate tracks when dragged horizontally.
+- **Actual result:**
+  1. `target_track` accepts any hovered lane regardless of `TrackKind`; `anakot_core::move_clips` overwrites `clip.kind = target_kind`, turning a Video MotionScene into an Audio clip.
+  2. Multi-clip drag passes `Some(hovered_track_id)` for all selected clips, collapsing clips from `V2` and `V1` onto the same track.
+- **Severity:** **Medium**
+
+---
+
+### [MEDIUM-3] `--project <dir>` loads hardcoded demo Media Bin & Welcome chips; `selected_object` omitted in AI requests; `add_track` ID collision risk
+- **Files:**
+  - `crates/anakot-editor/src/state.rs` (`from_bundle`, lines 185–208; `add_track`, lines 780–802)
+  - `crates/anakot-editor/src/chat.rs` (`ChatUiState::new`, lines 173–195; `dispatch_run`, line 631)
 - **Details:**
-  - Line 342: `first_string_in(update, &["tool_name", "tool_name", "tool"])` duplicates `"tool_name"` and does not fall back to `tool_info.name`.
-  - Lines 341–411: `if step_type.contains("tool")` returns before checking `if state == "error"`, so a tool step in error state skips the error branch.
-  - Line 857: `parse_question_list` checks `multiSelect`/`multi_select` but not `is_multi_select` (used by `agy 1.6.4`'s `ask_question` tool).
-  - Line 1020: `is_modifying_tool` omits `sed_file` (present in `agy 1.6.4` `init.tools`).
-
-#### 9. [Minor] Cross-branch / sync hygiene notes
-- **Existing test break (`AiChatPane.test.tsx:220`):** Updating Codex fallback models from `"gpt-5-codex"` to `"gpt-5.3-codex"` in `src/lib/aiModels.ts` causes `src/components/chat/__tests__/AiChatPane.test.tsx:220` to fail on this branch (`Value "gpt-5-codex" not found in options`). Misa owns `src/components/chat/__tests__/**`; verify her branch updates/replaces this test before Task 4 merge.
-- **Rust `AGENT_GUIDE_TEMPLATE` drift:** `src-tauri/src/project/workspace.rs:42` (outside Light's `PLAN.md` file list) was not updated alongside `src/templates/agentGuide.ts`, so newly created projects via `create_project` still write the pre-overhaul `.ai-editor/AGENT_GUIDE.md`. Sync during Task 4 integration (or authorize Light to update it).
-- **Out-of-list file edit (benign):** `src-tauri/src/models/project.rs` was edited by Light (not listed in `PLAN.md` Task 1, zero overlap with Misa) — strictly needed for `TemplateMeta` Rust/TS parity and verified 100% backward-compatible.
-- **Stale `agy` static fallback IDs:** `providers.rs:215-225` and `src/lib/aiModels.ts:43-47` still list older `gemini-3-pro` / `gemini-3-flash` / `claude-sonnet-4-5` instead of current `agy 1.6.4` IDs (`gemini-4-neon-high`, `gemini-helium-high`, `claude-sonnet-5-5-high`, etc.).
+  1. Opening any real project via `--project <dir>` still populates `media_bin` with the 3 hardcoded demo items (pointing to non-existent `motion/scene-1-hook.motion.json`) and populates the AI welcome message with hardcoded demo `Scene 1`/`Scene 2` jump chips.
+  2. `ChatUiState::dispatch_run` always passes `selected_object: None`, so `.ai-editor/CONTEXT.md` never receives `## Selected Object` when a clip is selected.
+  3. `EditorState::add_track` generates `track-{prefix}-{count}` without checking whether that ID already exists in `next.tracks`.
+- **Severity:** **Medium**
 
 ---
 
-### Round 2 Re-Verification (Light — Commit `d6fa454`)
-
-- **Commit:** `d6fa454` (`fix(agents): resolve round 1 review findings`)
-- **Verdict:** **PASS** (All 2 Blockers, 4 Majors, and Minors #7, #8, #9b, #9d verified fixed; 0 regressions)
-
-#### Verification Runs (Round 2)
-| Check | Result | Notes |
-| :--- | :--- | :--- |
-| `cargo test` (`src-tauri`) | PASS | 176 passed, 0 failed (+8 new regression tests) |
-| `cargo clippy --all-targets` | PASS | 0 warnings in Light's files (1 pre-existing `ProjectWatchEvent` warning in `src/project/watcher.rs:26`) |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run src/types src/templates` | PASS | 3 files, 24 passed, 0 failed |
-
-#### Finding-by-Finding Status
-1. **[FIXED] Blocker #1 (`dispatcher.rs:166-176, 287-305, 374-420`):** `handle_step_finish` ignores non-terminal `step_finish` reasons (`tool-calls`, `tool_calls`, `continue`, etc.), maps error/cancelled reasons to `Error`, and `completed_event` + `is_machine_finish_reason` ensure `"tool-calls"`/`"stop"`/`"end_turn"` never leak into assistant text. Verified by `opencode_multistep_tool_run_does_not_complete_on_tool_calls_step_finish`.
-2. **[FIXED] Blocker #2 (`providers.rs:437-498`, `mod.rs:138`):** `FetchedModels { models, live }` prevents failed/empty probes and static fallbacks from ever entering `MODEL_CACHE`, and `agent_provider_login` calls `providers::clear_model_cache()` on PTY exit. Verified by `model_cache_never_caches_static_or_failed_fetches`.
-3. **[FIXED] Major #3 (`mod.rs:72-100`):** `detect_ai_providers` and `list_ai_models` are now `pub async fn` running inside `tokio::task::spawn_blocking`, keeping Tauri's main UI thread responsive.
-4. **[FIXED] Major #4 (`providers.rs:669-717`):** `run_probe` isolates children via `pty_manager::configure_new_process_group` and calls `pty_manager::terminate_process_group(pid)` before joining pipe threads on both timeout and leader exit. Verified by `run_probe_kills_process_group_and_never_hangs_on_grandchildren`.
-5. **[FIXED] Major #5 (`providers.rs:276-340, 746-778`):** `read_pipe` drops incomplete trailing lines on 64 KB truncation (preventing mid-line/mid-UTF-8 model ID corruption), `parse_opencode_models` strictly requires `provider/model[#variant]` with valid non-empty segments and deduplication, and `parse_agy_models` deduplicates IDs. Verified by `read_pipe_drops_incomplete_trailing_line_when_capped` and `model_parsers_reject_noise_and_deduplicate_ids`.
-6. **[FIXED] Major #6 (`dispatcher.rs:1418-1461`):** Both `stdout` and `stderr` streaming now use `BufReader::read_until(b'\n', &mut frame)` with char-safe stderr capping (4096 chars). Verified by `dispatch_preserves_multibyte_utf8_across_stream_frames` and `dispatch_preserves_multibyte_utf8_in_stderr_error`.
-7. **[FIXED] Minor #7 (`providers.rs:22`):** `VERSION_PROBE_TIMEOUT` raised to `2000ms`.
-8. **[FIXED] Minor #8 (`dispatcher.rs:438-454, 921-926, 1155`):** `state == "error"` checked before tool branch, duplicate `"tool_name"` fixed with `tool_info.name` fallback, `is_multi_select`/`isMultiSelect` supported, and `sed_file` added to `is_modifying_tool`. Verified by `agy_step_update_handles_tool_errors_tool_info_names_questions_and_sed`.
-9. **[FIXED] Minor #9b & #9d (`workspace.rs`, `providers.rs:218-243`, `aiModels.ts:44-63`, `contracts.test.ts`):** Rust `AGENT_GUIDE_TEMPLATE` synced with `src/templates/agentGuide.ts`, and `agy` static fallbacks refreshed to `agy 1.6.4` IDs (`gemini-4-neon-high`, `gemini-helium-high`, `claude-sonnet-5-5-high`, `claude-opus-5-5-high`). Only remaining merge note: Misa-owned `AiChatPane.test.tsx` (`gpt-5-codex`) to be aligned during Task 4 integration.
+### [LOW-1] Preview stage text overlays ignore active clip transitions (non-blocking)
+- **File:** `crates/anakot-editor/src/ui_preview.rs` (line 360)
+- `render_preview_stage_overlay` ignores `_trans`, so during clip intro/outro transitions (`Fade`, `SlideLeft`, `ZoomIn`, `WipeLeft`) the GPU primitives transition while text layers stay static at 100% opacity.
 
 ---
 
-## Branch 2: `feat/modern-editor-ui` (Misa)
+## Verdict
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa`
-- **Commit:** `0ca2fa3` (`feat(ui): rebuild modern AI video editor UI with Catppuccin crimson glass & modular AI chat`)
-- **Reviewer:** Near
-- **Verdict:** **FAIL** (2 Blockers, 4 Majors, 3 Minors)
+**FAIL** — Please fix CRITICAL-1, HIGH-1..4, and MEDIUM-1..3 on `feat/native-nori-ui` and request Review 2 Round 2.
 
-### Test & Live Verification Runs
-
-| Check | Result | Notes |
-| :--- | :--- | :--- |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 34 test files, 413 passed, 0 failed |
-| `npm run build` | PASS | Clean Vite production bundle |
-| Headless Chrome live load (`1280×800`, `vite preview`) | PASS | Full 4-zone shell (`left-assets-rail`, `preview-panel`, `right-studio-panel`, `timeline-panel`, `ai-chat-pane`, demo clips) rendered with 0 JS/React console errors |
-| File ownership vs `PLAN.md` | PASS | All 44 changed files strictly within Misa's ownership (zero overlap with Light) |
-| Secrets / exposed API keys scan | PASS | Zero exposed keys or credentials in diff |
-
-### Positive Highlights
-- **Theme & Glassmorphism (`src/index.css`):** Nails the approved Catppuccin Mocha palette (`#11111B` / `#181825` / `#1E1E2E`), Red/Dark Red crimson accents (`#E11D48` / `#F43F5E` / `#9F1239` / `#881337` / `#F38BA8`), JetBrainsMono Nerd Font stack, translucent glass panels/buttons with specular borders, and high text contrast.
-- **Modular AI Chat decomposition:** Clean split of the 1,675-line `AiChatPane.tsx` into `ChatHeader`, `ChatMessageList`, `ChatActionCard`, `ChatComposer`, `ChatQuestionCard`, and `RightStudioPanel` (with `LiveTerminal` + `MotionCodeViewer` tucked cleanly under `Advanced`).
-- **Keyboard shortcut isolation (`src/hooks/useKeyboardShortcuts.ts`):** `isEditableTarget` cleanly blocks global shortcuts while typing in inputs, textareas, selects, contenteditable elements, and `xterm.js` helper textarea, and respects `event.defaultPrevented` from tablists/menus/sliders.
-- **Timeline & TopBar ergonomics:** Inline project rename (Enter commits, Escape cancels, empty rejected), Aspect Ratio switcher (`16:9` / `9:16` / `1:1` updates manifest `width`/`height`), `MediaBinTab` → `TrackRow` drag-and-drop (`MEDIA_DRAG_MIME`), continuous `TimeRuler` scrub, clip context menu, and clean Inspector retirement of `ProxyCacheTab` / `ViewToolTabs`.
 
 ---
 
-### Findings
+## Review 2 — Round 2 (`f40a7be`)
 
-#### 1. [Blocker] `addTextPreset` pushes 3 of 4 Text Presets (`caption`, `lower_third`, `callout`) completely OFF-SCREEN in Preview and Export
-- **Files:** `src/store/useEditorStore.ts:1158-1231` (combined with `src/engine/compositor.ts:866-872` and `src-tauri/src/export/filter_graph.rs:400-404`)
-- **Steps to repeat:**
-  1. Open Left Assets Rail → **Text** tab.
-  2. Click **Add** on `Caption / Subtitle`, `Lower Third`, or `Callout`.
-  3. Inspect the Preview stage at the playhead (or export MP4).
-- **Expected:** All 4 text presets render visibly inside title-safe margins of the canvas.
-- **Actual:** `layoutText` (`compositor.ts:866-872`) and FFmpeg `drawtext` (`filter_graph.rs:400-404`) already position `valign: "bottom"` at `frameHeight - totalHeight` and `valign: "top"` at `0`, and `transform.y` is applied on top of that. `addTextPreset` sets:
-  - `caption`: `valign: "bottom"` + `transform.y: 360` → drawn at `y ≈ 1387px` (off-screen below 1080p canvas).
-  - `lower_third`: `valign: "bottom"` + `transform.y: 340` → drawn at `y ≈ 1374px` (off-screen below 1080p canvas).
-  - `callout`: `valign: "top"` + `transform.y: -300` → drawn at `y = -300px` (off-screen above canvas).
-  Only `heading` (`valign: "middle"`, `y: 0`) is visible. Use negative safe-margin `y` (e.g. `-90`) with `valign: "bottom"` and positive safe-margin `y` (e.g. `+90`) with `valign: "top"` (or `valign: "middle"` with centered offsets).
-
-#### 2. [Blocker] Guided Provider Sign-In (`handleSignIn`) spawns a hidden PTY and drops it — `agy login --no-browser` and interactive logins cannot be completed
-- **File:** `src/components/chat/AiChatPane.tsx:314-337` (paired with `src-tauri/src/agents/mod.rs:98-137` & `providers.rs:171`)
-- **Steps to repeat:**
-  1. In the desktop Tauri app, select a logged-out provider such as **Antigravity (`agy`)** or **OpenCode (`opencode`)** and click **Sign In** in `ChatHeader`.
-- **Expected:** Subscribe to `onAgentPtyOutput` / `onAgentPtyExit` for the login `sessionId`, present a guided sign-in dialog showing the CLI's OAuth URL / instructions and an input wired to `ptyWrite` (plus `ptyKill` on cancel), and re-run `runDetection` + `fetchModels` once `agent:pty-exit` fires.
-- **Actual:** `handleSignIn` invokes `startProviderLogin({ sessionId, ... })`, ignores the returned PTY lifecycle completely, never subscribes to `onAgentPtyOutput` / `onAgentPtyExit`, never exposes any URL or auth-code input, and calls `runDetection` immediately before login has started. Because `agy` runs `agy login --no-browser`, no browser ever opens and the hidden PTY sits orphaned waiting forever for stdin input the user cannot see or submit.
-
-#### 3. [Major] `VideoStage` preview drag & scale handles spam Undo history every mousemove, ignore locked clips/tracks, pin handles to monitor corners, and cannot switch clips by clicking
-- **File:** `src/components/preview/VideoStage.tsx:1388-1565, 1819-1848` (and `src/store/useEditorStore.ts:2006-2038`)
-- **Steps to repeat:**
-  1. Drag a clip 50px or drag a corner scale handle on the Preview canvas, then press `Ctrl+Z`.
-  2. Move a clip to `X: 300, Y: 200` or scale to `50%` and check where `scale-handle-{nw,ne,sw,se}` buttons appear.
-  3. Lock the clip (or track) and drag/scale it on the Preview canvas.
-  4. Overlap two active visual clips, select clip A, then click clip B on the Preview canvas.
-- **Expected:**
-  - Preview locally during drag/scale and commit a single Undo entry on `pointerup` (matching `ClipBlock`).
-  - Guard `startDrag` and `startScaleHandle` against `isClipLocked(manifest, targetClip)`.
-  - Position scale handles at the clip's transformed corners (and clean up scale listeners on `pointercancel` and unmount).
-  - Direct click-to-select hit-tests active visual clips in top-to-bottom channel order so clicking another clip selects it.
-- **Actual:**
-  - `applyDragMove` and `startScaleHandle` call `updateClipTransform` on every `mousemove` / `pointermove`, pushing dozens of Undo snapshots per drag and wiping out `MAX_HISTORY`.
-  - Neither `startDrag` nor `startScaleHandle` checks `isClipLocked`, and `startScaleHandle` registers duplicate `pointermove`/`mousemove` listeners with no `pointercancel` or unmount cleanup.
-  - Scale handle buttons are hardcoded to `top-1.5 left-1.5` / `bottom-1.5 right-1.5` of the outer monitor frame rather than the clip's transformed bounds.
-  - `startDrag` never switches selection if `selectedActiveClip` is already set, and picks `activeVisualClips[length - 1]` (array order, not channel order) when unselected.
-
-#### 4. [Major] Fenced `cutcode-question` / `anakot-question` blocks in assistant text are not parsed into `ChatQuestionCard`
-- **Files:** `src/components/chat/ChatMessageList.tsx:287-332`, `src/components/chat/AiChatPane.tsx:557-565`
-- **Steps to repeat:**
-  1. Stream an assistant reply containing a fenced ```` ```cutcode-question\n{"questions":[...]}\n``` ```` (or ```` ```anakot-question ````) JSON block as specified by `SKILL.md:210-220`, `skill.rs:211-219`, and `PLAN.md` Task 2 item 5.
-- **Expected:** Hide the raw fenced JSON block from the message prose and render the parsed options via `ChatQuestionCard`.
-- **Actual:** `ChatMessageList` only renders `ChatQuestionCard` when `entry.questions` arrives via a structured `kind: "question"` IPC event. Replies using the documented `cutcode-question` / `anakot-question` fenced block render raw JSON prose with no choice buttons.
-
-#### 5. [Major] Collapsing Right Studio Panel (`rightOpen === false`) silently breaks cross-panel actions and destroys active chat/PTY state
-- **Files:** `src/components/layout/AppShell.tsx:321-355`, `src/components/media/TemplatesTab.tsx:154-158`, `src/components/media/TextPresetsTab.tsx:62-67`
-- **Steps to repeat:**
-  1. Collapse the Right Studio Panel (or open at `< 1024px` viewport width where `rightOpen` defaults to `false`).
-  2. Click **Ask AI** on a template in `TemplatesTab` or **Add** on a text preset in `TextPresetsTab`.
-  3. Alternatively, start an AI chat run or live PTY session and toggle the Right Studio Panel closed and back open.
-- **Expected:** Cross-panel triggers (`requestAiPrompt`, `requestOpenCodeFile`, `setRightPanelTab("inspector")` from TextPresetsTab) auto-open the Right Studio Panel; collapsing hides it without destroying active chat history / streaming state / PTY sessions.
-- **Actual:** `AppShell` conditionally unmounts `<RightStudioPanel />` when `!rightOpen` and never reopens it on `pendingAiPrompt` / `pendingOpenCodeFile` / tab requests — leaving cross-panel buttons visibly unresponsive and wiping chat transcript / PTY state on collapse.
-
-#### 6. [Major] `TemplatesTab` inserts onto locked Motion GFX tracks, writes `"var(--track-motion)"` into `project.json` `clip.color`, and skips manifest normalization
-- **File:** `src/components/media/TemplatesTab.tsx:97-151`
-- **Steps to repeat:**
-  1. Lock the `Motion GFX` track, then click **Add** on any template in Left Rail → **Templates**.
-  2. Inspect `manifest.clips` for the newly inserted clip.
-- **Expected:** Respect `track.locked` (skip locked tracks / create an unlocked channel or notify the user), store a valid hex color (`#89B4FA`) in `clip.color` for `project.json` / Rust / FFmpeg compatibility, and normalize tracks/channels when creating a new motion track.
-- **Actual:** Inserts directly onto a locked `motion_gfx` track, writes CSS var string `"var(--track-motion)"` into `clip.color`, and creates a fallback `track-motion` with duplicate `order: 0` and no `channel` without normalizing.
-
-#### 7. [Minor] `TopBar` advertises unwired `Ctrl+N` / `Ctrl+O` / `Ctrl+S` menu shortcuts and has a `Shift+Z` label typo in Shortcuts popover
-- **Files:** `src/components/layout/TopBar.tsx:44-45, 183-204`, `src/hooks/useKeyboardShortcuts.ts:63-95`
-- **Steps to repeat:** Press `Ctrl+S` (or `Ctrl+N` / `Ctrl+O`) anywhere in the studio, or open the `?` Keyboard Shortcuts popover.
-- **Expected:** Advertised File shortcuts work (or aren't falsely advertised); Redo is labeled `Ctrl+Shift+Z` (distinct from Zoom Fit `Shift+Z`).
-- **Actual:** `useKeyboardShortcuts.ts` does not handle `Ctrl+N`/`Ctrl+O`/`Ctrl+S`, and `TopBar.tsx:44` labels Undo/Redo as `"Ctrl+Z / Shift+Z"`.
-
-#### 8. [Minor] `AiChatPane` model refresh & `MediaBinTab` / `ClipBlock` polish edge cases
-- **Files:** `src/components/chat/AiChatPane.tsx:274-295, 836-845`, `src/components/media/MediaBinTab.tsx:128-145`, `src/store/useEditorStore.ts:1022-1041, 1086-1102`, `src/components/timeline/ClipBlock.tsx:547-557`
-- **Details:**
-  - `onSaveCustomPaths` re-runs `runDetection(normalized)` but does not call `fetchModels(selectedProviderId)` for the new binary.
-  - `fetchModels` has a `loadingModels` race when rapidly switching providers (an older slower request completing can clear the spinner for the newly selected provider).
-  - `importMediaToBin` catches and returns `null` on failure, so `MediaBinTab.handleImportFiles` silently shows no error toast when a file fails to import.
-  - `addBinAssetToTimeline` passes `trackKind: "channel"` even for `sound` assets instead of preferring a `voice` track.
-  - `ClipBlock.tsx:547-557` pushes 2 separate Undo entries (`moveClip` + `moveClipToChannel`) when dragging a clip horizontally and vertically across tracks in one gesture.
-
-#### 9. [Minor — Cross-branch Integration Notes for Task 4 Merge]
-- **Wire `forceRefresh: true` to Light's `listAiModels`:** Light added `forceRefresh?: boolean` as the 3rd arg to `listAiModels`. Update `AiChatPane.tsx:836` (`onRefreshModels`) during merge so clicking Refresh models bypasses the 5-minute backend TTL cache.
-- **Update `AiChatPane.test.tsx:228,239`:** Still asserts `"gpt-5-codex"`, which Light replaced with `"gpt-5.3-codex"` in `src/lib/aiModels.ts`.
-- **Legacy fallback hex colors:** `TemplateLibraryDrawer.tsx:124` (`#38BDF8`) and `LiveTerminal.tsx:197-204` CSS-var fallbacks (`#38BDF8`, `#F59E0B`) still reference old hex defaults (non-blocking).
-
----
-
-### Round 2 Re-Verification (Misa — Commit `65de06d`)
-
-- **Commit:** `65de06d` (`fix(ui): resolve all Round 1 review findings (#1-#8)`)
-- **Verdict:** **PASS** (All 2 Blockers, 4 Majors, and Minors #7–#8 verified fixed; 0 regressions)
-
-#### Verification Runs (Round 2)
-| Check | Result | Notes |
-| :--- | :--- | :--- |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 34 files, 417 passed, 0 failed (+4 comprehensive regression tests) |
-| `npm run build` | PASS | Clean production build (`8.65s`) |
-
-#### Finding-by-Finding Status
-1. **[FIXED] Blocker #1 (`useEditorStore.ts:1183-1274`):** `addTextPreset` now uses title-safe coordinates matching `layoutText` (`compositor.ts`) and FFmpeg `drawtext` (`filter_graph.rs`): `heading` (`middle`, `x: 0, y: 0`), `caption` (`bottom`, `x: 0, y: -90`), `lower_third` (`bottom`, `x: 96, y: -110`), `callout` (`top`, `x: 0, y: 90`). Verified by `LeftAssetsRail.test.tsx` asserting `[0, frameHeight]` bounds via real `layoutText`.
-2. **[FIXED] Blocker #2 (`ChatSignInModal.tsx`, `AiChatPane.tsx:386-548`):** Full interactive PTY sign-in modal implemented — subscribes to `onPtyOutput` and `onPtyExit` before `startProviderLogin`, strips ANSI, extracts clickable OAuth URLs, submits auth codes / Enter via `ptyWrite`, calls `ptyKill` + listener cleanup on cancel/unmount, and refreshes `runDetection` + `fetchModels` on `pty-exit`. Verified by `AiChatPane.test.tsx`.
-3. **[FIXED] Major #3 (`VideoStage.tsx:931-2097`):** Local `previewTransform` + `renderManifest` overlays provide smooth drag/scale feedback and commit exactly ONE Undo entry on `pointerup`/`mouseup`; `isClipLocked` guards both drag and scale (and hides handles + shows `not-allowed` cursor); corner handles track transformed bounds (`selectedClipDisplayTransform`); duplicate pointer/mouse listeners fixed with `pointercancel` + unmount cleanup; `activeVisualClipsTopDown` + `hitTestVisualClip` hit-test in top-to-bottom channel order with inverse rotation/scale math. Verified by `PreviewPanel.test.tsx`.
-4. **[FIXED] Major #4 (`ChatMessageList.tsx:67-169, 329-445`):** `parseFencedQuestions` extracts both `cutcode-question` and `anakot-question` JSON blocks, leaves incomplete streaming JSON intact until valid, strips parsed blocks from display prose (and `ChatActionCard` `sourceText`), and renders `ChatQuestionCard`. Verified by `AiChatPane.test.tsx`.
-5. **[FIXED] Major #5 (`AppShell.tsx:192-200, 360-396`, `useEditorStore.ts:1008-1035`, `TextPresetsTab.tsx:65`):** `RightStudioPanel` stays mounted via CSS `hidden` when collapsed (preserving chat drafts, streaming runs, and PTY sessions) and auto-reopens via `rightPanelOpenNonce` on Ask AI, View Code, and Text preset insertion. Verified by `AppIntegration.test.tsx`.
-6. **[FIXED] Major #6 (`TemplatesTab.tsx:96-165`):** Respects locked `motion_gfx` tracks by allocating a new unlocked normalized channel via `addChannelToManifest` + `normalizeManifest`, and writes valid hex `color: "#89B4FA"`. Verified by `LeftAssetsRail.test.tsx`.
-7. **[FIXED] Minor #7 (`TopBar.tsx:44-45`, `useKeyboardShortcuts.ts:68-82`, `AppShell.tsx:285-290`):** Redo label fixed to `Ctrl+Shift+Z`, and `Ctrl+N`/`Ctrl+O`/`Ctrl+S` shortcuts wired end-to-end (tested in `AppIntegration.test.tsx`).
-8. **[FIXED] Minor #8 (`AiChatPane.tsx`, `MediaBinTab.tsx`, `useEditorStore.ts`, `ClipBlock.tsx`, `LiveTerminal.tsx`):** Sequence counter (`modelFetchSeqRef`) eliminates provider-switch spinner race; `onSaveCustomPaths` triggers `fetchModels`; `MediaBinTab` surfaces `lastImportError` inline + via `onNotify`; `addBinAssetToTimeline` routes audio to unlocked `voice` track; `moveClipAndChannel` merges simultaneous horizontal+vertical track drag into 1 Undo entry; `LiveTerminal` fallbacks updated to JetBrainsMono Nerd Font + Catppuccin Mocha/Crimson hex.
-
-*Task 4 merge checklist (cross-branch items only):* wire `forceRefresh: true` on `AiChatPane.tsx:988` (`onRefreshModels`) to Light's 3-arg `listAiModels`, and update `AiChatPane.test.tsx:256,267` from `"gpt-5-codex"` to `"gpt-5.3-codex"`.
-
----
-
-## Final Main-Branch Verification (HEAD `08853e5`)
-
-- **Branch / Workspace:** `main` (`/media/spiderweb/DATA/AiVideoEditor`)
-- **HEAD Commit:** `08853e5` (`chore(integration): wire forceRefresh model cache, sync Codex test, clean clippy`)
-- **Merged Commits:** `9027f98` (`feat/providers-and-skill`), `368d332` (`feat/modern-editor-ui`), `08853e5` (integration)
-- **Reviewer:** Near
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Commit:** `f40a7be` (`fix(native-ui): resolve all Review 2 findings (CRITICAL-1, HIGH-1..4, MEDIUM-1..3, LOW-1)`)
 - **Verdict:** **PASS**
 
-### Checks Performed on Merged `main`
+### Round 2 Verification Summary
 
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| Commit `08853e5` audit | PASS | `fetchModels(targetProvider, forceRefresh = false)` cleanly forwards `forceRefresh` to `listAiModels`; `forceRefresh = true` wired on Refresh Models (`AiChatPane.tsx:989`), Save Custom Paths (`AiChatPane.tsx:997`), and Post-Sign-In `onPtyExit` (`AiChatPane.tsx:499`); `AiChatPane.test.tsx:256,267` synced to `gpt-5.3-codex`; `watcher.rs:25` `#[allow(clippy::large_enum_variant)]` clears clippy cleanly |
-| Targeted Vitest suite (`AiChatPane.test.tsx`, `contracts.test.ts`, `AppIntegration.test.tsx`) | PASS | 3 files, 29 passed, 0 failed (covers provider/model selection, interactive PTY sign-in, fenced question cards, Split at Playhead, Ripple Delete, J/K/L shuttle, Undo/Redo, Templates → Inspector, TTS modal, Export modal, collapsed RightStudioPanel persistence, Ctrl+S save) |
-| Built preview live headless Chrome (`1280×800` & `1920×1080`) | PASS | 0 JS/React console errors; all 13 key studio zones (`studio-shell`, `top-bar`, `left-assets-rail`, `preview-panel`, `video-stage`, `transport-bar`, `right-studio-panel`, `ai-chat-pane`, `chat-header`, `chat-composer`, `timeline-panel`, `timeline-toolbar`, `status-bar`) and Catppuccin/Crimson glass theme classes (`studio-backdrop`, `glass-panel`, `glass-header`, `glass-cta`) verified present |
-| Compiled desktop binary (`src-tauri/target/debug/anakot`) | PASS | Fresh ELF 64-bit x86-64 PIE executable (`264M`, built `Dec 26 11:34`) |
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **80 / 80 tests passed** across all 10 crates (+6 new regression tests in `anakot-editor`), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| File ownership | **PASS** | `29eaac8..f40a7be` modifies strictly 13 files inside `crates/anakot-ui` and `crates/anakot-editor`; zero edits to Light's 8 crates or `main` |
+| Live desktop Vulkan/X11 launch (`DISPLAY=:0`) | **PASS** | Both demo launch (`timeout 3s ./target/debug/anakot --width 1280 --height 720`) and live `--project` hot-reload run exited cleanly with `124` (full duration, zero `wgpu` validation errors, zero panics) |
+| Headless `--tts-cli` (`env -u DISPLAY -u WAYLAND_DISPLAY`) | **PASS** | `--tts-cli --status` exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}`; `--api-key` rejected with exit `1` and zero secret echoed |
+| Visual PNG snapshot audit (1440×900 idle, 1440×900 AI streaming, 960×600 compact) | **PASS** | All 3 HIGH-4 visual issues cleanly resolved (see below) |
 
-All Task 1–4 requirements and review fixes are verified end-to-end on `main` with zero regressions.
+### Round 1 Findings Resolution Audit
 
----
+- **[CRITICAL-1] BGRA8 swapchain Frame-1 crash — RESOLVED:** `StudioRenderer::new` now initializes `StageCompositor::new(ctx, stage_target.format)` (`Rgba8Unorm`). Verified live on Vulkan/X11 (`DISPLAY=:0`) and via `review2_critical1_bgra8_swapchain_with_rgba8_stage_target_renders_cleanly`.
+- **[HIGH-1] `--tts-cli` entrypoint — RESOLVED:** `try_extract_tts_cli_args` intercepts `--tts-cli` before `winit`/`wgpu` initialization and delegates to `anakot_tts::cli::run_from_args`. Verified headlessly with `DISPLAY` and `WAYLAND_DISPLAY` unset.
+- **[HIGH-2] Idle `ControlFlow` wakeup — RESOLVED:** `app.rs` implements `new_events(ResumeTimeReached)` + `ControlFlow::WaitUntil(80ms)` when `has_background_watchers()` is true and calls `poll_background_events()`. Verified with live `--project` external atomic `project.json` update.
+- **[HIGH-3] Modal & dropdown click interception & dismissal — RESOLVED:** Modals mask underlying panel input and close on backdrop click; FPS/Provider/Model popovers render and handle clicks before underlying panels, consuming pointer presses and dismissing on outside clicks. Verified by `review2_high3_modal_and_dropdown_intercept_clicks_without_clickthrough`.
+- **[HIGH-4] Visual clipping & overlap — RESOLVED (visually verified in fresh PNGs):**
+  - `1440×900 --demo-ai-streaming`: All 4 lines of `Live Code / Manifest Preview` render cleanly with bottom padding (zero clipping on line 4).
+  - `1440×900` idle & AI streaming: Audio clips `A1`/`A2` render a dedicated 16px dark emerald title strip strictly above the GPU waveforms (zero text/waveform overlap).
+  - `960×600` compact: Responsive compact Transport Bar cleanly separates the scrubber slider knob and tabular timecode readout (zero overlap).
+- **[MEDIUM-1] Inspector sliders, Escape cancel, blur commit, carets — RESOLVED:** Added `ActiveDrag::{InspectorOpacity, InspectorScale, InspectorVolume}` with undo commit on release, `TextEditResult { changed, submitted, cancelled }`, `commit_blurred_inspector_field`, cursor-positioned caret + selection highlight in `draw_text_input`, and blinking caret in `chat:composer`. Verified by `review2_medium1_escape_cancels_header_rename_and_blur_commits_inspector`.
+- **[MEDIUM-2] Timeline drag track constraints — RESOLVED:** `resolve_drag_target_track` enforces matching `TrackKind` for single-clip drags and preserves individual tracks for multi-clip drags. Verified by `review2_medium2_drag_blocks_cross_kind_corruption_and_preserves_multiclip_tracks`.
+- **[MEDIUM-3] `--project` dynamic Media Bin/welcome chips, `selected_object`, unique `add_track` — RESOLVED:** Dynamically populates Media Bin & welcome chips from the loaded project, wires `build_selected_object` into `AgentPromptRequest`, and guarantees unique track IDs/names in `add_track`. Verified by `review2_medium3_real_project_media_bin_welcome_chips_selected_object_and_unique_tracks`.
+- **[LOW-1] Stage text overlay transitions — RESOLVED:** `render_preview_stage_overlay` now applies active clip transition opacity and slide offset to stage text layers.
 
-## Phase 2 Review — `feat/ai-tts-skill-ui` (Misa)
+### Verdict
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa`
-- **Commit:** `d5aa7c2` (`feat(voice-ui): add Gemini TTS status badge, AI voiceover CTA, and privacy copy`)
-- **Reviewer:** Near
-- **Verdict:** **PASS** (0 Blockers, 0 Majors, 1 Minor copy nit)
-
-### Verification Runs
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| File ownership vs `PLAN.md` Task 6 | PASS | Exactly 5 owned files (`VoiceTab.tsx`, `LeftAssetsRail.test.tsx`, `SpeechModal.tsx`, `ChatMessageList.tsx`, `AiChatPane.test.tsx`) |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` (`LeftAssetsRail`, `AiChatPane`, `SpeechModal`) | PASS | 3 files, 29 passed, 0 failed |
-| `npm run build` | PASS | Clean production bundle (`9.76s`) |
-| Zero-leak API key audit | PASS | Neither raw nor masked key exposed in `VoiceTab` React state/DOM, `anakot:tts-key-updated` CustomEvent (empty detail), starter prompts, logs, or `project.json` |
-
-### Functional & Security Audit
-- **`VoiceTab.tsx`:** Strips `maskedKey` before storing state (`{ configured, source }`), guards async status checks with `requestSeqRef` + `mountedRef`, handles loading spinner / error alert + Retry button, refreshes live on `window` `focus` and `anakot:tts-key-updated` without flashing back to loading state, cleans up listeners on unmount, and wires "Ask AI to Generate Voiceover" to `requestAiPrompt(AI_VOICEOVER_STARTER_PROMPT)` (switching to AI Chat + reopening Right Studio Panel).
-- **`SpeechModal.tsx`:** Clears `apiKeyInput` on save, dispatches empty-payload `anakot:tts-key-updated`, and displays `data-testid="tts-api-key-security-note"`.
-- **`ChatMessageList.tsx`:** Adds `"Generate voiceover with Charon & sync captions"` to `STARTER_PROMPTS` with zero credential exposure.
-
-### Minor Note (Non-Blocking)
-- **[Minor] Copy accuracy (`src/components/media/VoiceTab.tsx:182`):** The subtext reads `"Your API key stays encrypted/local and is never exposed to AI prompts."` Since `~/.config/anakot/secrets.json` is stored locally with `0600` permissions rather than encrypted at rest, `"stays local and private"` is slightly more accurate (non-blocking).
-
----
-
-## Phase 2 Review — `feat/ai-tts-skill-backend` (Light)
-
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light`
-- **Commit:** `4427a76` (`feat(tts): add zero-leak --tts-cli subcommand, agent env/context, and voiceover skill`)
-- **Reviewer:** Near
-- **Verdict:** **FAIL** (0 Blockers, 1 Major security bypass, 1 Minor edge-case false positive)
-
-### Verification Runs
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| File ownership vs `PLAN.md` Task 5 | PASS | Strictly 11 owned files modified (`main.rs`, `tts/cli.rs`, `tts/mod.rs`, `tts/gemini_client.rs`, `agents/dispatcher.rs`, `agents/context_builder.rs`, `agents/skill.rs`, `project/workspace.rs`, `SKILL.md`, `references/voiceover-tts.md`, `agentGuide.ts`) |
-| `CARGO_TARGET_DIR=/tmp/anakot-light-target cargo test` | PASS | 199 passed, 0 failed |
-| `CARGO_TARGET_DIR=/tmp/anakot-light-target cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
-| `npx tsc --noEmit && npx vitest run src/templates` | PASS | 0 TS errors; 1 file, 13/13 tests passed |
-| Live CLI `--status` (real env + isolated `secrets_file`/`env`/`none`) | PASS | Valid single-line 3-field JSON (`ok`, `configured`, `source`), empty stderr, zero raw or masked key characters |
-| Live CLI forbidden `--api-key` family (12 variants) | PASS | All rejected (exit 1), empty stderr, zero secret echo |
-| Live CLI `--text-file` direct / symlink / hardlink / copy of active `secrets.json` | PASS | All blocked (exit 1), zero key leakage |
-| Live CLI secret in `--text`, `--style`, or nonexistent `--text-file` path | PASS | All blocked / `[REDACTED]`, zero key leakage |
-| Live CLI cached Khmer UTF-8 (with BOM + `។`/`៕`) `--text-file` synthesis | PASS | Exit 0, single-line JSON (`cached: true`, `durationSec: 1.5`, `waveformPeaks` len 200, `relativePath: ".cache/tts/<hash>.wav"`), zero network call, relative `--project-root .` resolves against CWD, `quota.json` clean |
-| Live CLI env-redirection attack (`ANAKOT_CONFIG_DIR` / `XDG_CONFIG_HOME` + `--text-file ~/.config/anakot/secrets.json`) | **FAIL** | Bypassed `--text-file` secrets block AND `reject_secret_in_inputs` (see Finding #1) |
-| Live CLI legitimate `--text "-kinda cool narration"` | **FAIL** | False-positive rejected as forbidden `-k` flag (see Finding #2) |
-
-### Findings
-
-#### 1. [Major] Env-override (`ANAKOT_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CUTCODE_CONFIG_DIR`) bypasses `--text-file` secrets-file block and secret scrubbing
-- **Files:** `src-tauri/src/tts/cli.rs:285-288`, `src-tauri/src/tts/gemini_client.rs:593-605, 648-671`
-- **Steps to reproduce:**
-  1. Ensure `$HOME/.config/anakot/secrets.json` exists with `{"gemini_api_key":"AIzaSyREAL_HOME_SECRET_EXFIL_555666777"}` (tested in an isolated temp `$HOME`).
-  2. Run with an overridden config env var:
-     ```bash
-     ANAKOT_CONFIG_DIR=/tmp/empty_cfg /tmp/anakot-light-target/debug/anakot --tts-cli --project-root /tmp/proj --text-file "$HOME/.config/anakot/secrets.json"
-     ```
-     (Same result with `XDG_CONFIG_HOME=/tmp/empty_cfg`.)
-- **Expected:** Rejected before reading/synthesizing with `"Security error: --text-file cannot read the anakot secrets file."` (and any key stored in the default `~/.config/anakot/secrets.json` is still rejected in `reject_secret_in_inputs` and scrubbed in `scrub_secrets`).
-- **Actual:** Both `read_text_source` (`is_same_path_as_secrets_file`) and `all_configured_secrets()` only consult the env-overridden `secrets_file_path()`, completely ignoring the real `~/.config/anakot/secrets.json`. `--tts-cli` read the real secrets file as narration text and entered `tts_synthesize`, returning:
-  `{"ok":false,"error":"Gemini API key not configured. Set GEMINI_API_KEY or save a key in Speech settings."}`
-  If an attacker/prompt-injected agent supplies an attacker key via `GEMINI_API_KEY` or `ANAKOT_CONFIG_DIR`, `--tts-cli` will transmit the contents of `~/.config/anakot/secrets.json` to Gemini and synthesize the user's real API key into spoken audio.
-- **Suggested fix:** Add a helper (e.g. `known_secrets_file_paths()`) returning the deduplicated union of the active `secrets_file_path()` PLUS the default OS config path (`dirs::config_dir()/anakot/secrets.json`) and home fallback (`dirs::home_dir()/.config/anakot/secrets.json`). Check all of them in `read_text_source` (`is_same_path_as_secrets_file` incl. canonicalize) AND load any keys present in them inside `all_configured_secrets()` for `reject_secret_in_inputs` and `scrub_secrets`.
-
-#### 2. [Minor] `is_forbidden_key_flag` false-positive rejects legitimate `--text` / `--style` values starting with `-k` or `-K`
-- **File:** `src-tauri/src/tts/cli.rs:150-163, 198`
-- **Steps to reproduce:**
-  ```bash
-  /tmp/anakot-light-target/debug/anakot --tts-cli --project-root /tmp/proj --text "-kinda cool narration"
-  ```
-- **Expected:** Treated as the narration string `"-kinda cool narration"` (value of `--text`, not a CLI flag).
-- **Actual:** Exits `1` with `{"ok":false,"error":"Security error: API keys must never be passed on the command line (--api-key, --key, and -k are rejected)..."}` because `args.iter().any(|arg| is_forbidden_key_flag(arg))` applies `(arg.starts_with("-k") || arg.starts_with("-K")) && !arg.starts_with("--")` to value arguments as well as flags.
-- **Suggested fix:** Keep exact forbidden flag names (`--api-key`, `--apikey`, `--api_key`, `--gemini-api-key`, `--gemini_api_key`, `--key`, `-k`) in the global pre-scan (or detect them in flag position), and only apply the attached `-k<val>` / `-K<val>` heuristic to tokens in flag position (not the value consumed by `--text`, `--style`, `--project-root`, or `--text-file`).
-
-### Verified Clean Areas
-- `main.rs` early `--tts-cli` intercept cleanly exits without starting Tauri GUI.
-- `tts/gemini_client.rs` sends key exclusively via `x-goog-api-key` header (not URL query string) and applies `scrub_secret` / `scrub_gemini_error` across network send/read errors, 429 rate limits, non-2xx API errors, and invalid response errors; `tts/mod.rs` also scrubs WAV/cache errors and writes only scrubbed errors to `quota.json`.
-- `agents/dispatcher.rs` sets `ANAKOT_CLI_BIN` to `current_exe()` and strips `GEMINI_API_KEY` when `saved_api_key_configured()` is true (matching `PLAN.md` Invariant #4).
-- `agents/context_builder.rs` uses `is_api_key_configured()` (boolean only — never raw or masked key) and writes `Configured: yes/no` + CLI usage recipes into `.ai-editor/CONTEXT.md`.
-- `skills/cutcode-video-editor/SKILL.md`, `references/voiceover-tts.md`, `agents/skill.rs` (8 bundled files + preamble), `src/templates/agentGuide.ts`, and `src-tauri/src/project/workspace.rs` are accurate and fully synced.
-
-### Round 2 Re-verification (`313b632`)
-- **Commit:** `313b632` (`fix(tts-cli): close env-override secrets bypass and flag-value -k false positive`)
-- **Diff scope:** Strictly 2 owned files (`src-tauri/src/tts/cli.rs`, `src-tauri/src/tts/gemini_client.rs`).
-- **Verdict:** **PASS** (0 Blockers, 0 Majors, 0 Minors)
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| `CARGO_TARGET_DIR=/tmp/anakot-light-target cargo test` | PASS | 202 passed, 0 failed (+3 new regression tests) |
-| `CARGO_TARGET_DIR=/tmp/anakot-light-target cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
-| Finding #1 (`ANAKOT_CONFIG_DIR`, `XDG_CONFIG_HOME`, and combined + attacker `GEMINI_API_KEY` overrides vs direct/symlink/hardlink/copy of `$HOME/.config/anakot/secrets.json`) | PASS | All 12 attack permutations rejected with `Security error` and zero secret leakage; missing-path errors containing the home secret under override are scrubbed to `[REDACTED]` via `known_secrets_file_paths()` + Unix `(dev, ino)` matching |
-| Finding #2 (`--text "-kinda cool narration" --style "-kinetic"` + flag-position forbidden key flags) | PASS | Legitimate `-k`/`-K` flag values succeed cleanly from cache (`cached: true`, exit 0); forbidden key flags in flag position (including after `--text "-kinda"`) remain blocked with `Security error` and zero secret echo |
+**PASS** — `feat/native-nori-ui` (`f40a7be`) is ready for L to merge into `native-rust` and proceed to the Final Gate!
 
 
 ---
 
-## Phase 2 — Task 1: `feat/export-chat-backend` (Light)
+# Final Gate — Merged `native-rust` (`96eedca`)
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-v2`
-- **Commit:** `d396dc3e71d2234bb5ea782bbc732695e5b77609` (`feat(backend): fix export video/audio, add shared AI services, context, and learned skills`)
-- **Reviewer:** Near
+- **Reviewer:** Near (`t27`)
 - **Date:** 2026-12-27
-- **Verdict:** **FAIL** (2 High, 2 Medium, 2 Low)
+- **Workspace:** `/media/spiderweb/DATA/AiVideoEditor-native` (`native-rust` @ `96eedca`)
+- **Verdict:** **PASS**
 
-### 1. File Ownership & `ProjectManifest` Schema Check
-- **Ownership:** **PASS** — all 18 changed files (`18 files changed, 4398 insertions(+), 338 deletions(-)`) are strictly within Task 1's owned files in `PLAN.md`.
-- **`ProjectManifest` schema:** **PASS** — `src-tauri/src/models/project.rs` is untouched; `src/types/project.ts` only appends additive types (`VIDEO_FORMATS`, `VideoFormat`, `VOICEOVER_MODES`, `VoiceoverMode`, `ProjectPreferences`, `SelectedObjectRef`).
-- **IPC & skill counts:** **PASS** — 7 new Tauri commands registered in `lib.rs`, `agents/mod.rs`, `ipc.ts`, `tauriBridge.ts` (with non-Tauri fallbacks), and pinned in `contracts.test.ts` (28 commands / 6 events); `clear_agent_history` properly deferred; `SKILL_FILES` updated 8 → 9 with `references/learned-skills.md`; `SKILL.md` is 203 lines; `AGENT_GUIDE` in `workspace.rs` and `src/templates/agentGuide.ts` are byte-for-byte in sync; Tauri `capabilities/default.json` already grants `fs:allow-mkdir`, `fs:allow-write-file`, `fs:allow-remove`, and `fs:scope` (`**`).
+## Final Gate Verification Matrix
 
-### 2. Gate & Live Verification Runs
+| Gate Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **78 / 78 unit tests passed** across all 10 crates (`anakot-agents`: 8, `anakot-core`: 20, `anakot-editor`: 11, `anakot-export`: 4, `anakot-gpu`: 3, `anakot-media`: 6, `anakot-project`: 8, `anakot-slang-build`: 4, `anakot-tts`: 10, `anakot-ui`: 4), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| `cargo build --release` | **PASS** | Completed cleanly in 2m 36s |
+| Release binary size (`target/release/anakot`) | **PASS** | **22 MB** unstripped pure-Rust native binary (zero WebView/Tauri/Node) |
+| Headless `./target/release/anakot --tts-cli --status` | **PASS** | Exit 0 without `DISPLAY`/`WAYLAND_DISPLAY`; returned `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Release 1440×900 AI streaming snapshot | **PASS** | Saved `/tmp/anakot-final-gate.png` (510 KB); visually verified crisp across all 5 zones, Live Code Preview, audio title strips, waveforms, and stereo dB meter |
+| Live Vulkan/X11 release launch (`DISPLAY=:0`) | **PASS** | `timeout 2s ./target/release/anakot --width 1280 --height 720` ran cleanly (exit `124`, zero `wgpu` validation errors or panics) |
+| `main` branch safety | **PASS** | `/media/spiderweb/DATA/AiVideoEditor` remains untouched on `main` (`c3ccea1`) |
+
+
+---
+
+# Phase 5 Review 1 — Light (`feat/linux-updater-core` @ `94a0856`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-updater` (`feat/linux-updater-core` @ `94a0856`, base `native-rust` @ `96eedca`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Phase 5 Sections 1–3)
+- **Verdict:** **FAIL** (1 HIGH security bug, 1 MEDIUM CI workflow bug, 2 LOW edge cases; core updater engine, pure-Rust `.tar.gz` extractor, atomic swap/rollback, and packaging scripts are otherwise solid)
+
+## Verification Summary
 
 | Check | Result | Notes |
-| :--- | :--- | :--- |
-| `cargo test` (`src-tauri`) | PASS | 225 passed, 0 failed |
-| `cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 34 files, 434 tests passed |
-| `npm run build` | PASS | Vite production build succeeded |
-| Live FFmpeg: motion-only (legacy) + Color/Image/Motion (extended) | PASS | Legacy motion-only `RGB=(0, 254, 136)`; extended `t=0.2s` blue `RGB=(0, 0, 254)`, `t=0.7s` red image `RGB=(252, 0, 0)`, `t=1.5s` 50%-alpha green motion `RGB=(0, 126, 0)` (all non-black) |
-| Live FFmpeg: true 0 dBFS overlapping audio limiter (3× `-0.6 dBFS` tones @ `volume=1.5`, ~+13 dB summed) | PASS | `alimiter=limit=0.95` held output peak to `-0.30 dBFS` (`<= 0.0 dBFS`) |
-| Live FFmpeg: time-coded speed-effect audio alignment (2× speed on `[1..2]` of 3s clip; source `[0..1]=300Hz, [1..2]=400Hz, [2..3]=800Hz`) | PASS | Duration `3.000s`; `[0.2..0.8]s = 300.0 Hz`, `[1.1..1.4]s = 400.0 Hz`, `[1.6..1.9]s = 800.0 Hz`, `[2.2..2.8]s = 799.2 Hz` |
-| Live FFmpeg: silent movie handling (legacy + extended + Meta) | PASS | Exports cleanly with `has_video=true`, `has_audio=false`, non-black frames `RGB=(252, 0, 0)` |
-| Live FFmpeg: relative `overlay_dir` with active motion clip | **FAIL** | `validate_export_overlays` returns `Ok(())`, then FFmpeg fails with `No such file or directory` (Finding #1) |
-| Live security: API key / secret scrubbing in history & `CONVERSATION.md` | **FAIL** | Raw `AIzaSy...` key persisted verbatim to `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md` (Finding #2) |
-| Live security: `validate_overlay_dir_path` symlink & confinement checks | **FAIL** | Allows arbitrary absolute dirs outside `project_root` and bypasses symlink-parent escape when `project_root` is relative (Finding #3) |
-| Live edge cases: learned skill slug collision & read-only disk side effects | **FAIL** | `slug: "INDEX"` writes `index.md` colliding with `INDEX.md` on case-insensitive FS; read-only calls create `.ai-editor/` dirs (Findings #4, #5) |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **98 / 98 tests passed** (78 existing + 20 new `anakot-updater` tests covering SemVer, manifest/GitHub API parsing, pure-Rust `.tar.gz`, atomic swap + `.bak` rollback, read-only dir detection, mid-download cancel, bad SHA-256 rejection, `skip_version`, and `--project` restart arg preservation) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 Rust/clippy warnings (only expected Cargo manifest note `unused workspace dependency anakot-updater` until Task 2 wires `anakot-editor`) |
+| File ownership & hygiene | **PASS** | Strictly 14 owned files (`Cargo.toml`, `crates/anakot-updater/**`, `scripts/package-linux.sh`, `scripts/install-linux.sh`, `.github/workflows/release-linux.yml`). Zero `dist/` artifacts committed, zero secrets/API keys, `main` untouched |
+| End-to-end `package-linux.sh` + `install-linux.sh` sandbox run | **PASS (with LOW-2)** | Produced 16 MB stripped `anakot-linux-x86_64`, 6.6 MB `anakot-v0.1.0-linux-x86_64.tar.gz`, valid `SHA256SUMS.txt` (`sha256sum -c` OK), and `latest.json` parsed cleanly by `anakot_updater::parse_release_payload`. Pure-Rust `extract_binary_from_tar_gz` extracted `anakot` with matching SHA-256. `install-linux.sh` install & `--uninstall` succeeded |
+| `wait_cancelled` Tokio `Notify` race check | **PASS (verified)** | Empirically tested `notify.notified()` followed by `notify.notify_waiters()` before `.await`; Tokio 1.x captures the waiter generation on creation so wakeup is preserved |
 
-### 3. Findings (Most Serious First)
+## Findings
 
-#### 1. [High] Relative `overlay_dir` passes `validate_export_overlays` but crashes FFmpeg export (`No such file or directory`)
+### [HIGH-1] Loopback URL prefix check allows spoofed remote hosts to bypass HTTPS enforcement and proxy settings
 - **Files:**
-  - `src-tauri/src/export/ffmpeg.rs:785-799` (`build_ffmpeg_export_args`)
-  - `src-tauri/src/export/ffmpeg.rs:1066-1074` (`prepare_request`)
-  - `src-tauri/src/export/filter_graph.rs:2210-2226` (`build_extended_export_args`)
+  - `crates/anakot-updater/src/manifest.rs:24-27` (`validate_download_url`)
+  - `crates/anakot-updater/src/handle.rs:240-247` (`is_loopback_url`)
 - **Steps to repeat:**
-  1. Create a project at `<root>` with an active `Motion` clip and valid `frame_000000.png`..`frame_000009.png` in `<root>/.ai-editor/export_overlays/motion-test/`.
-  2. Call `export_video_blocking` from a CWD other than `<root>` with `include_motion_overlays: true` and relative `overlay_dir: Some(".ai-editor/export_overlays/motion-test")`.
-- **Expected:** Since `validate_export_overlays` / `workspace::validate_overlay_dir_path` explicitly supports relative `overlay_dir` resolved against `request.project_root` (returning `Ok(())`), `prepare_request`, `build_ffmpeg_export_args`, and `build_extended_export_args` must resolve `overlay_dir` against `request.project_root` (matching `resolve_clip_path`) before calling `detect_overlay_sequence` / `inspect_overlay_sequence` and passing `-i <dir>/<pattern>` to FFmpeg.
-- **Actual:** `validate_export_overlays` returns `Ok(())`, and then `export_video_blocking` fails with:
-  `Err(Ffmpeg("[image2] Could find no file with path '.ai-editor/export_overlays/motion-test/frame_%06d.png' ... Error opening input: No such file or directory"))`
-  (because `run_export_inner` spawns `ffmpeg` without `.current_dir(project_root)` and neither export builder resolves relative `overlay_dir`). Similarly, `prepare_request` checks `inspect_overlay_sequence(Path::new(dir))` against CWD instead of `project_root`.
-- **Severity:** High
+  Call `anakot_updater::manifest::validate_download_url(url, false)` with:
+  - `http://localhost.attacker.com/anakot-linux-x86_64`
+  - `http://127.0.0.1.attacker.com/anakot-linux-x86_64`
+  - `http://localhost@attacker.com/anakot-linux-x86_64`
+  - `http://[::1].attacker.com/anakot-linux-x86_64`
+- **Expected result:** All four non-loopback `http://` URLs are rejected with `UpdateError::InvalidManifest` (HTTPS required), and `is_loopback_url` returns `false` so `build_http_client` does not disable the user's HTTP proxy.
+- **Actual result:** Empirically verified that all four return `Ok(())` because both functions only check `starts_with("http://localhost")` / `starts_with("http://127.0.0.1")` / `starts_with("http://[::1]")` without parsing the host boundary (or rejecting userinfo `@`).
+- **Required fix:** Parse the URL host with `reqwest::Url::parse` (already in dependencies) in a single shared `is_loopback_url` helper: verify `scheme()` is `http`/`https`, `username().is_empty()`, `password().is_none()`, and `host_str()` is strictly `Some("localhost" | "127.0.0.1" | "[::1]")`. Add regression tests for the four spoofed URLs above.
 
-#### 2. [High] Configured secrets / API keys leak unredacted into `.ai-editor/chat_history.json`, `.ai-editor/CONVERSATION.md`, and agent error events; `proposal_contains_secret` ignores `all_configured_secrets()`
-- **Files:**
-  - `src-tauri/src/project/workspace.rs:716-749` (`append_agent_history`)
-  - `src-tauri/src/project/workspace.rs:902-921` (`contains_secret_pattern` / `proposal_contains_secret`)
-  - `src-tauri/src/agents/context_builder.rs:220-336` (`build_conversation_markdown` / `write_conversation_file`)
-  - `src-tauri/src/agents/dispatcher.rs:1578-1600` (nonzero exit `stderr` / `stdout_plain` error event)
+### [MEDIUM-1] GitHub Actions expression injection and `v`-prefix tag mismatch in release workflow
+- **File:** `.github/workflows/release-linux.yml:83-87, 109-119`
 - **Steps to repeat:**
-  1. Call `workspace::append_agent_history` with an entry whose `content` or `error` includes a configured Gemini API key (e.g. `AIzaSyTEST_SECRET_KEY_LEAK_CHECK_9999`), then call `context_builder::write_conversation_file`.
-  2. Inspect `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md`.
-  3. Stage a `LearnedSkillProposal` whose `tags`/`category`/`slug` or body contains a configured secret from `tts::gemini_client::all_configured_secrets()` that does not start with `AIzaSy`.
-- **Expected:** Per `PLAN.md` Task 1B ("project-scoped files under `.ai-editor/` ... no secrets") and the studio's zero-leak invariant, configured secrets (`tts::gemini_client::all_configured_secrets()`) and `AIzaSy...` key patterns must be scrubbed via `scrub_secrets` before writing `.ai-editor/chat_history.json`, `.ai-editor/CONVERSATION.md`, or emitting agent stderr/stdout error text; `proposal_contains_secret` should check `all_configured_secrets()` across all string fields (including `id`, `slug`, `category`, `tags`), not only hardcoded `"AIzaSy"`.
-- **Actual:** Verified live: `AIzaSyTEST_SECRET_KEY_LEAK_CHECK_9999` is written verbatim in plaintext into both `.ai-editor/chat_history.json` and `.ai-editor/CONVERSATION.md` (which child agents are explicitly instructed to read on every run), and `dispatcher.rs` emits raw `stderr`/`stdout_plain` without scrubbing configured secrets.
-- **Severity:** High
+  1. Inspect lines 83–84 (`elif [[ -n "${{ inputs.tag }}" ]]; then RELEASE_TAG="${{ inputs.tag }}"`) and line 109 (`TAG="${{ inputs.tag }}"`): untrusted workflow input is interpolated directly into `run:` bash scripts instead of being passed via `env:`.
+  2. Trace a manual `workflow_dispatch` run with `inputs.tag = "0.2.0"` (without leading `v`): line 87 runs `./scripts/package-linux.sh --version "0.2.0"`, which writes `"tag": "v0.2.0"` and `"url": ".../releases/download/v0.2.0/anakot-linux-x86_64"` into `dist/latest.json`, while lines 109–119 create/upload the GitHub Release under tag `0.2.0` (no `v`).
+- **Expected result:** Workflow inputs are passed via `env:` (no shell interpolation), and `inputs.tag` is normalized to `v${INPUT_TAG#v}` so the GitHub Release tag and the `latest.json` download URL always match.
+- **Actual result:** Direct `${{ inputs.tag }}` bash interpolation, and non-`v`-prefixed manual tags produce a `latest.json` whose download URL 404s.
 
-#### 3. [Medium] `validate_overlay_dir_path` allows arbitrary absolute directories outside `project_root` and bypasses symlink-parent escape checks when `project_root` is relative
-- **Files:** `src-tauri/src/project/workspace.rs:768-824` (`validate_overlay_dir_path`)
-- **Steps to repeat:**
-  1. Create a symlink `<proj>/escape_link -> /tmp/outside` containing a real subdirectory `/tmp/outside/real_subdir`.
-  2. Call `workspace::validate_overlay_dir_path(Path::new("."), "<proj>/escape_link/real_subdir")`.
-  3. Call `workspace::validate_overlay_dir_path(<proj>, "/tmp/outside")`.
-- **Expected:** `validate_overlay_dir_path` should canonicalize `project_root` before containment checks, walk path components for symlinks on absolute paths (not only `symlink_metadata(&resolved)` on the leaf), and reject absolute paths that escape `project_root` (or require overlays to stay under `project_root`, matching `cleanup_export_overlay_dir`).
-- **Actual:** Verified live:
-  - `validate_overlay_dir_path(Path::new("."), "<proj>/escape_link/real_subdir")` returns `Ok(...)` because `resolved.starts_with(project_root)` compares an absolute path to `"."` (false) and `symlink_metadata` only inspects the leaf `real_subdir`.
-  - `validate_overlay_dir_path(<proj>, "/tmp/outside")` returns `Ok("/tmp/outside")`, permitting export to read numbered PNGs from arbitrary directories outside the project.
-- **Severity:** Medium
+### [LOW-1] Upfront writability check does not resolve symlinks before checking target directory
+- **File:** `crates/anakot-updater/src/handle.rs:473-475` (`run_download_and_install_async` / `resolve_target_exe`)
+- **Steps to repeat:** Create a symlink inside a `0o555` directory pointing to a real binary inside a `0o755` writable directory, set `config.target_exe_override = Some(symlink_path)`, and call `start_download_and_install`.
+- **Expected result:** Because `atomic_install_binary` (`crates/anakot-updater/src/installer.rs:88`) resolves symlinks first, the upfront writability check and `.tmp` download directory should also target the canonicalized binary path.
+- **Actual result:** Empirically verified that `ensure_install_dir_writable` checks the symlink's parent directory and immediately fails with `ReadOnlyInstallDir` (and inversely, a symlink in a writable dir pointing to a read-only target would download the entire binary into the wrong directory before failing on install).
+- **Required fix:** Canonicalize existing symlinks in `resolve_target_exe` (matching `installer.rs:88`) before calling `ensure_install_dir_writable` and choosing `download_tmp`.
 
-#### 4. [Medium] `resolve_learned_skill_proposal` permits reserved slug `"index"` (collides with `INDEX.md` on case-insensitive filesystems) and ignores existing `templates/<slug>.*` files during collision checks
-- **Files:** `src-tauri/src/project/workspace.rs:1089-1127` (`resolve_learned_skill_proposal`)
-- **Steps to repeat:**
-  1. Stage a pending proposal with `"slug": "INDEX"` (or `"title": "Index"`), then call `workspace::resolve_learned_skill_proposal(root, "p-idx", true)`.
-  2. Alternatively, place an existing `.ai-editor/skills/learned/templates/foo.ts` without `foo.md` and promote a proposal with `slug: "foo"` and `motion_module_source`.
-- **Expected:** Reserved names (`index`, `registry`, `pending`, `templates`) should not be assigned as active skill slugs (preventing `skills/learned/index.md` from being overwritten by `skills/learned/INDEX.md` on macOS/Windows case-insensitive filesystems), and the uniqueness loop should also verify `skills/learned/templates/{slug}.template.json` and `skills/learned/templates/{slug}.ts` do not already exist.
-- **Actual:** Verified live: `slug: "INDEX"` promotes to `slug = "index"` (`.ai-editor/skills/learned/index.md`), and the loop only checks `!candidate_md.exists() && !taken_in_registry`, allowing pre-existing template files in `templates/` to be overwritten.
-- **Severity:** Medium
+### [LOW-2] Unquoted `Exec=` path in generated desktop launcher
+- **File:** `scripts/install-linux.sh:111`
+- **Steps to repeat:** Run `./install-linux.sh --prefix-bin "$HOME/my bin/bin"` and inspect `~/.local/share/applications/anakot.desktop`.
+- **Expected result:** `Exec="/.../my bin/bin/anakot" %U` (quoted per FreeDesktop Desktop Entry spec when paths may contain spaces).
+- **Actual result:** Empirically verified it writes `Exec=/.../my bin/bin/anakot %U` without quotes, breaking desktop launcher execution when the install path contains spaces.
 
-#### 5. [Low] Read-only workspace commands create `.ai-editor/` subdirectories on disk
-- **Files:** `src-tauri/src/project/workspace.rs:660-715` (`resolve_ai_editor_path`), called by `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, `list_learned_skill_proposals`
-- **Steps to repeat:**
-  1. Create an empty temp directory `clean_dir`.
-  2. Call `workspace::read_agent_history(clean_dir)` and `workspace::list_learned_skill_proposals(clean_dir)`.
-- **Expected:** Read-only queries return empty/default values without mutating the filesystem when `.ai-editor/` or `.ai-editor/skills/learned/` does not exist.
-- **Actual:** Verified live: both `.ai-editor/` and `.ai-editor/skills/learned/` are created on disk during read-only calls because `resolve_ai_editor_path` unconditionally invokes `ensure_ai_editor_dir` and `fs::create_dir_all(parent)`.
-- **Severity:** Low
+---
 
-#### 6. [Low] Missing backend cap of 4 attached images per prompt, and live limiter unit test does not exceed 0 dBFS
-- **Files:**
-  - `src-tauri/src/agents/context_builder.rs:480-501` (`write_attached_images`), `src-tauri/src/agents/skill.rs:204-224` (`build_agent_prompt_for_request`)
-  - `src-tauri/src/export/ffmpeg.rs:3755-3815` (`live_ffmpeg_motion_only_non_black_unclipped_audio_and_speed_alignment`)
-- **Steps to repeat:**
-  1. Pass 10 `ChatImageAttachment` entries in `AgentPromptRequest.images` to `build_context_markdown` / `build_agent_prompt_for_request` — all 10 are emitted instead of capping at `CHAT_IMAGE_MAX_COUNT` (4).
-  2. In `ffmpeg.rs:3755`, FFmpeg's `sine` filter defaults to amplitude `0.125` (`-18 dBFS`), so two summed sines peak around `-12 dBFS` and never actually drive `alimiter=limit=0.95` into gain reduction.
-- **Expected:** Cap `request.images` to 4 in Rust prompt/context builders for defense-in-depth, and amplify the unit test's sine inputs (e.g. `volume=7.5` or `volume=8.0` on two tracks) so the regression test genuinely verifies `alimiter` prevents >0 dBFS clipping (note: Near verified the production limiter independently at +13 dB summed -> `-0.30 dBFS`, so the production filter itself works).
-- **Severity:** Low
+## Phase 5 Review 1 — Round 2 (`60a1a85`)
 
-### 4. Verified Clean Areas
-- Terminal event guarantee in `agents/dispatcher.rs`: mutex-gated `terminal_emitted` flag ensures strictly one terminal event (`Completed` | `Error` | `Stopped`), drops late deltas/duplicates, captures `stderr` and non-JSON `stdout` on nonzero exit, emits `Completed` on empty exit-0 stdout, and cleans up `RunRegistry`.
-- `save_chat_attachment` validates extension, magic bytes (PNG/JPEG/GIF/WEBP), base64 pre-decode size cap (14 MiB), decoded cap (10 MiB), strips directory components from `fileName`, and writes atomically under `.ai-editor/attachments/`.
-- Corrupt JSON recovery works cleanly across `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, and `list_learned_skill_proposals` (plus symlink/size-cap filtering in `pending/`).
-- `ensure_project_skill_files` strictly refreshes `.ai-editor/skills/cutcode-video-editor/` and never touches `.ai-editor/skills/learned/`.
-- Core FFmpeg export fixes (master 48 kHz stereo `alimiter`, speed-effect `atempo` ordering & unconsumed 1x window preservation, cached `has_audio` probing including `Meta`, legacy `Image` routing to extended pipeline, non-empty motion overlay check) all verified live.
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Diff inspected:** `git diff 94a0856..60a1a85` in `/media/spiderweb/DATA/AiVideoEditor-light-updater`
+- **File ownership (`native-rust...60a1a85`):** Strictly 14 owned files (`Cargo.toml`, `crates/anakot-updater/**`, `scripts/package-linux.sh`, `scripts/install-linux.sh`, `.github/workflows/release-linux.yml`). Zero `dist/` artifacts, zero secrets, `main` untouched.
+- **Verification commands:**
+  - `cargo test --workspace`: **101 / 101 passed** (78 existing + **23** `anakot-updater` tests, +3 new regression tests), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 Rust/clippy warnings** (exit 0; only expected Cargo manifest unused-workspace-dependency note until Task 2 wires `anakot-editor`).
+  - `bash -n scripts/package-linux.sh scripts/install-linux.sh`: **PASS**.
+  - Live `install-linux.sh` run with `--prefix-bin "$TMP/home/my bin/100%\$dir/bin"`: generated `Exec="/tmp/.../my bin/100%%\$dir/bin/anakot" %U` (valid FreeDesktop quoting & escaping) and uninstalled cleanly.
+  - Live regex check against `.github/workflows/release-linux.yml` tag validator: normalizes `0.2.0` -> `v0.2.0` / `0.2.0`, accepts `v0.2.0-rc.1`, rejects `$(id)` and `v0.2.0; echo pwn`.
 
-### Round 2 Re-verification (`8bb49e2`)
-- **Commit:** `8bb49e2d5c4183453558fd66c2d695e62c7c1628` (`d396dc3..8bb49e2`)
-- **Diff scope:** 7 owned Rust files (`context_builder.rs`, `dispatcher.rs`, `skill.rs`, `ffmpeg.rs`, `filter_graph.rs`, `models/agent.rs`, `workspace.rs`). Overall branch (`main...HEAD`) remains strictly within Task 1's 18 owned files; `ProjectManifest` schema unchanged.
-- **Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+### Finding Resolution Matrix
 
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| `cargo test` (`src-tauri`) | PASS | 234 passed, 0 failed (+9 new regression tests covering all 6 Round 1 findings) |
-| `cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 34 files, 434 tests passed |
-| `npm run build` | PASS | Vite production build succeeded |
-| Finding #1 [High] — Relative `overlay_dir` resolution | **PASS** | `resolve_overlay_dir` wired into `prepare_request`, `build_ffmpeg_export_args`, and `build_extended_export_args`. Live check from a different CWD exported non-black `RGB=(0, 254, 136)` (plus new unit test covering both legacy and extended pipelines) |
-| Finding #2 [High] — Secret scrubbing (`chat_history.json`, `CONVERSATION.md`, `dispatcher`, proposals) | **PASS** | `scrub_sensitive_text` scrubs both `all_configured_secrets()` and `AIzaSy...` tokens across `append_agent_history`, `build_conversation_markdown`, and `dispatcher.rs` error events (pre-truncation); `proposal_contains_secret_with` checks all fields against both `AIzaSy` and `all_configured_secrets()`. Live check verified zero raw key leakage and `[REDACTED]` replacement |
-| Finding #3 [Medium] — `validate_overlay_dir_path` confinement & symlink walk | **PASS** | Canonicalizes `project_root`, strips prefix strictly inside `project_root`, walks every component with `ensure_no_symlink_components`, and rejects outside paths / `project_root` itself. Live check confirmed all outside, symlink-parent, and relative-`project_root` escape vectors return `Err(PathTraversal)` |
-| Finding #4 [Medium] — Reserved slugs & `templates/<slug>.*` collision checks | **PASS** | Reserves `index`, `registry`, `pending`, `templates` (rewritten to `<slug>-skill`) and checks `skills/learned/{slug}.md`, `templates/{slug}.template.json`, `templates/{slug}.ts`, and case-insensitive registry collisions. Live check verified `"INDEX"` → `"index-skill"` and pre-existing `templates/preexist.ts` preserved while promoting to `"preexist-2"` |
-| Finding #5 [Low] — Non-mutating read-only workspace helpers | **PASS** | `resolve_existing_ai_editor_path` avoids `create_dir_all` for `read_agent_history`, `read_project_preferences`, `read_active_learned_skills`, `list_learned_skill_proposals`, and `cleanup_export_overlay_dir`. Live check confirmed clean dir has no `.ai-editor/` created |
-| Finding #6 [Low] — 4-image backend cap & hot limiter test | **PASS** | `CHAT_IMAGE_MAX_COUNT = 4` enforced via `.take(4)` in `context_builder.rs` and `skill.rs` (verified live with 6 images → capped at 4); `live_ffmpeg_motion_only_non_black_unclipped_audio_and_speed_alignment` now drives both overlapping tones at `volume = 8.0` (>+6 dBFS summed) and asserts peak in `-2.0..=0.0 dBFS` |
+- **[HIGH-1] Strict URL host & userinfo validation — RESOLVED:** Shared `is_loopback_url` and `validate_download_url` in `crates/anakot-updater/src/manifest.rs` parse URLs via `reqwest::Url::parse`, reject embedded userinfo (`user@host`), and strictly match `host_str()` against `localhost` / `127.0.0.1` / `[::1]`. `handle.rs` also drops the over-broad `manifest_url_override.is_some()` HTTP bypass, rejects redirects containing userinfo, and checks exact `api.github.com` host. Covered by `manifest::tests::rejects_spoofed_loopback_and_userinfo_urls`.
+- **[MEDIUM-1] GitHub Actions `env:` passing & normalized semver tag — RESOLVED:** `.github/workflows/release-linux.yml` passes `github.event.inputs.tag` and `github.ref` strictly via `env:`, validates against `^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, and exports normalized `RELEASE_VERSION` + `RELEASE_TAG="v${VERSION}"` to `$GITHUB_ENV` so `package-linux.sh` (`latest.json` download URL) and `gh release create/upload` always use the exact same `v`-prefixed tag.
+- **[LOW-1] Symlink resolution before upfront writability check — RESOLVED:** Shared `resolve_executable_target` in `crates/anakot-updater/src/installer.rs` is called by `resolve_target_exe`, `ensure_install_dir_writable`, and `atomic_install_binary`. Covered by `installer::tests::ensure_install_dir_writable_resolves_symlink_to_readonly_real_target` and `handle::tests::mock_server_symlink_in_readonly_dir_updates_writable_real_target`.
+- **[LOW-2] FreeDesktop `Exec=` quoting in `install-linux.sh` — RESOLVED:** `escape_desktop_exec_arg` escapes `\`, `"`, `$`, `` ` ``, and `%` (`%%`) and quotes the binary path in `Exec="..." %U`.
+
+### Verdict
+
+**PASS** — `feat/linux-updater-core` (`60a1a85`) is ready for L to merge into `native-rust` so Misa can proceed with Phase 5 Task 2!
 
 
 ---
 
-## Phase 2 — Task 2: `feat/chat-ux-select-ui` (Misa)
+# Phase 6 Review 1 — Light (`feat/shrimply-modifiers-gpu` @ `ebc0660`)
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-v2`
-- **Commit:** `840407fb29d1eb44a3a634b259ecc129761ada90` (`feat(frontend): export overlay wiring, chat UX, select object, onboarding, and learned skill card`)
-- **Reviewer:** Near
+- **Reviewer:** Near (`t27`)
 - **Date:** 2026-12-27
-- **Verdict:** **FAIL** (2 High, 2 Medium, 1 Low)
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-modifiers` (`feat/shrimply-modifiers-gpu` @ `ebc0660`, base `native-rust` @ `6efaa46`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 6.1 & 6.2)
+- **Verdict:** **FAIL** (2 HIGH, 2 MEDIUM — all empirically reproduced; crisp glyph pipeline, 41-modifier catalog, Slang→WGSL compilation, ping-pong resize, and pipe export wiring are otherwise strong)
 
-### 1. File Ownership & Design Token Check
-- **Ownership:** **PASS** — all 23 changed files (`23 files changed, 4554 insertions(+), 461 deletions(-)`) are strictly within Misa's approved Task 2 frontend scope; zero edits to `src-tauri/`, `src/types/*`, `src/lib/tauriBridge.ts`, or `skills/*`.
-- **Design tokens:** **PASS** — zero hardcoded hex/rgb/rgba/hsl colors introduced in production files (also cleaned up pre-existing hardcoded `rgba(...)`/`#FFFFFF` values in touched chat components).
-- **Baseline test fix (2H):** **PASS** — `AiChatPane.test.tsx` passes cleanly along with all new Task 2 tests.
-
-### 2. Gate & Live Verification Runs
+## Verification Summary
 
 | Check | Result | Notes |
-| :--- | :--- | :--- |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 36 files, 449 tests passed |
-| `npm run build` | PASS | Vite production build succeeded (`6.64s`) |
-| Live headless Chrome (`vite preview` @ `1440×900`) | PARTIAL | 0 console errors, 0 page errors; `Select Object` button → `aria-pressed="true"`, crosshair cursor, marquee box rendered, selected demo clip → composer chip `"Object: Studio Wide · clip-demo-broll-1 (movie)"`; Export modal opened cleanly (`"Export MP4 Video"`). **Reproduced right-click marquee bug (`marqueeOnRightClick: true`, Finding #3).** |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | All workspace tests passed (`anakot-core`: 23, `anakot-gpu`: 5, `anakot-export`: 5, `anakot-updater`: 23, etc.; 0 failed) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 Rust/clippy warnings (only expected Cargo manifest note `unused workspace dependency anakot-updater` until Task 2B wires `anakot-editor`) |
+| File ownership (`native-rust...ebc0660`) | **PASS** | Strictly 14 owned files across `crates/anakot-core/**`, `crates/anakot-gpu/**`, and `crates/anakot-export/**`; zero edits to `anakot-ui`, `anakot-editor`, or `anakot-updater` |
+| Clean-room & secret hygiene | **PASS** | Zero GPL code copied, zero secrets/API keys, `main` untouched |
+| Crisp glyph sampling (`ui_sdf.slang` + `ui_batch.rs`) | **PASS** | Dedicated `FilterMode::Nearest` glyph atlas sampler + `FilterMode::Linear` external stage/image sampler; glyph quads use 0px pad and bypass SDF `outer_a` fade; `aa = 0.5 / scale`. Verified by `phase6_nearest_glyph_rendering_has_zero_bilinear_blur_and_no_edge_sdf_fade` |
+| `ModifierPipeline` ping-pong + resize | **PASS** | Empirically verified 0, 1, 2, 3, and 4 chained modifiers across dynamic resizes (`64×32` → `128×64` → `48×48` → `96×54`) with zero wgpu validation errors |
+| Legacy `Clip` JSON compatibility | **PASS** | Empirically verified minimal legacy Clip JSON (no `visualModifiers`, `audioModifiers`, `transitions`, legacy `introTransition` without `preset`/`linked`) deserializes cleanly |
+| `pipe_export.rs` parity | **PASS** | Evaluates `ClipTransitions` + `evaluate_visual_modifiers_at` per frame and produces valid MP4 (`wgpu_pipe_exports_clip_with_visual_modifiers_cleanly`) |
 
-### 3. Findings (Most Serious First)
+## Findings
 
-#### 1. [High] `drawMotionFrame` ignores `channel`-track motion strips (`stripType: "motion"`) and motion strips inside `metaClips`, exporting blank/black PNG overlays for them
-- **Files:**
-  - `src/components/preview/VideoStage.tsx:470` (`drawMotionFrame`)
-  - `src/components/preview/ExportModal.tsx:142-149, 319` (`collectVisibleMotionClips`, `generateMotionOverlayFrames`)
+### [HIGH-1] `set_intro_outro_transition` and `split_at_playhead` leave `clip.transitions` stale (and `split_at_playhead` skips modifier keyframes)
+- **File:** `crates/anakot-core/src/timeline_edit.rs:629-665, 810-832`
 - **Steps to repeat:**
-  1. Create a manifest containing a visible motion strip on an extended `channel` track (`kind: "channel"`, `stripType: "motion"`, `motionModule: "motion/title-reveal.ts"`) — explicitly documented in `SKILL.md` and supported by the Rust exporter — or a `motion` strip nested inside a visible `meta` strip (`stripType: "meta"`, `metaClips: [...]`).
-  2. Export via `ExportModal` with `includeMotionOverlays: true`.
-- **Expected:** `drawMotionFrame` should render every active visible motion strip matching `stripTypeOf(clip) === "motion" || clip.kind === "motion_gfx"` (including flattened visible `metaClips` motion children, sorted bottom-to-top by channel) so rendered overlay PNGs match `collectVisibleMotionClips` in `ExportModal.tsx` and `manifest_has_active_motion` in Rust `ffmpeg.rs`.
-- **Actual:** `ExportModal.tsx`'s `collectVisibleMotionClips` detects the `channel`/`meta` motion clip and runs `generateMotionOverlayFrames`, but `VideoStage.tsx:470` filters strictly `activeClips.filter((clip) => clip.kind === "motion_gfx")`. Every frame is drawn as a completely blank transparent PNG, `generateMotionOverlayFrames` reports success (`frames.length > 0`), and FFmpeg exports a black/missing-motion video for those clips.
-- **Severity:** High
+  1. Call `set_clip_transitions(manifest, "clip-scene-1", ClipTransitions { intro: CrashZoom(0.6s), outro: Pixelate(0.5s), .. })`.
+  2. Call `set_intro_outro_transition(manifest, "clip-scene-1", TransitionPlacement::Intro, TransitionKind::SlideLeft, 0.4)` (as timeline corner drag handles do), then inspect `ClipTransitions::from_clip(clip)`.
+  3. On a clip with `clip.transitions = Some(...)` (and keyframed `visual_modifiers[i].keyframes`), call `split_at_playhead(manifest, 1.5, Some(&["clip-scene-1"]))` and inspect `ClipTransitions::from_clip(left)` and `ClipTransitions::from_clip(right)`.
+- **Expected result:**
+  - `set_intro_outro_transition` updates `clip.transitions` (or keeps it synced with `intro_transition`/`outro_transition`) so `ClipTransitions::from_clip` reflects `SlideLeft (0.4s)`.
+  - `split_at_playhead` clears `left.transitions.outro` (`None`), clears `right.transitions.intro` (`None`), unlinks `linked` on both halves (so `normalize_manifest` cannot re-copy intro over outro), and partitions/shifts `visual_modifiers[i].keyframes` and `audio_modifiers[i].keyframes` across the split point just like `clip.keyframes`.
+- **Actual result:** Empirically reproduced:
+  - After `set_intro_outro_transition(Intro, SlideLeft, 0.4)`, `ClipTransitions::from_clip(clip)` still returns `intro = CrashZoom, dur = 0.6` (corner drags silently ignored by GPU preview & export!).
+  - After `split_at_playhead`, `left.transitions.outro` stays `Pixelate` and `right.transitions.intro` stays `CrashZoom` even though legacy `outro_transition`/`intro_transition` were cleared to `None`, and modifier keyframes are duplicated un-shifted onto both halves.
 
-#### 2. [High] Switching projects while an AI run or async chat request is in flight leaks Project A's events, history writes, image uploads, and skill proposals into Project B
-- **Files:**
-  - `src/components/chat/AiChatPane.tsx:973-1081` (project-change `useEffect`, `persistAssistantTurn`, `refreshLearnedSkillProposals`)
-  - `src/components/chat/AiChatPane.tsx:766-843` (`handleAddImageFiles`)
-  - `src/components/chat/AiChatPane.tsx:1360-1505` (`dispatchPrompt`)
-- **Steps to repeat:**
-  1. Open Project A (`/tmp/proj-a`) and start an AI run (`run-A`).
-  2. Before `run-A` finishes, open/switch to Project B (`/tmp/proj-b`).
-  3. Let `run-A` emit `delta` / `completed` / `error` (or let an in-flight `listLearnedSkillProposals("/tmp/proj-a")` or `saveChatAttachment("/tmp/proj-a", ...)` resolve after the switch).
-- **Expected:** Each run and async call must bind its originating `projectRoot` (e.g. store `projectRoot` on `runMetaRef`):
-  - `persistAssistantTurn` must persist to the run's originating `projectRoot`, never to `effectiveProjectRootRef.current` if the user switched projects.
-  - Project switch must detach prior runs from the active UI (`activeRunId`/`sending`/`stopping`/`imagePreviewUrls`), and `handleChatEvent` must not render Project A's events into Project B's `entries`.
-  - `refreshLearnedSkillProposals` and `handleAddImageFiles` must check `effectiveProjectRootRef.current.trim() === root` after awaiting before mutating Project B's UI state.
-- **Actual:**
-  - Project change (`AiChatPane.tsx:973-982`) leaves `allowedRunIdsRef`, `activeRunIdRef`, `activeRunId`, `sending`, `stopping`, and `imagePreviewUrls` intact.
-  - When `run-A` emits events after switching to Project B, `handleChatEvent` appends Project A's assistant row to Project B's transcript and `persistAssistantTurn` writes Project A's assistant turn into **Project B's** `.ai-editor/chat_history.json` (via `effectiveProjectRootRef.current`).
-  - Stale `listLearnedSkillProposals` and `saveChatAttachment` promises can populate Project B's `skillProposals` / `attachedImages` after switching.
-- **Severity:** High
+### [HIGH-2] `ModifierPipeline` uploads unsanitized `NaN`/`Inf` parameters to `modifiers.slang`, corrupting rendered frames to black
+- **File:** `crates/anakot-gpu/src/modifiers.rs:251-266, 403-647` (`encode_passes`, `push_effect_passes`)
+- **Steps to repeat:** Pass a `VisualModifier::new("nasty", VisualModifierEffect::ColorCorrection { exposure: f32::NAN, brightness: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0 })` (or non-finite `time_sec`) directly to `StageCompositor::render_scene_with_modifiers_to_rgba8` / `ModifierPipeline::apply`.
+- **Expected result:** `ModifierPipeline` sanitizes each modifier effect (`effect.sanitize()`) and guards `time_sec` (`if time_sec.is_finite() { time_sec } else { 0.0 }`) before packing GPU uniforms, so malformed/NaN parameters can never corrupt GPU output.
+- **Actual result:** Empirically reproduced on Vulkan/wgpu: `ColorCorrection(exposure = NaN)` wiped the entire `64×32` frame to solid black (`0 / 2048` non-zero RGB pixels vs `2048 / 2048` baseline). `Posterize(levels = 0 / NaN)` also collapsed `2038 / 2048` pixels because `push_effect_passes` forwarded raw values without calling `effect.sanitize()`.
 
-#### 3. [Medium] `VideoStage` Select Object marquee triggers on right-click/middle-click (`event.button !== 0`) and does not release pointer capture on Escape cancel
-- **Files:** `src/components/preview/VideoStage.tsx:1769-1774, 1886-1896, 2072-2100`
-- **Steps to repeat:**
-  1. Activate the Select Object tool (`O` or toolbar button) in the running app.
-  2. Right-click (`button: 2`) and drag on `[data-testid="preview-canvas"]` (verified live in headless Chrome: `marqueeOnRightClick: true`).
-  3. Or press `Escape` while still holding the left mouse button down during a marquee drag.
-- **Expected:** Ignore non-primary buttons (`event.button !== 0`) in `handlePointerDown` and `handleMouseDown` when `isBoxSelectMode` is active, and call `canvas.releasePointerCapture(pointerId)` inside `cancelMarquee` when canceling a captured pointer drag.
-- **Actual:** Right-clicking starts and renders `preview-marquee-box`; `cancelMarquee` leaves pointer capture active until pointer release.
-- **Severity:** Medium
+### [MEDIUM-1] `set_param` / `update_*_modifier_param` silently accepts `NaN`/`Infinity` and resets the parameter to default instead of rejecting
+- **File:** `crates/anakot-core/src/modifiers.rs:1977-2185, 2557-2665` (`VisualModifierEffect::set_param`, `AudioModifierEffect::set_param`)
+- **Steps to repeat:** Add `VisualModifierEffect::Pixelate { block_size: 24.0 }`, then call `update_visual_modifier_param(manifest, clip_id, mod_id, "block_size", ModifierParamValue::Float(f32::NAN))`.
+- **Expected result:** Non-finite `Float` values (and non-finite `Color` channel floats) are rejected (`set_param` returns `false`, `update_*_modifier_param` returns `Err(TimelineEditError::InvalidOperation(_))`) leaving the previous value (`24.0`) intact.
+- **Actual result:** Empirically reproduced: returned `Ok(())` and silently clobbered `block_size` from `24.0` to the default `10.0` (and for `Choice` on `ShapeMask`, `NaN` silently coerces to `0 = Rect`).
 
-#### 4. [Medium] `dispatchPrompt` can double-submit while `await loadProjectPreferences` is pending; `OnboardingPreferencesModal` lacks `role="radiogroup"` and initial focus placement
-- **Files:**
-  - `src/components/chat/AiChatPane.tsx:1318-1384` (`dispatchPrompt`)
-  - `src/components/chat/OnboardingPreferencesModal.tsx:145-268`
-- **Steps to repeat:**
-  1. On a real project whose preferences have not finished loading (`projectPreferencesLoaded === false`), click Send / press Enter twice rapidly before `await loadProjectPreferences(...)` resolves.
-  2. Open `OnboardingPreferencesModal` and navigate via keyboard (`Tab`).
-- **Expected:** Guard `dispatchPrompt` with a synchronous ref lock (`dispatchingRef`) before the first `await` (released in `finally` or before early returns) so concurrent sends cannot duplicate turns; add `role="radiogroup"` + `aria-labelledby` to the two radio button groups and move focus into the dialog when opened.
-- **Actual:** `isRunning` does not flip `true` until after `await loadProjectPreferences(...)`, permitting concurrent `dispatchPrompt` invocations; the radio buttons lack a `role="radiogroup"` container and focus stays outside the modal when it opens.
-- **Severity:** Medium
+### [MEDIUM-2] `StageCompositor::render_scene_with_preset_and_modifiers_to_rgba8` panics on `Bgra8Unorm` compositors
+- **File:** `crates/anakot-gpu/src/compositor.rs:836`
+- **Steps to repeat:** Create `StageCompositor::new(&ctx, wgpu::TextureFormat::Bgra8Unorm)` (the standard Linux X11 Vulkan swapchain format) and call `render_scene_with_modifiers_to_rgba8`.
+- **Expected result:** Creates the offscreen target matching `self.target_format` (and swizzles `BGRA -> RGBA` on readback if `Bgra8Unorm`/`Bgra8UnormSrgb`) so readback succeeds cleanly regardless of `target_format`.
+- **Actual result:** Empirically reproduced wgpu validation panic: `Incompatible color attachments at indices [0]: the RenderPass uses textures with formats [Some(Rgba8Unorm)] but the RenderPipeline with 'compositor-pipeline' label uses attachments with formats [Some(Bgra8Unorm)]`.
 
-#### 5. [Low] `PreviewPanel` does not forward optional `createOverlayDir`/`cleanupOverlayDir` props, and `selectObjectGeometry` ignores clip `crop`
-- **Files:**
-  - `src/components/preview/PreviewPanel.tsx:25-39, 466-480`
-  - `src/components/preview/selectObjectGeometry.ts:177-238`
-- **Details:** `ExportModal` already defaults `createOverlayDir` and `cleanupOverlayDir` to `tauriBridge` helpers so standalone `PreviewPanel` works out of the box, though mirroring those optional override props on `PreviewPanelProps` keeps parity with `AppShell`. In `selectObjectGeometry.ts`, transformed hit-testing uses uncropped `canvasWidth × canvasHeight` (or `colorWidth × colorHeight`), matching `VideoStage`'s selection box; cropped bounds are a minor future refinement.
-- **Severity:** Low
+---
 
-### 4. Verified Clean Areas
-- `ExportModal` overlay pipeline cleanly uses async `canvas.toBlob` (no synchronous `toDataURL`, no silent 3600-frame truncation), streams `Uint8Array` PNG bytes, surfaces missing motion-module and 0-frame failures visibly with Retry, sets `includeMotionOverlays: true` only when frames were written, and always cleans up the temporary overlay dir in `finally` (including mid-render cancel).
-- Chat image attachment picker/paste/drop validates extension, empty file, 10 MB size cap, and 4-image count before calling `saveChatAttachment`, renders thumbnails in pending chips and user bubbles via preview URL / `convertFileSrc`, and every user/assistant message provides an accessible Copy button with clipboard API + `execCommand` fallback and `Copied` state.
-- Shared history hydrates on project load, handles corrupt/missing arrays gracefully with unique IDs, awaits `appendAgentHistory` before `agentSendPrompt`, renders provider/model badges, and keeps transcript across provider switches.
-- Terminal event guards in both `AiChatPane` (`finishedRunIdsRef`) and `useAgentActivityStore` (`finishedRunIds`) drop late deltas/completions after terminal states; empty completion, error + Retry, and `Stopped by user` states are all explicit.
-- Onboarding triggers on first footage import/drop (`MediaBinTab` + `useEditorStore.importMediaToTimeline`) and intercepts first chat send, saves preferences + applies `1920×1080` / `1080×1920` canvas presets, resumes queued prompt automatically, and leaves onboarding incomplete when dismissed.
-- Learned skill post-task cards fetch on `completed`, group by `runId` with trailing fallback, handle Save/Discard with confirmation and inline errors, and never block chat input.
+## Phase 6 Review 1 — Round 2 (`7043075`)
 
-### Round 2 Re-verification (`eb0fd94`)
-- **Commit:** `eb0fd943b2d5d694e3d172dc39a5c0a209ad4ffc` (`840407f..eb0fd94`)
-- **Diff scope:** 10 owned frontend files (`AiChatPane.tsx`, `OnboardingPreferencesModal.tsx`, `ExportModal.tsx`, `PreviewPanel.tsx`, `VideoStage.tsx`, `selectObjectGeometry.ts`, plus 4 test files). Overall branch (`main...HEAD`) remains strictly within Task 2's 23 owned files; zero edits to `src-tauri/`, `src/types/*`, `src/lib/tauriBridge.ts`, or `skills/*`.
-- **Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-27
+- **Diff inspected:** `git diff ebc0660..7043075` in `/media/spiderweb/DATA/AiVideoEditor-light-modifiers`
+- **File ownership (`native-rust...7043075`):** Strictly 14 owned files across `crates/anakot-core/**`, `crates/anakot-gpu/**`, and `crates/anakot-export/**`; zero edits to `anakot-ui`, `anakot-editor`, or `anakot-updater`.
+- **Verification commands:**
+  - `cargo test --workspace`: **111 / 111 passed** (+4 new Round 2 regression tests across `anakot-core` and `anakot-gpu`), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 Rust/clippy warnings** (exit 0; only expected Cargo manifest note for `anakot-updater` until Task 2B wires `anakot-editor`).
+  - Re-ran empirical scratch harness against `7043075`: confirmed all 4 previous reproductions now pass cleanly (including Vulkan/wgpu `ColorCorrection(exposure=NaN)` returning exact baseline pixels and `Bgra8Unorm` readback succeeding with true RGBA8 order).
 
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 36 files, 454 tests passed (+5 new regression tests covering all 5 Round 1 findings) |
-| `npm run build` | PASS | Vite production build succeeded (`5.72s`) |
-| Live headless Chrome (`vite preview` @ `1440×900`) | PASS | 0 console errors, 0 page errors; primary marquee selected demo clip (`"Object: Studio Wide · clip-demo-broll-1 (movie)"`), Export modal opened cleanly, and right-click (`button: 2`) no longer triggers marquee (`marqueeOnRightClick: false`) |
-| Finding #1 [High] — Channel-track & `metaClips` motion rendering | **PASS** | `collectActiveMotionClipsAtTime` in `VideoStage.tsx` renders `stripType === "motion"` and flattened `metaClips` motion children with cycle guard, channel ordering, and multiplied parent opacity; `ExportModal.tsx` also guards cycles. Covered by regression test |
-| Finding #2 [High] — Cross-project isolation during in-flight runs/uploads/proposals | **PASS** | `runMetaRef` binds originating `projectRoot`/`isRealProject`; project switch detaches active UI state (`activeRunId`/`sending`/`stopping`/`uploadingImages`/`extracting`/`imagePreviewUrls`/`referenceVideo`); late events persist strictly to originating `projectRoot` and never render into the new project; stale `saveChatAttachment`, `extractReferenceVideo`, `readAgentHistory`, `listLearnedSkillProposals`, and `resolveLearnedSkillProposal` responses are discarded on root change. Covered by regression test |
-| Finding #3 [Medium] — Marquee primary-button-only & Escape `releasePointerCapture` | **PASS** | `event.button !== 0` guard in `handlePointerDown`/`handleMouseDown` verified both in Vitest and live headless Chrome (`marqueeOnRightClick: false`); `releaseMarqueeCapture` called in both `cancelMarquee` and `finishMarquee` |
-| Finding #4 [Medium] — `dispatchPrompt` sync lock & `OnboardingPreferencesModal` a11y | **PASS** | Synchronous `dispatchingRef` lock prevents double-submit before `await loadProjectPreferences`; `OnboardingPreferencesModal` adds `role="radiogroup"` + `aria-labelledby` to both groups and moves focus into the dialog on open. Covered by regression tests |
-| Finding #5 [Low] — `PreviewPanel` overlay prop forwarding & crop-aware hit-test | **PASS** | `PreviewPanel` forwards optional `createOverlayDir`/`cleanupOverlayDir` to `ExportModal`; `selectObjectGeometry.ts` accounts for `clip.crop` (`left`/`right`/`top`/`bottom`, returning empty/miss when fully cropped). Covered by regression tests |
+### Finding Resolution Matrix
+
+- **[HIGH-1] `clip.transitions` sync & split modifier keyframes — RESOLVED:** `set_intro_outro_transition` in `crates/anakot-core/src/timeline_edit.rs` now syncs `clip.transitions` (honoring `linked`), and `split_at_playhead` clears `left.transitions.outro` / `right.transitions.intro`, unlinks both halves, and partitions/rebases `visual_modifiers[i].keyframes` and `audio_modifiers[i].keyframes` via shared `partition_keyframe_map`. Covered by `timeline_edit::tests::phase6_review1_high1_transitions_sync_and_split_modifier_keyframes`.
+- **[HIGH-2] `NaN`/`Inf` GPU uniform sanitization — RESOLVED:** `ModifierPipeline::encode_passes` clones & sanitizes every `VisualModifierEffect` and scrubs `time_sec`, `ModifierUniformGpu::sanitize_non_finite` scrubs every uploaded uniform field before `write_buffer`, and `StageCompositor` guards non-finite `time_sec` and transition `progress`. Covered by `anakot_gpu::tests::phase6_review1_high2_nan_and_inf_modifier_params_never_blackout_frame`.
+- **[MEDIUM-1] `set_param` non-finite rejection without mutation — RESOLVED:** Both `VisualModifierEffect::set_param` and `AudioModifierEffect::set_param` reject `NaN`/`±Infinity` float and color values upfront (returning `false` / `Err(InvalidOperation)` without mutating existing state). Covered by `modifiers::tests::phase6_review1_medium1_set_param_rejects_non_finite_without_mutating`.
+- **[MEDIUM-2] `Bgra8Unorm` offscreen readback swizzle — RESOLVED:** `StageCompositor::render_scene_with_preset_and_modifiers_to_rgba8` allocates the offscreen target using `self.target_format`, and `GpuContext::readback_rgba8` swizzles `BGRA -> RGBA` for `Bgra8Unorm`/`Bgra8UnormSrgb` targets. Covered by `anakot_gpu::tests::phase6_review1_medium2_bgra8_compositor_readback_returns_valid_rgba8`.
+
+### Verdict
+
+**PASS** — `feat/shrimply-modifiers-gpu` (`7043075`) is ready for L to merge into `native-rust` so Misa can proceed with Phase 6 Task 2B!
+
+
+
+
 
 
 ---
 
-## Phase 2 — Final Integrated `main` Verification Gate
+# Phase 6 Review 2 — Misa (`feat/shrimply-ui-and-updater` @ `46951d2`)
 
-- **Repository:** `/media/spiderweb/DATA/AiVideoEditor`
-- **Branch / Commit:** `main` @ `e84bee39c91921467e72dc4a9322207eb9cac19f` (integrating Light `b305b3f` + Misa `e84bee3`)
-- **Reviewer:** Near
-- **Date:** 2026-12-27
-- **Final Verdict:** **PASS** (0 High, 0 Medium, 0 Low)
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (`feat/shrimply-ui-and-updater` @ `46951d2`, base `native-rust` @ `c4ee07b`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Sections 4, 5, 6.1, 6.3)
+- **Verdict:** **FAIL** (3 HIGH bugs, 2 MEDIUM bugs, 2 LOW polish notes — HiDPI razor-sharp text & atlas, live GPU modifiers, visual snapshots at 1440×900 & 960×600, live Vulkan/X11 launch, `--tts-cli`, and Phase 5 updater UI layout are otherwise very strong)
 
-### Gate & Live Verification Summary
+## Verification Summary
 
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| Merge & tree integrity | PASS | Zero merge conflict markers across `src/`, `src-tauri/src/`, `skills/`; clean merge commits `b305b3f` (Task 1) and `e84bee3` (Task 2) |
-| `cd src-tauri && cargo test` | PASS | 234 passed, 0 failed (includes live FFmpeg motion-only, relative `overlay_dir`, hot overlapping audio limiter, speed-effect audio alignment, and silent movie/Meta tests) |
-| `cd src-tauri && cargo clippy --all-targets -- -D warnings` | PASS | 0 warnings |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run` | PASS | 36 files, 454 tests passed |
-| `npm run build` | PASS | Clean Vite production build (`dist/`) |
-| Light + Misa IPC & overlay integration cross-check | PASS | All 28 Tauri commands registered in `src-tauri/src/lib.rs`, matched in `src/types/ipc.ts` & `src/types/__tests__/contracts.test.ts`; all 7 new commands + 3 overlay fs helpers (`createExportOverlayDir`, `writeOverlayFrameFile`, `cleanupExportOverlayDir`) cleanly wired across `AppShell.tsx`, `ExportModal.tsx`, `PreviewPanel.tsx`, `AiChatPane.tsx`, and `useEditorStore.ts` |
-| Live headless Chrome (`vite preview` on `main` `dist/` @ `1440×900`) | PASS | 0 console errors, 0 page errors; Select Object marquee (`aria-pressed="true"`, `cursor: crosshair`, marquee box, composer chip `"Object: Studio Wide · clip-demo-broll-1 (movie)"`), right-click ignored (`marqueeOnRightClick: false`), Export modal opened cleanly (`"Export MP4 Video"`) |
-
----
-
-## Phase 3 — Review 1: `feat/studio-timeline-engine` (Light)
-
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-v3`
-- **Commit:** `58fa5e2` (`feat(engine): add studio timeline drag, batch move, playbackClock, and shortcuts`)
-- **Diff:** `10 files changed, 2328 insertions(+), 28 deletions(-)` against `main`
-- **Reviewer:** Near
-- **Date:** 2026-12-27
-- **Verdict:** **PASS** (0 Blockers, 0 Majors, 1 Minor non-blocking note)
-
-### 1. Verification Runs
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| File ownership vs `PLAN.md` Section 5 | PASS | Strictly the 10 owned files (`timelineDrag.ts`, `timelineDrag.test.ts`, `playbackClock.ts`, `playbackClock.test.ts`, `timelineOps.ts`, `timelineOps.test.ts`, `useEditorStore.ts`, `useEditorStore.test.ts`, `useKeyboardShortcuts.ts`, `useKeyboardShortcuts.test.tsx`); zero touches to `src-tauri/**`, `skills/**`, `src/templates/agentGuide.ts`, `src/types/ipc.ts`, `src/lib/tauriBridge.ts`, `src/types/__tests__/contracts.test.ts`, or `package.json` |
-| `npx tsc --noEmit` | PASS | 0 errors (`noUnusedLocals` & `noUnusedParameters` clean) |
-| `npx vitest run` | PASS | Full suite **38/38 files, 489/489 tests passed** (`--maxWorkers=2`; note: under default max-parallel workers on this host, 2 pre-existing heavy DOM tests `AppIntegration.test.tsx` and `StripSections.test.tsx` hit Vitest's 5s timeout once due to CPU contention and passed cleanly in isolation `17/17` and in the full `--maxWorkers=2` run) |
-| Adversarial runtime stress tests (`vite` SSR load of actual branch modules) | PASS | Tested `NaN`/`Infinity`/duplicate/unknown clip IDs in `computeDragPreview` & `moveClipsBatch`; non-contiguous channel tracks; 8-clip multi-drag shuffle stress test with locked stationary clip (0 overlaps among all unlocked pairs, 1:1 preview-vs-commit parity, `blockedByLock === true`); `NaN`/zero-width `hitTestMarqueeClips`; zero/negative/`NaN` `computeCursorAnchoredZoom`; 1,001-tick + 50-clamped-tick `playbackClock` dedup & unrelated-mutation silence; `addVideoTrack` Video-up/Audio-down partitioning with sound-only `channel` track; no-op `moveClipAndChannel` onto locked track (0 undo entries); 2-clip `expand` channel allocation |
-| Secrets / exposed API keys scan | PASS | Zero exposed keys, tokens, or credentials in diff |
-
-### 2. `PLAN.md` Review Focus & Interface Audit
-
-1. **Review Focus #1 (Mixed locked + unlocked group drag):** **PASS** — `moveClipsBatchDetailed` (`src/engine/timelineOps.ts:2522-2701`) and `computeDragPreview` (`src/engine/timelineDrag.ts:88-356`) keep locked clips stationary, clamp the unlocked subset's `minStart >= 0` without corrupting relative offsets, fall back vertical channel shifts cleanly when any destination track is locked/missing while preserving horizontal movement, flag `blockedByLock` when dragging locked clips or overlapping locked stationary clips, and commit atomically via `commitNormalizedManifest`.
-2. **Review Focus #2 (Aborted drag isolation):** **PASS** — `computeDragPreview` is strictly pure (zero store mutation, zero undo stack entry), and `useKeyboardShortcuts.ts:55, 129-135` respects `event.defaultPrevented` so an active drag/trim or modal consuming `Escape` always wins before selection clear.
-3. **Review Focus #3 (Zero 60fps timeline re-renders during playback):** **PASS** — `src/lib/playbackClock.ts` exports `getCurrentTime()` and transient `subscribeCurrentTime(listener)` using `Object.is` change detection with zero React hooks/subscriptions, firing strictly on `currentTime` changes and ignoring all unrelated store updates.
-4. **Review Focus #4 (No silent clip override on drop):** **PASS** — `useEditorStore.ts:657` defaults `overlapMode` to `"shuffle"` (Push); `resolveBatchShuffle` (`timelineOps.ts:2216-2323`) cascades colliding unlocked clips right and routes pushed clips past locked stationary clips with zero overlap; `computeDragPreview` shares `moveClipsBatchDetailed` for exact preview-to-commit parity; `moveClipsBatch`, `moveClip`, and `moveClipAndChannel` commit moved clips + displaced neighbors in a single Undo entry.
-5. **Review Focus #5 (Editable text isolation):** **PASS** — `src/hooks/useKeyboardShortcuts.ts:12-25, 99-103, 129-135` blocks `Ctrl/Cmd+A` and `Escape` inside `<input>`, `<textarea>`, `<select>`, and `contenteditable` (`"true"`, `""`, `"plaintext-only"`), and does not consume `Escape` when `selectedClipIds.length === 0`.
-6. **Interfaces for Misa (Task 2):** **PASS** — All exported types and functions match `PLAN.md` Section 5 (`getCurrentTime`, `subscribeCurrentTime`, `BatchMoveClipOptions`, `moveClipsBatch`, `isAudioTrack`, `DragPreviewInput`, `ClipVisualPlacement`, `DragPreviewResult`, `computeDragPreview`, `MarqueeRect`, `hitTestMarqueeClips`, `computeCursorAnchoredZoom`, `toggleClipSelection`, `moveClip`/`moveClipAndChannel` `opts`, `moveClipsBatch`, and Video-up/Audio-down `addVideoTrack`/`addAudioTrack` keeping contiguous `order` and descending `channel`).
-
-### 3. Minor Non-Blocking Note
-- **[Minor] `moveClipToChannel` overlap helper consistency (`src/store/useEditorStore.ts:2633`):** `moveClip` and `moveClipAndChannel` delegate `opts?.applyOverlap` to `moveClipsBatchPure` (which routes pushed unlocked clips around locked stationary clips in `shuffle` mode and cleans up dangling effect inputs in `overwrite` mode), whereas `moveClipToChannel` still calls legacy `applyOverlapModePure`. Not a blocker for Task 1 (the Task 1 spec targets `moveClip`, `moveClipAndChannel`, and `moveClipsBatch`, and `moveClipToChannel` now forwards `opts.overlapMode`), just a small consistency cleanup candidate if touched later.
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly 12 owned files under `crates/anakot-ui/**` and `crates/anakot-editor/**`; zero edits to Light's crates or `main`; zero secrets/API keys in diff. (`?? Cargo.lock` appears untracked after cargo runs because root `.gitignore` does not list `Cargo.lock`.) |
+| `cargo test --workspace` | **PASS** | **116 / 116 passed** across all 11 crates (`anakot-ui`: 5, `anakot-editor`: 15, `anakot-updater`: 23, `anakot-core`: 25, `anakot-gpu`: 7, etc.), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| Visual PNG snapshot audit (`base`, `--demo-modifiers`, `--demo-update-modal` at `1440×900` & `960×600`) | **PASS** | All 6 PNGs inspected directly at high resolution and deleted from `/tmp` afterwards: razor-sharp HiDPI nearest-neighbor text, zero atlas/UV glitches, crisp 1px borders, visible GPU modifier output on stage (`--demo-modifiers`), clean Update Available modal & header badge, and zero header/transport overlap at `960×600` |
+| HiDPI text rasterizer & deferred atlas reset (`anakot-ui/src/text.rs`) | **PASS** | Pre-allocated `2048×2048` RGBA8 atlas, physical-pixel snapping, exact `[ax..ax+gw]` UVs with zero extra padding, deferred `needs_reset_next_frame` reset strictly inside `begin_frame()` |
+| Live Vulkan/X11 window + local mock HTTP update server (`DISPLAY=:0`, `ANAKOT_UPDATE_URL`) | **PASS** | Launched cleanly on `Bgra8Unorm` swapchain with zero `wgpu` validation errors/panics for full 3s run and fetched `/latest.json` from local mock HTTP server automatically on startup |
+| Headless `--tts-cli --status` (`DISPLAY` & `WAYLAND_DISPLAY` unset) | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Functional & edge-case audit (Inspector + Updater) | **FAIL** | 3 HIGH + 2 MEDIUM concrete bugs found below |
 
 ---
 
-## Phase 3 — Review 2: `feat/studio-timeline-ui` (Misa)
+## Findings (Ranked by Severity)
 
-- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-v3`
-- **Commit:** `877a90b` (`feat(ui): rebuild Remotion-style studio timeline and zero-lag 60fps playback isolation`)
-- **Diff:** `15 files changed, 3423 insertions(+), 663 deletions(-)` against `main`
-- **Reviewer:** Near
-- **Date:** 2026-12-27
-- **Verdict:** **FAIL** (0 Blockers, 2 Majors, 1 Minor)
-
-### 1. Verification Runs
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| File ownership vs `PLAN.md` Section 6 | PASS | Strictly the 15 owned files (`src/index.css`, `PlayheadOverlay.tsx`, `TimelinePanel.tsx`, `TrackRow.tsx`, `ClipBlock.tsx`, `TimeRuler.tsx`, `TimelineToolbar.tsx`, `PreviewPanel.tsx`, `TransportBar.tsx`, `VideoStage.tsx`, plus 5 test files); zero backend/contract/dep/`node_modules` changes |
-| Hardcoded hex color scan in components | PASS | 0 hardcoded hex colors in modified components; all colors use `src/index.css` CSS variables |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run --maxWorkers=2` | PASS | **38/38 files, 501/501 tests passed** (+12 new UI/perf/interaction tests) |
-| `npm run build` | PASS | Clean Vite production build (`7.69s`) |
-| Live headless Chrome (`vite preview` @ `1440×900`, screenshots + CDP interaction) | PARTIAL (Finding #1) | 0 console errors, 0 page exceptions. Verified visually & via DOM: Remotion palette (`#0b84f3` A-Cut, `#6366f1` Motion, `#f59e0b` B-Cut, `#10b981` Voice, `#22d3ee` Overlay), Video ↑ / Audio ↓ divider (`timeline-av-divider`), ruler frame ticks (`0f`, `30f`, `60f`, ...), clip frame badges (`15–135f`, `0–150f`, `12–342f`), single-path emerald waveform (`1 <path>`, `0 <rect>`), movie audio strips, `draggable="false"`, `user-select: none` on timeline vs `text`/`auto` in filter input & AI chat composer, live Push drag preview (`aState: dragged`, `bState: displaced`, `4.67s 140f` pill, `overlap: false` on drop, single-step `Ctrl+Z` undo), rubber-band marquee selecting 5 clips across B-Cut & A-Cut, `Ctrl+Wheel` zoom, `Shift+Wheel` scroll, `Alt+Left-drag` & middle-mouse pan, `Escape` abort, and live playback advancing playhead line/pill/timecodes cleanly. **Found -55px vertical drag preview offset on keyframed clips (Finding #1).** |
-| Isolated `TransportBar variant="sequencer"` test | **FAIL** (Finding #2) | Focusing, typing `"abc"`, and blurring `Current frame` input leaves `"abc"` stuck in the input and toggles uncontrolled ↔ controlled mode |
-
-### 2. Positive Highlights
-- **Remotion Studio aesthetic & layout:** Crisp Video-up / Audio-down grouping with `timeline-av-divider`, Remotion Blue/Indigo/Amber/Emerald tokens in `src/index.css`, top frame-tick strip on visual clips, subtle emerald audio strip on movie clips, and single-path memoized SVG waveforms (`WaveformPath`).
-- **Zero-lag 60fps playback isolation:** `TimelinePanel`, `TrackRow`, `ClipBlock`, `TimeRuler`, `TimelineToolbar`, `TransportBar`, and `PreviewPanel` do not subscribe to `currentTime`; `PlayheadOverlay`, `LiveTimecode`, `TransportTimecode`, `ActiveClipCountBadge`, and `FullscreenScrubber` update DOM directly via `playbackClock` with 0 React re-renders verified by React `<Profiler>` tests and live Chrome playback.
-- **Non-override Push drag & desktop selection:** Live GPU `translate3d` drag + cascading neighbor push preview matches drop commit 1-to-1, reverts atomically in 1 Undo step, and respects `studio-no-select` without blocking editable inputs/chat/code.
-
-### 3. Findings
-
-#### 1. [Major] Stale `trackTopById` snapshot misaligns vertical drag preview by ~55px when dragging any keyframed clip
-- **File:** `src/components/timeline/TimelinePanel.tsx:556-567, 588-602`
+### [HIGH-1] Scrolled-off Inspector buttons leak clicks into the Timeline and pinned Inspector tabs
+- **Files:**
+  - `crates/anakot-editor/src/ui_inspector.rs:1061-1142` (`render_inspector`)
+  - `crates/anakot-editor/src/ui_inspector.rs:2300-2525, 2670-2890` (modifier stack & tab controls)
+  - `crates/anakot-ui/src/widgets.rs:110-250` (`draw_icon_button`, `draw_text_button`, `draw_text_input`, `draw_segmented_tabs`)
 - **Steps to repeat:**
-  1. Launch the app (`anakot Demo` default project) with no clip selected.
-  2. Click and drag `Lower Third — anakot` (`clip-demo-lower-third` on `Motion GFX`, which has `opacity` and `x` keyframes) straight down onto the `B-Cut` lane.
-- **Expected:** The dragged clip preview visually aligns directly inside the `B-Cut` lane (`clipRectTop ≈ bcutRectTop + 3`, `mismatchPx ≈ 0`).
-- **Actual:** Clicking selects the clip and auto-expands its 2 keyframe lanes (+55px), pushing `B-Cut` down from `y = 702` to `y = 757`. Because `handleStartClipDrag` snapshots `trackTopById` synchronously before React renders the expanded keyframe lane, `buildVisuals` computes `dyPx = 45px` instead of `100px`, so the dragged clip floats **55px above** `B-Cut` (`clipRectTop: 705` vs `bcutRectTop: 757`, overlapping the keyframe lane) even though `resolveChannelAtClientY` targets `B-Cut`.
-- **Suggested fix:** Measure `laneRefs.current.get(origClip.trackId)?.getBoundingClientRect().top` and `laneRefs.current.get(placement.trackId)?.getBoundingClientRect().top` live inside `buildVisuals` (keeping the channel-delta fallback when unmeasured in jsdom).
+  1. Launch with `--demo-modifiers` at `1440×900` (`insp_rect` ends at `y = 610`, where the Timeline begins; `inspector_scroll_y = 0`).
+  2. Click on the Timeline area below the Inspector around `x = 180..276, y = 624..675` (over the Timeline ruler / `V2` track lane).
+  3. Alternatively, scroll the Inspector down (`inspector_scroll_y = 160.0`) so `Reset Transform`, `Transitions` buttons, or modifier `Delete`/`Reset` buttons scroll up behind the pinned `Effect | Source | Info` tabs (`y = 50..80`), then click the `Source` or `Info` tab.
+- **Expected result:** Only controls visibly inside `scroll_view` can receive clicks; clicking on the Timeline or on the pinned Inspector tabs never triggers visually clipped/scrolled-off Inspector buttons.
+- **Actual result:** `render_inspector` clips GPU drawing via `ui.push_clip(scroll_view)`, but passes the unmasked `input` directly into `render_video_clip_effect_tab` / `render_audio_clip_effect_tab` / `render_clip_text_tab` / `render_clip_source_tab` / `render_media_bin_tab`. While custom hit checks (`en_hov`, `chev_hov`, sliders) guard with `scroll_view.contains(...)`, standard widgets (`draw_icon_button`, `draw_text_button`, `draw_text_input`, `draw_segmented_tabs`) do not. Because `render_inspector` executes before `render_timeline`, clicking the Timeline below the Inspector silently fires clipped modifier buttons (`inspector:add_visual_modifier`, `inspector:vmod_del`, `inspector:vmod_rst`, `inspector:vmod_down`), and clicking pinned tabs when scrolled fires scrolled-up Inspector buttons.
+- **Required fix:** Inside `render_inspector`, before rendering the scrollable body, build a `scroll_input` mask when `!scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])` that clears `mouse_pressed`, `right_pressed`, `double_clicked`, and `wheel_delta` (while keeping `mouse_down` during active slider drags so off-pane dragging stays smooth, and syncing back `focused_field`). Add a regression test asserting that clicking on the Timeline or pinned tabs cannot trigger scrolled-off Inspector buttons.
 
-#### 2. [Major] `TransportFrameInput` switches uncontrolled ↔ controlled input mode and leaves invalid/clamped text stuck after commit
-- **File:** `src/components/preview/TransportBar.tsx:134-184`
+### [HIGH-2] `+ Add Modifier` / `+ Add FX` popover cannot scroll, making 22/28 Visual Modifiers and 6/13 Audio Effects unreachable by browsing
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:283-358` (`render_add_modifier_popover`) & `crates/anakot-editor/src/renderer.rs:124-127`
 - **Steps to repeat:**
-  1. Render `<TransportBar variant="sequencer" fps={30} />` at `currentTime = 0` (`duration = 10`).
-  2. Focus the `Current frame` input, change value to `"abc"` (or `"99999"` when already at `endFrame`), and blur or press `Enter`.
-- **Expected:** Input remains purely uncontrolled (no React `defaultValue` + `value` / uncontrolled-to-controlled warnings) and always resets its displayed value to the clamped numeric frame (`"0"` or `String(endFrame)`) on commit even when `currentTime` does not change.
-- **Actual:** Passing both `defaultValue={String(initialFrame)}` and `value={frameDraft !== null ? frameDraft : undefined}` toggles uncontrolled ↔ controlled on every focus/blur. When `clamped / fps` equals the current `currentTime`, `subscribeCurrentTime` does not fire and `input.value` remains stuck displaying `"abc"`.
-- **Suggested fix:** Remove `frameDraft` state and the `value` prop so the input is purely uncontrolled (`defaultValue={String(initialFrame)}`), track `editingRef.current` in `onFocus`/`onBlur`/`Escape`, read `inputRef.current?.value` inside `commitFrame`, and explicitly write `inputRef.current.value = String(clamped)` before calling `onCommitTime(clamped / fps)`. Add a unit test in `PreviewPanel.test.tsx` covering `variant="sequencer"` frame input valid/invalid/Escape commits and 0 re-renders on `currentTime` ticks.
+  1. Select a Video clip, click `+ Add Mod` (`All` category = 28 modifiers, `Stylize` = 9, `Color` = 7), and scroll the mouse wheel over the popover list.
+  2. Select an Audio clip, click `+ Add FX` (13 audio effects), and scroll the mouse wheel over the popover list.
+- **Expected result:** The popover list scrolls smoothly via mouse wheel with a scrollbar indicator so all 28 visual modifiers and all 13 audio effects are browsable and clickable without memorizing exact search names, and wheel events over the popover do not scroll panels underneath.
+- **Actual result:** `list_r` is `~250px` tall (`pop_h = 388.0` minus header, search input, and 2 rows of category pills), showing only 6 rows (`40px` each). `ly` is hardcoded to `list_r.y` with zero scroll state and zero wheel handling, permanently clipping items 7..28 under `All`, `Threshold` under `Color`, `Pixelate`/`Halftone`/`Scanlines / CRT` under `Stylize`, and `Reverb`/`Echo`/`Pitch Shift`/`Stereo Width`/`Denoise`/`Loudness Normalize` under Audio FX. Wheel events over the popover also pass through to underlying panels because `render_add_modifier_popover` only returns `true` on `mouse_pressed`.
+- **Required fix:** Add `add_modifier_scroll_y: f32` (reset on open, search change, or category filter change), handle `input.wheel_delta[1]` when `pop_r.contains(input.mouse_pos)` and consume wheel events on `renderer.rs` when over an open popover, offset `ly = list_r.y - state.add_modifier_scroll_y`, and draw a scrollbar thumb when content exceeds `list_r.h`. Add a regression test verifying scrolling to and clicking bottom visual & audio modifiers.
 
-#### 3. [Minor] Marquee edge auto-scroll missing & minor pan/trim listener cleanup hygiene
-- **Files:** `src/components/timeline/TimelinePanel.tsx:419-490, 734-737, 850-1002`, `src/components/timeline/ClipBlock.tsx:762-927`
-- **Details:**
-  - `PLAN.md` Section 6 item 3 specifies *"edge auto-scroll when dragging clips/marquee near scroll edges"*: `handleStartClipDrag` implements edge auto-scroll, whereas `handleStartMarquee` currently does not auto-scroll near horizontal scroll edges.
-  - In `tickEdgeScroll` (`TimelinePanel.tsx:734-737`), only reschedule `requestAnimationFrame(tickEdgeScroll)` when `scrollEl.scrollLeft !== prevLeft` so holding a clip at `scrollLeft === 0` or max scroll doesn't spin a 60fps no-op rAF loop.
-  - Register `handleScrollAreaPanStart`'s `finish` on `activeCleanupRef` (plus guard `panPointerHandledRef`) and clean up active trim listeners on unmount in `ClipBlock.tsx` so window listeners can never leak if unmounted mid-gesture.
+### [HIGH-3] Keyframed Transform and Modifier sliders are frozen on drag (never update or upsert keyframes)
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:1921-1934, 3775-3890, 3958-4035` (`render_transform_card`, `draw_keyframeable_clip_slider`, `apply_clip_float_prop`, `render_modifier_param_control`)
+- **Steps to repeat:**
+  1. Select `clip-scene-1` at `local_t = 1.25s` and click the Keyframe diamond (`◆`) on `Opacity` (or `Position X`, `Scale X`, or `Color Correction -> Exposure`).
+  2. Either drag that slider at `local_t = 1.25s`, or scrub to `local_t = 2.5s` and drag the slider to a new value to animate between two keyframes.
+- **Expected result:** Dragging the slider updates the keyframe at `local_t` (or inserts/auto-keys a new keyframe at `local_t` when the property already has a keyframe track), updating both the slider readout and the live GPU preview immediately.
+- **Actual result:** `apply_clip_float_prop` and `update_visual_modifier_param`/`update_audio_modifier_param` only mutate the static base field and never update `clip.keyframes` or `modifier.keyframes`. On the very next frame, `evaluate_clip_property_at(clip, path, local_t)` sees the existing keyframe track and returns the unchanged keyframe value, snapping the slider immediately back and making it impossible to animate any property with 2+ distinct keyframe values via the UI.
+- **Required fix:** When a property/modifier param already has a keyframe track (`clip.keyframes` / `vmod.keyframes` / `amod.keyframes` has entries for that path/key), dragging its slider must upsert the keyframe at `local_t` (updating any keyframe within `0.005s` or inserting one at `local_t` while keeping keyframes sorted, committed via `finalize_drag` on release). Add a regression test verifying 2-keyframe animation (`t1 -> v1`, `t2 -> v2`) via slider drag + `evaluate_clip_property_at`.
 
-### 4. Round 2 Re-Verification (`e7332e4`)
+### [MEDIUM-1] Early `return` in modifier stack actions truncates `inspector_content_h` and jumps scroll position
+- **File:** `crates/anakot-editor/src/ui_inspector.rs:2408-2525` (`render_visual_modifier_stack`) and `2777-2890` (`render_audio_clip_effect_tab`)
+- **Steps to repeat:** Stack 3+ visual (or audio) modifiers, scroll the Inspector down (`inspector_scroll_y > 150.0`), and click Enable toggle, Reset, Move Up, or Move Down on modifier #1 or #2.
+- **Expected result:** All subsequent modifier cards remain rendered with stable `inspector_content_h` and unchanged `inspector_scroll_y`.
+- **Actual result:** Each action immediately executes `return y + card_h + 8.0;`, aborting the loop over remaining modifiers for that frame. That causes remaining cards to blink out for 1 frame and writes a truncated `state.inspector_content_h`, clamping `state.inspector_scroll_y` upward on the next frame.
+- **Required fix:** Record the triggered modifier action (`Option<ModAction>`) and apply/commit it after the loop finishes so `end_y` and `inspector_content_h` remain accurate every frame.
 
-- **Commit:** `e7332e4` (`fix(ui): resolve Review 2 live drag track Y alignment, TransportFrameInput reset, and marquee/pan/trim cleanup`)
-- **Diff scope:** Strictly 5 owned files (`TimelinePanel.tsx`, `ClipBlock.tsx`, `TransportBar.tsx`, `TimelinePanel.test.tsx`, `PreviewPanel.test.tsx`). Overall branch (`main..HEAD`) remains strictly within Section 6's 15 owned files.
-- **Verdict:** **PASS** (0 Blockers, 0 Majors, 0 Minors)
+### [MEDIUM-2] Fast startup update check can be stranded in `mpsc` channel when idle
+- **Files:**
+  - `crates/anakot-editor/src/ui_updater.rs:60-90` (`UpdaterUiState::with_config`, `is_busy`)
+  - `crates/anakot-editor/src/app.rs:368-396` (`about_to_wait`)
+- **Steps to repeat:** Launch `anakot` in demo mode (no `ProjectWatcher`) against a fast local `ANAKOT_UPDATE_URL` where the background check finishes and drops `AtomicFlagGuard` (`handle.is_busy() == false`) between `RedrawRequested` (`state.tick`) and `about_to_wait`.
+- **Expected result:** The `CheckFinished` event is always drained promptly and opens the Update Available modal without requiring mouse movement.
+- **Actual result:** `with_config` leaves `phase = UpdaterUiPhase::Idle` when `enable_startup_check = true`. Once the check thread pushes `CheckFinished` and clears `checking`, `handle.is_busy()` returns `false`. When `has_background_watchers()` is `false`, `about_to_wait` enters `ControlFlow::Wait` without calling `poll_background_events()`, leaving the event unread until user input.
+- **Required fix:** Track `startup_check_pending: bool` on `UpdaterUiState` (set `true` on startup check, cleared on `UpdateEvent::CheckFinished`, included in `is_busy()`), and also drain `if self.state.poll_background_events() { request_redraw(); }` before entering `ControlFlow::Wait`.
 
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run --maxWorkers=2` | PASS | **38/38 files, 504/504 tests passed** (+3 targeted regression tests) |
-| `npm run build` | PASS | Clean production build (`7.71s`) |
-| Finding #1 [Major] — Live `laneRefs` vertical drag alignment on keyframed clips | **PASS** | `buildVisuals` measures live `laneRefs.current.get(trackId)?.getBoundingClientRect().top`. Verified in live headless Chrome dragging `clip-demo-lower-third` onto `B-Cut`: `bcutAfterSelect = 757`, `clipTransform = translate3d(0px, 100px, 0px)`, `clipRectTop = 760`, **`mismatchPx = 0`** (0 console errors). Covered by regression test in `TimelinePanel.test.tsx` |
-| Finding #2 [Major] — `TransportFrameInput` uncontrolled mode, value reset & sequencer test | **PASS** | Pure uncontrolled `<input defaultValue={...} />` using `editingRef` + explicit `inputRef.current.value = String(clamped)` reset on commit and `Escape` restore. Covered by new `PreviewPanel.test.tsx` test verifying valid, invalid (`"abc"` → `"0"`), out-of-range (`"99999"` → `"300"`), `Escape`, 0 re-renders on `currentTime` ticks, and 0 React controlled/uncontrolled warnings |
-| Finding #3 [Minor] — Marquee edge auto-scroll, `tickEdgeScroll` boundary stop, pan/trim unmount cleanup | **PASS** | `handleStartMarquee` implements horizontal edge auto-scroll (verified in live Chrome: `scrollLeft: 0 → 208` with `marqueeVisible: true`), both `tickEdgeScroll` loops stop rescheduling when `scrollEl.scrollLeft === prevLeft`, `handleScrollAreaPanStart` guards `panPointerHandledRef` and registers `finish` on `activeCleanupRef`, and `ClipBlock` cleans up active drag/trim gestures via `activeGestureCleanupRef` on unmount. Covered by regression test in `TimelinePanel.test.tsx` |
+### [LOW-1] Non-blocking polish notes
+1. **Update modal `×` button during `Verifying`/`Installing` (`ui_updater.rs:514-530`):** Backdrop click and `Escape` properly prevent dismissal during `Verifying`/`Installing`, but clicking the top-right `×` button still closes the modal during atomic install. Guard `modal:update_close` with the same `!matches!(Verifying | Installing)` check.
+2. **Clip-level `TextStripData` preview fidelity (`ui_preview.rs:437-450`):** `render_preview_stage_overlay` renders `clip.text` with hardcoded `TEXT_PRIMARY`, `bold: true`, and `TextAlign::Center` (and only when a `MotionScene` is also active), ignoring the Text tab's color, alignment, bold/font, outline, shadow, and background box settings.
 
 ---
 
-## Phase 3 — Final Main-Branch Verification Gate (`86aac78`)
+## Verdict
 
-- **Repository:** `/media/spiderweb/DATA/AiVideoEditor`
-- **Branch / Commit:** `main` @ `86aac78` (merging Light `0eba80c` / `58fa5e2` + Misa `86aac78` / `877a90b`..`e7332e4`)
-- **Integrated Scope:** 25 owned frontend files (`6106 insertions(+), 691 deletions(-)` from `35f676c..86aac78`); pre-existing uncommitted edits under `skills/`, `src-tauri/`, and `src/templates/agentGuide.ts` preserved untouched.
-- **Reviewer:** Near
-- **Date:** 2026-12-27
-- **Final Verdict:** **PASS** (0 Blockers, 0 Majors, 0 Minors)
-
-| Check | Result | Details |
-| :--- | :--- | :--- |
-| Merge integrity | PASS | Clean merges (`0eba80c`, `86aac78`); zero conflict markers in `src/`; exact 10 Light + 15 Misa file ownership |
-| `npx tsc --noEmit` | PASS | 0 errors |
-| `npx vitest run --maxWorkers=2` | PASS | **38/38 test files, 504/504 tests passed** (0 failed) |
-| `npm run build` | PASS | Clean Vite production build (`dist/`, `14.48s`) |
-| `cd src-tauri && cargo test` | PASS | **239 passed, 0 failed** (0 ignored) |
+**FAIL** — Please fix **HIGH-1**, **HIGH-2**, **HIGH-3**, **MEDIUM-1**, and **MEDIUM-2** (and optionally LOW-1) on `feat/shrimply-ui-and-updater` with targeted regression tests and request Phase 6 Review 2 Round 2.
 
 
+---
+
+## Phase 6 Review 2 — Round 2 (`aa5439c`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Diff inspected:** `git diff 46951d2..aa5439c` in `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (7 files in `crates/anakot-editor/src/**`)
+- **File ownership (`c4ee07b..aa5439c`):** Strictly 12 owned files across `crates/anakot-ui/**` and `crates/anakot-editor/**`; zero edits to Light's crates or `main`; zero secrets.
+- **Verification commands:**
+  - `cargo test --workspace`: **120 / 120 passed** (+4 new Round 2 regression tests in `anakot-editor`, bringing `anakot-editor` to 19 tests), 0 failed.
+  - `cargo clippy --workspace --all-targets -- -D warnings`: **0 warnings**, exit 0.
+  - Built `anakot-editor` binary at `aa5439c`: `--snapshot /tmp/near-p6-r2-mods.png --width 1440 --height 900 --demo-modifiers` succeeded (temp PNG deleted immediately) and headless `env -u DISPLAY -u WAYLAND_DISPLAY ./target/debug/anakot --tts-cli --status` exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}`.
+
+### Finding Resolution Matrix
+
+- **[HIGH-1] Scrolled-off Inspector click mask — RESOLVED:** `render_inspector` (`crates/anakot-editor/src/ui_inspector.rs:1083-1174`) masks `mouse_pressed`, `right_pressed`, `double_clicked`, and `wheel_delta` when the pointer is outside `scroll_view` (while preserving `mouse_down`/`mouse_pos` for off-pane drags and syncing `focused_field`/`keys_pressed` back for keyboard typing). Covered by `tests::phase6_review2_high1_scrolled_off_inspector_buttons_never_leak_clicks`.
+- **[HIGH-2] Scrollable `+ Add Modifier` / `+ Add FX` popover & wheel consumption — RESOLVED:** Added `EditorState::add_modifier_scroll_y` (`state.rs:197`), wheel scroll handling + scrollbar thumb + `row_r.intersect(list_r)` clipped hit rects in `render_add_modifier_popover` (`ui_inspector.rs:219-460`), scroll reset on open/search/category/select, and `input.wheel_delta = [0.0, 0.0]` consumption in `renderer.rs:136`. Covered by `tests::phase6_review2_high2_add_modifier_popover_scrolls_to_bottom_visual_and_audio_items` (reaches bottom `scanlines_crt` and `loudness_normalize` cleanly without scrolling underlying Inspector).
+- **[HIGH-3] Keyframed Transform & Modifier sliders upsert keyframes on drag — RESOLVED:** Added `upsert_keyframe_in_vec` and wired `apply_clip_float_prop` + `apply_modifier_float_param` (`ui_inspector.rs:3818-4000, 4154-4176, 4368-4427`) to update existing keyframes within `0.005s` or auto-insert sorted keyframes at `local_t` whenever a property/modifier parameter has a keyframe track (with clean Undo/Redo commit on release via `finalize_drag`). Covered by `tests::phase6_review2_high3_keyframed_transform_and_modifier_sliders_upsert_keyframes_on_drag` (2-keyframe `transform.opacity` & `ColorCorrection.exposure` animation + midpoint interpolation).
+- **[MEDIUM-1] Deferred modifier stack actions without truncating `inspector_content_h` — RESOLVED:** Replaced early `return`s in `render_visual_modifier_stack` and `render_audio_clip_effect_tab` (`ui_inspector.rs:2431-2633, 2877-3066`) with `DeferredModAction` applied after the full card layout loop completes, preserving `inspector_content_h` and `inspector_scroll_y`. Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+- **[MEDIUM-2] `startup_check_pending` + pre-`Wait` poll drain — RESOLVED:** Added `UpdaterUiState::startup_check_pending` (`ui_updater.rs:56, 84, 91, 241`, kept in `is_busy()` until `UpdateEvent::CheckFinished`) and pre-`Wait` `poll_background_events()` drain in `AnakotApp::about_to_wait` (`app.rs:387-393`). Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+- **[LOW-1] Update modal `×` guard & standalone styled `TextStripData` preview — RESOLVED:** Gated `modal:update_close` (`×`) behind `!matches!(Verifying | Installing)` (`ui_updater.rs:416-431`), and updated `render_preview_stage_overlay` (`ui_preview.rs:356-632`) to render standalone and overlaid `TextStripData` clips with hex color (`parse_hex_rgba`), align, bold/monospace, line height, background box, shadow, outline, and keyframed opacity/position. Covered by `tests::phase6_review2_medium1_medium2_and_low1_fixes`.
+
+### Verdict
+
+**PASS** — `feat/shrimply-ui-and-updater` (`aa5439c`) is ready for L to merge into `native-rust` and proceed to the Final Gate!
 
 
+---
+
+# Phase 5 + Phase 6 Final Gate — `native-rust` (`375bf46`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Workspace:** `/media/spiderweb/DATA/AiVideoEditor-native` (`native-rust` @ `375bf46`)
+- **Verdict:** **PASS**
+
+## Final Gate Verification Matrix
+
+| Gate Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo test --workspace` | **PASS** | **120 / 120 unit tests passed** across all 11 crates (`anakot-agents`: 8, `anakot-core`: 25, `anakot-editor`: 19, `anakot-export`: 5, `anakot-gpu`: 7, `anakot-media`: 6, `anakot-project`: 8, `anakot-slang-build`: 4, `anakot-tts`: 10, `anakot-ui`: 5, `anakot-updater`: 23), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| End-to-end merged snapshot (`--demo-modifiers`, 1440×900) | **PASS** | Rendered `/tmp/near-fg-mods.png` (434 KB) and inspected directly: razor-sharp HiDPI nearest-neighbor text, live GPU Slang modifiers active on stage, Shrimply contextual inspector & scrollbar clean; temp PNG deleted |
+| End-to-end merged snapshot (`--demo-update-modal`, 1440×900) | **PASS** | Rendered `/tmp/near-fg-upd.png` (345 KB) and inspected directly: crisp Update Available modal (`v0.1.0 → v0.2.0`), header `Update v0.2.0` pill, zero overlap; temp PNG deleted |
+| Headless `--tts-cli --status` (`DISPLAY` & `WAYLAND_DISPLAY` unset) | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+| Packaging scripts (`bash -n scripts/package-linux.sh scripts/install-linux.sh`) | **PASS** | Exit 0 (valid bash syntax) |
+| Repo hygiene & secret scan | **PASS** | Zero secrets/API keys matched in tracked files; zero tracked `dist/` or `target/` artifacts; clean working tree (`Cargo.lock` untracked only) |
+
+## Verdict
+
+**PASS** — Merged `native-rust` (`375bf46`) passes the Phase 5 + Phase 6 Final Gate and is cleared for Linux release build & packaging (`v0.1.0`).
+
+
+---
+
+# Phase 7A Review 1 — Misa (`feat/phase7-ux-overhaul` @ `dc7183b`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-misa-phase6` (`feat/phase7-ux-overhaul` @ `dc7183b`, base `native-rust` @ `75b8aee`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 7.1 Task 7A-2)
+- **Verdict:** **PASS** (0 Critical / 0 High / 0 Medium; 2 minor non-blocking informational notes)
+
+## Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly 9 owned files across `crates/anakot-ui/**` (`icons.rs`, `layout.rs`, `text.rs`, `theme.rs`) and `crates/anakot-editor/**` (`app.rs`, `main.rs`, `state.rs`, `ui_inspector.rs`, `ui_timeline.rs`); zero edits to Light's crates or `main`; zero secrets; clean working tree (`Cargo.lock` untracked only) |
+| `cargo test --workspace` | **PASS** | **124 / 124 passed** across all 11 crates (`anakot-ui`: 6 [+1], `anakot-editor`: 22 [+3]), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| Visual snapshot audit (`--demo-modifiers` & `--demo-media-folders` at `1440×900`, `960×600`, plus `720×480` min-size stress check) | **PASS** | All 5 PNGs visually inspected at high resolution and deleted from `/tmp`: crisp Apple `SF Pro Display` UI typography + `JetBrainsMono Nerd Font` tabular timecodes, sharp vector Stopwatch icons, clean Media Bin folders & move controls, all 7 Tool Rail icons visible with zero clipping even at `960×600` and `720×480`, non-overlapping Track Headers (`[Name] [Vis] [Lock] [+]`), clean Timeline Action Bar (`Split S`, `Duplicate`, `Delete`, `Block`, `- 100% + Fit`), and draggable Horizontal Scrollbar |
+| Headless `--tts-cli --status` | **PASS** | Exited `0` with `{"ok":true,"configured":true,"source":"secrets_file"}` |
+
+## Functional & Edge-Case Audit
+
+1. **Apple Font (`SF Pro Display`) & Monospace Fallback (`crates/anakot-ui/src/text.rs`):**
+   - Verified `fc-list` exposes `SF Pro Display` from `~/.local/share/fonts/SF-Pro-Display-Regular.otf` and `JetBrainsMono Nerd Font`; `TextRenderer::new` resolves `UI_FONT_FALLBACK_CHAIN` (`SF Pro Display → SF Pro Text → SF Pro → Helvetica → SansSerif`) and `MONO_FONT_FALLBACK_CHAIN` (`JetBrainsMono Nerd Font → JetBrainsMono Nerd Font Mono → JetBrains Mono → Monospace`) case-insensitively. Covered by `text::tests::sf_pro_display_font_resolution_and_fallback_chain`.
+2. **After Effects / Shrimply Stopwatch (`⏱`) + `< ◆ >` Keyframe System (`icons.rs`, `ui_inspector.rs`):**
+   - Crisp vector `Icon::Stopwatch`, `Icon::ChevronLeft`, `Icon::ChevronRight`.
+   - OFF → ON inserts initial keyframe at `local_t`, lights stopwatch crimson, and exposes `< ◆ >`; dragging sliders at any timestamp auto-keys smoothly.
+   - ON → OFF (`disable_property_animation`) clears all keyframes on both Transform/Audio clip properties AND Visual/Audio modifier parameters while preserving the current evaluated value as the static base (undoable via `HistoryStack`).
+   - `<` and `>` jump playhead to previous/next keyframe cleanly; `◆` toggles keyframe at playhead. Covered by `tests::phase7a_stopwatch_on_autokey_off_and_prev_next_navigation` and `tests::phase6_review2_high3_keyframed_transform_and_modifier_sliders_upsert_keyframes_on_drag`.
+3. **Media Bin Folders (`state.rs`, `ui_inspector.rs`):**
+   - `+ Folder` inline create (`Enter`/Add/`Esc`), collapsible folder list with item counts, inline rename & delete (deleting a non-empty folder safely moves contained items back to `All Media` root and resets active/renaming folder state), clickable `All Media / <Folder>` breadcrumb, inline move-to-folder pill picker per media item, and file imports landing directly in `active_media_folder_id`. Covered by `tests::phase7a_media_bin_folder_crud_navigation_and_move`.
+4. **Timeline Overlap & Interaction Overhaul (`layout.rs`, `theme.rs`, `state.rs`, `ui_timeline.rs`, `app.rs`):**
+   - `CollisionMode::Block` is default; `clamp_move_delta_non_overlapping` & `clamp_trim_target_non_overlapping` slide dragged/trimmed clips smoothly flush against adjacent clips (and cleanly handle cross-track landing with same-track fallback).
+   - Adaptive Tool Rail fits all 7 tools with hover tooltips on `overlay` at `1440×900`, `960×600`, and `720×480`.
+   - Non-overlapping Track Headers (`[Name] [Vis/Mute] [Lock] [+]`), synchronized vertical wheel scrolling over both headers and track lanes, visual + functional track Lock enforcement across drag/trim/cut/cross-track drops (plus `anakot-core` lock checks on split/delete/ripple).
+   - Topmost/selected clip wins reverse-order hit-testing; left/right trim-edge hover highlights; safe corner transition handles gated on `clip_r.w >= 44.0`; `Cut (C)` laser line + scissors icon; Timeline Action Bar (`Split S`, `Duplicate`, `Delete`, `Zoom - / + / Fit`); draggable Horizontal Scrollbar (`ActiveDrag::TimelineHScroll`). Covered by `tests::phase7a_timeline_smooth_block_drag_trim_cut_lock_toolrail_and_scrollbar`.
+
+## Non-Blocking Informational Notes (LOW)
+
+1. **Video Clip `Source` tab Volume display (`crates/anakot-editor/src/ui_inspector.rs:3602`):** `render_clip_source_tab` passes static `clip.volume as f32` into the keyframeable `Volume` slider instead of `evaluate_clip_property_at(clip, "volume", local_t)` (Audio Clip `Effect` tab already evaluates keyframes properly). Easy 2-line polish in Wave B.
+2. **Pre-existing AI Co-Editor panel vertical clip at minimum `720×480` window (`ui_chat.rs`, untouched in Phase 7A):** At `720×480`, the chat message list overflows above the AI panel header; can be tightened in Wave B when touching `ui_chat.rs`.
+
+## Verdict
+
+**PASS** — `feat/phase7-ux-overhaul` (`dc7183b`) is ready for L to merge into `native-rust` once Light's Wave A branch is reviewed!
+
+
+---
+
+# Phase 7A Review 2 — Light (`feat/phase7-raytrace-and-core` @ `8bcf9ef`)
+
+- **Reviewer:** Near (`t27`)
+- **Date:** 2026-12-28
+- **Worktree:** `/media/spiderweb/DATA/AiVideoEditor-light-modifiers` (`feat/phase7-raytrace-and-core` @ `8bcf9ef`, base `native-rust` @ `75b8aee`)
+- **Plan Reference:** `/media/spiderweb/DATA/AiVideoEditor-native/PLAN.md` (Section 7.1 Task 7A-1)
+- **Verdict:** **FAIL** (1 HIGH, 2 MEDIUM, 1 LOW — all empirically reproduced via adversarial harness; MediaFolders, smooth `CollisionMode::Block`, 13-effect 48 kHz DSP + FFmpeg export, Slang raytracer/denoiser physics, and `Bgra8Unorm`/`Rgba8Unorm` rendering are otherwise very solid)
+
+## Verification Summary
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| File ownership & hygiene | **PASS** | Strictly Light's crates (`anakot-{core,gpu,export,project}`) + 2 approved 1-line `StripType::Scene3D` exhaustive match arms in `anakot-agents/src/{context_builder,skill}.rs`; zero edits to `anakot-ui`, `anakot-editor`, `PLAN.md`, or `REVIEW.md`; clean working tree; zero secrets |
+| `cargo test --workspace` | **PASS** | **157 / 157 passed** across all 11 crates (`anakot-core`: 52 [+27], `anakot-export`: 11 [+6], `anakot-gpu`: 11 [+4], etc.), 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | 0 warnings, exit 0 |
+| MediaFolder/MediaAsset CRUD & smooth `CollisionMode::Block` | **PASS** | Create/rename/delete/move, parent promotion on delete, legacy JSON defaults, orphan/cycle/NaN sanitization, flush single- and multi-clip smooth clamping verified |
+| Adversarial edge-case harness (BVH, Audio DSP, Expressions) | **FAIL** | Reproduced 1 HIGH (cyclic/OOB `ObjBvh` GPU hang/OOB read) + 2 MEDIUM (low `sample_rate` biquad panic + `z1` rail-lock; unary `+` depth-limit bypass) |
+
+---
+
+## Findings (Ranked by Severity)
+
+### [HIGH-1] Malformed / cyclic / out-of-bounds `ObjBvh` survives `Scene3DData::sanitize()` and can hang the GPU or read out of bounds in `raytracer.slang`
+- **Files:**
+  - `crates/anakot-core/src/scene3d.rs:489-504` (`Object3DKind::sanitize`)
+  - `crates/anakot-gpu/shaders/raytracer.slang:304-354` (`hit_local_obj`)
+- **Steps to repeat:**
+  1. Deserialize a `Scene3DData` JSON containing an `obj_mesh` with 1 triangle and a crafted `bvh`:
+     - Case A (cycle): `nodes: [{ boundsMin: [-10,-10,-10], boundsMax: [10,10,10], left: 0, right: 0, start: 0, count: 0 }]`, `triangleOrder: [0]`.
+     - Case B (out-of-bounds leaf): `nodes: [{ ..., left: 0, right: 0, start: 99999, count: 50000 }]`, `triangleOrder: [999]`.
+  2. Call `scene.sanitize()` and inspect `bvh`.
+- **Expected result:** `Object3DKind::sanitize` validates full BVH structural invariants (acyclic strictly-descending child indices `left < nodes.len()`, `right < nodes.len()`, `left > idx`, `right > idx` for internal nodes; `start + count <= triangle_order.len()` for leaf nodes; all `triangle_order[i] < triangles.len()`; finite bounds with `min <= max`), rebuilding via `ObjBvh::build` if any check fails. Additionally, `raytracer.slang` bounds the BVH `while` loop iteration count and checks `order_idx < tri_count` before indexing `geom[order_offset + order_idx]`.
+- **Actual result (empirically reproduced):**
+  - `PROBE1_CYCLIC_BVH: survived_sanitize=true left=0 right=0 count=0`
+  - `PROBE1_OOB_BVH: survived_sanitize=true start=99999 count=50000 order0=999`
+  Because `raytracer.slang:304` runs an unbounded `while (sp > 0u)` where popping node `0` pushes `0, 0` back onto `stack[64]` (`sp` oscillates `63 <-> 64` forever), submitting the sanitized cyclic BVH hangs the Vulkan compute queue (GPU TDR). In Case B, `geom[order_offset + order_idx]` reads out of bounds and loops 50,000 times per ray.
+- **Required fix:** Add `ObjBvh::is_valid(tri_count: usize) -> bool` checking acyclic tree structure, leaf ranges, and `triangle_order` bounds in `scene3d.rs` (triggering rebuild in `sanitize()` when invalid), and add a defensive iteration cap (e.g. `max_steps = 512u`) plus `order_idx < tri_count` guard in `raytracer.slang::hit_local_obj`. Add a regression test verifying cyclic & OOB BVHs are rebuilt cleanly by `Scene3DData::sanitize()`.
+
+### [MEDIUM-1] Audio DSP biquads panic on low `sample_rate` and leave `BiquadState::z1` unsanitized on overflow
+- **File:** `crates/anakot-core/src/audio_dsp.rs:82-92, 102-177, 580-590` (`BiquadState::process`, `biquad_*`, `apply_audio_modifier_effect`)
+- **Steps to repeat:**
+  1. Call `process_effect_stereo(&AudioModifierEffect::ParametricEq { low_db: 3.0, mid_db: 0.0, high_db: 0.0, mid_freq_hz: 1000.0 }, &mut buf, 24)`.
+  2. Call `process_effect_stereo(&AudioModifierEffect::Filter { kind: AudioFilterKind::LowPass, cutoff_hz: 500.0, resonance: 1.0 }, &mut buf, 16)`.
+  3. Feed `buf[0] = [f32::MAX, f32::MAX]` followed by `[0.5, 0.5]` into `Filter::LowPass` at 48 kHz and inspect `buf[64]`.
+- **Expected result:** `apply_audio_modifier_effect` clamps `sample_rate` to a safe audio range (e.g. `8_000.0..=384_000.0`, matching `apply_reverb`/`apply_pitch_shift` and also preventing OOM in `apply_echo` on huge bogus rates) so `biquad_*` can never panic with `min > max`. `BiquadState::process` sanitizes both `z1` and `z2` so an overflow spike cannot permanently latch filter state.
+- **Actual result (empirically reproduced):**
+  - `ParametricEq` at `sr = 24` panicked: `min > max, or either was NaN. min = 20.0, max = 10.799999`.
+  - `Filter` at `sr = 16` panicked: `min > max, or either was NaN. min = 10.0, max = 7.2`.
+  - After a single `f32::MAX` input sample, `BiquadState::z1` became non-finite/huge and left `buf[64]` permanently rail-locked at `[1.0, 1.0]` instead of recovering.
+- **Required fix:** Clamp `sr` in `apply_audio_modifier_effect` to `8_000.0..=384_000.0`, clamp `self.z1[ch]` / `self.z2[ch]` via `sanitize_sample` (and finite bound) in `BiquadState::process`, and add regression tests for low/huge `sample_rate` and `f32::MAX` recovery.
+
+### [MEDIUM-2] `expressions.rs` unary `+` bypasses `MAX_EXPRESSION_DEPTH`
+- **File:** `crates/anakot-core/src/expressions.rs:413-427` (`Parser::parse_unary`)
+- **Steps to repeat:** Call `CompiledExpression::compile(&format!("{}1", "+".repeat(200)))` vs `CompiledExpression::compile(&format!("{}1", "-".repeat(70)))`.
+- **Expected result:** Both exceed `MAX_EXPRESSION_DEPTH (64)` and return `Err(ExpressionError::DepthExceeded)` (or unary `+` does not recurse unboundedly).
+- **Actual result (empirically reproduced):** `PROBE3_UNARY_DEPTH: minus70_err=true plus200_ok=true` — `Token::Plus` calls `self.parse_unary()` recursively without `self.enter()?` / `self.leave()`, allowing up to `MAX_EXPRESSION_TOKENS` (1024) recursive stack frames.
+- **Required fix:** Guard `Token::Plus` with `self.enter()?` / `self.leave()` (consistent with `Token::Minus`) and add a regression test for repeated unary `+`.
+
+### [LOW-1] Glass (`transmission > 0`) `Object3DKind::Box` skips back/exit face intersection (non-blocking)
+- **File:** `crates/anakot-gpu/shaders/raytracer.slang:181-183` (`hit_local_box`)
+- Unlike `hit_local_sphere` (which uses `t0 > 1.0e-4 ? t0 : t1` so rays traveling inside a glass sphere hit the exit face), `hit_local_box` returns `false` whenever `t_enter < 1.0e-4`, so rays refracting inside a transmissive box skip the exit face.
+
+---
+
+## Verdict
+
+**FAIL** — Please fix **HIGH-1**, **MEDIUM-1**, and **MEDIUM-2** (and optionally LOW-1) on `feat/phase7-raytrace-and-core` with targeted regression tests and request Phase 7A Review 2 Round 2.

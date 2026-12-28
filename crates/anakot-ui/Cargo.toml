@@ -1,0 +1,12 @@
+[package]
+name = "anakot-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anakot-gpu = { workspace = true }
+arboard = { workspace = true }
+cosmic-text = { workspace = true }
+taffy = { workspace = true }
+wgpu = { workspace = true }

@@ -15,16 +15,17 @@
 use crate::state::{
     ActiveDrag, EditorState, InspectorClipTab, InspectorFloatProp, InspectorIdleTab,
 };
+use crate::ui_properties;
 use anakot_core::{
-    add_audio_modifier, add_visual_modifier, audio_modifier_catalog, evaluate_clip_property_at,
-    has_keyframe_at, move_audio_modifier, move_visual_modifier, remove_audio_modifier,
-    remove_visual_modifier, reset_audio_modifier, reset_visual_modifier, set_clip_transitions,
-    toggle_audio_modifier, toggle_property_keyframe, toggle_visual_modifier,
-    update_audio_modifier_param, update_visual_modifier_param, visual_modifier_catalog,
-    AudioModifierEffect, BlendMode, Clip, ClipTransform, ClipTransitions, EasingType,
-    ModifierCategory, ModifierParamKind, ModifierParamSpec, ModifierParamValue,
+    add_audio_modifier, audio_modifier_catalog, evaluate_clip_property_at, has_keyframe_at,
+    move_audio_modifier, move_visual_modifier, remove_audio_modifier, remove_visual_modifier,
+    reset_audio_modifier, reset_visual_modifier, set_clip_transitions, toggle_audio_modifier,
+    toggle_property_keyframe, toggle_visual_modifier, update_audio_modifier_param,
+    update_visual_modifier_param, visual_modifier_catalog, AudioModifierEffect, BlendMode, Clip,
+    ClipTransform, ClipTransitions, EasingType, ModifierCategory, ModifierParamKind,
+    ModifierParamSpec, ModifierParamValue, ShapeStripData, ShapeStroke,
     TextAlign as CoreTextAlign, TextOutline, TextShadow, TextStripData, TrackKind,
-    TransitionPlacement, TransitionPreset, VisualModifierEffect,
+    TransitionPlacement, TransitionPreset, DEFAULT_SHAPE_STROKE_COLOR, DEFAULT_SHAPE_STROKE_WIDTH,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
@@ -48,7 +49,7 @@ const QUICK_SWATCHES: &[[f32; 4]] = &[
     [0.12, 0.12, 0.18, 1.0], // Base (#1e1e2e)
 ];
 
-const QUICK_HEX_COLORS: &[(&str, [f32; 4])] = &[
+pub(crate) const QUICK_HEX_COLORS: &[(&str, [f32; 4])] = &[
     ("#cdd6f4", [0.80, 0.84, 0.96, 1.0]),
     ("#cba6f7", [0.80, 0.65, 0.97, 1.0]),
     ("#89b4fa", [0.54, 0.71, 0.98, 1.0]),
@@ -65,7 +66,7 @@ const EASING_PRESETS: &[(EasingType, &str)] = &[
     (EasingType::Spring, "Spring"),
 ];
 
-fn easing_label(easing: EasingType) -> &'static str {
+pub(crate) fn easing_label(easing: EasingType) -> &'static str {
     match easing {
         EasingType::Linear => "Linear",
         EasingType::EaseIn => "Ease In",
@@ -256,7 +257,11 @@ fn render_add_modifier_popover(
     }
     y += 28.0;
 
-    // Search box (resets list scroll when query changes)
+    // Search box (auto-focus when freshly opened; resets list scroll when query changes)
+    if state.pending_modifier_search_focus {
+        state.pending_modifier_search_focus = false;
+        input.focus("popover:add_mod_search");
+    }
     let search_res = draw_text_input(
         overlay,
         text,
@@ -270,6 +275,10 @@ fn render_add_modifier_popover(
         state.time_sec,
         48,
     );
+    if search_res.cancelled {
+        state.show_add_modifier_menu = false;
+        return true;
+    }
     if search_res.changed {
         state.add_modifier_scroll_y = 0.0;
     }
@@ -431,24 +440,29 @@ fn render_add_modifier_popover(
 
     if let Some(key) = picked_key {
         if let Some(cid) = state.selected_clip_ids.first().cloned() {
-            let mut next = state.manifest.clone();
-            let ok = if state.add_modifier_is_audio {
-                AudioModifierEffect::from_catalog_key(key)
+            if state.add_modifier_is_audio {
+                let mut next = state.manifest.clone();
+                if AudioModifierEffect::from_catalog_key(key)
                     .and_then(|eff| add_audio_modifier(&mut next, &cid, eff).ok())
                     .is_some()
+                {
+                    state.commit_manifest(next);
+                    state.show_toast(format!("Added modifier: {key}"));
+                }
+                state.show_add_modifier_menu = false;
+                state.modifier_search_edit.clear();
+                state.add_modifier_scroll_y = 0.0;
             } else {
-                VisualModifierEffect::from_catalog_key(key)
-                    .and_then(|eff| add_visual_modifier(&mut next, &cid, eff).ok())
-                    .is_some()
-            };
-            if ok {
-                state.commit_manifest(next);
-                state.show_toast(format!("Added modifier: {key}"));
+                let _ = state.append_visual_modifier_and_reveal(&cid, key);
+                state.show_add_modifier_menu = false;
+                state.modifier_search_edit.clear();
+                state.add_modifier_scroll_y = 0.0;
             }
+        } else {
+            state.show_add_modifier_menu = false;
+            state.modifier_search_edit.clear();
+            state.add_modifier_scroll_y = 0.0;
         }
-        state.show_add_modifier_menu = false;
-        state.modifier_search_edit.clear();
-        state.add_modifier_scroll_y = 0.0;
         return true;
     }
 
@@ -845,23 +859,160 @@ pub fn commit_blurred_inspector_field(state: &mut EditorState, field_id: &str) {
             }
         }
         "inspector:clip_text_input" => {
+            let _ = state.commit_text_draft();
+        }
+        "inspector:text_color_hex" => {
             if let Some(clip) = state.primary_selected_clip().cloned() {
-                let content = state.clip_text_edit.text.trim().to_string();
                 let current = clip
                     .text
                     .as_ref()
-                    .map(|t| t.text.clone())
-                    .unwrap_or_default();
-                if content != current {
-                    let mut next = state.manifest.clone();
-                    if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-                        if content.is_empty() {
-                            c.text = None;
-                        } else {
-                            ensure_text_data(c).text = content;
+                    .map(|t| t.color.clone())
+                    .unwrap_or_else(|| "#f0f0f5".to_string());
+                if let Some(norm) = ui_properties::normalize_hex_color(&state.text_color_hex_edit.text) {
+                    state.text_color_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            ensure_text_data(c).color = norm;
                         }
+                        state.commit_manifest(next);
                     }
-                    state.commit_manifest(next);
+                } else {
+                    state.text_color_hex_edit.set_text(current);
+                }
+            }
+        }
+        "inspector:text_outline_color_hex" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let current = clip
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.outline.as_ref())
+                    .map(|o| o.color.clone())
+                    .unwrap_or_else(|| "#11111b".to_string());
+                if let Some(norm) =
+                    ui_properties::normalize_hex_color(&state.text_outline_color_hex_edit.text)
+                {
+                    state.text_outline_color_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            if let Some(out) = ensure_text_data(c).outline.as_mut() {
+                                out.color = norm;
+                            }
+                        }
+                        state.commit_manifest(next);
+                    }
+                } else {
+                    state.text_outline_color_hex_edit.set_text(current);
+                }
+            }
+        }
+        "inspector:text_shadow_color_hex" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let current = clip
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.shadow.as_ref())
+                    .map(|s| s.color.clone())
+                    .unwrap_or_else(|| "#000000".to_string());
+                if let Some(norm) =
+                    ui_properties::normalize_hex_color(&state.text_shadow_color_hex_edit.text)
+                {
+                    state.text_shadow_color_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            if let Some(sh) = ensure_text_data(c).shadow.as_mut() {
+                                sh.color = norm;
+                            }
+                        }
+                        state.commit_manifest(next);
+                    }
+                } else {
+                    state.text_shadow_color_hex_edit.set_text(current);
+                }
+            }
+        }
+        "inspector:text_box_color_hex" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let current = clip
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.box_color.clone())
+                    .unwrap_or_else(|| "#181825".to_string());
+                if let Some(norm) =
+                    ui_properties::normalize_hex_color(&state.text_box_color_hex_edit.text)
+                {
+                    state.text_box_color_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            ensure_text_data(c).box_color = Some(norm);
+                        }
+                        state.commit_manifest(next);
+                    }
+                } else {
+                    state.text_box_color_hex_edit.set_text(current);
+                }
+            }
+        }
+        "inspector:shape_fill_hex" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let current = clip
+                    .shape
+                    .as_ref()
+                    .and_then(|s| s.fill.clone())
+                    .unwrap_or_else(|| anakot_core::DEFAULT_SHAPE_FILL.to_string());
+                if let Some(norm) =
+                    ui_properties::normalize_hex_color(&state.shape_fill_hex_edit.text)
+                {
+                    state.shape_fill_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let cw = state.manifest.width;
+                        let ch = state.manifest.height;
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            let s = c
+                                .shape
+                                .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                            s.fill = Some(norm);
+                        }
+                        state.commit_manifest(next);
+                    }
+                } else {
+                    state.shape_fill_hex_edit.set_text(current);
+                }
+            }
+        }
+        "inspector:shape_stroke_hex" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let current = clip
+                    .shape
+                    .as_ref()
+                    .and_then(|s| s.stroke.as_ref())
+                    .map(|st| st.color.clone())
+                    .unwrap_or_else(|| DEFAULT_SHAPE_STROKE_COLOR.to_string());
+                if let Some(norm) =
+                    ui_properties::normalize_hex_color(&state.shape_stroke_hex_edit.text)
+                {
+                    state.shape_stroke_hex_edit.set_text(&norm);
+                    if !norm.eq_ignore_ascii_case(&current) {
+                        let cw = state.manifest.width;
+                        let ch = state.manifest.height;
+                        let mut next = state.manifest.clone();
+                        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                            let s = c
+                                .shape
+                                .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                            if let Some(st) = s.stroke.as_mut() {
+                                st.color = norm;
+                            }
+                        }
+                        state.commit_manifest(next);
+                    }
+                } else {
+                    state.shape_stroke_hex_edit.set_text(current);
                 }
             }
         }
@@ -878,6 +1029,11 @@ pub fn render_inspector(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
+    if state.pending_inspector_scroll_top {
+        state.inspector_scroll_y = 0.0;
+        state.pending_inspector_scroll_top = false;
+    }
+
     ui.push_rect(rect, BG_PANEL);
     ui.push_line(
         [rect.x + rect.w - 0.5, rect.y],
@@ -897,43 +1053,32 @@ pub fn render_inspector(
     } else {
         None
     };
+    let is_contextual_props = selected_clip
+        .as_ref()
+        .is_some_and(ui_properties::uses_contextual_properties);
 
-    // Header Tabs (pinned above the scroll viewport)
+    if state.pending_effect_reveal.is_some() && !is_contextual_props && selected_clip.is_some() {
+        state.clip_tab = InspectorClipTab::Effect;
+        state.modifiers_collapsed = false;
+        if let Some(ref reveal_id) = state.pending_effect_reveal {
+            state.collapsed_modifiers.remove(reveal_id);
+        }
+    }
+
+    // Header (pinned above the scroll viewport)
     if let Some(clip) = selected_clip.as_ref() {
-        let is_text_clip = clip.kind == TrackKind::Caption || clip.text.is_some();
-        if is_text_clip {
-            let active_idx = match state.clip_tab {
-                InspectorClipTab::Text => 0,
-                InspectorClipTab::Effect => 1,
-                _ => 2,
+        if is_contextual_props {
+            let Some(next_top_y) = ui_properties::render_properties_header(
+                state, clip, rect, inner_x, top_y, inner_w, ui, text, hits, input,
+            ) else {
+                return;
             };
-            if let Some(clicked) = draw_segmented_tabs(
-                ui,
-                text,
-                hits,
-                input,
-                "inspector:clip_tab",
-                UiRect::new(inner_x, top_y, inner_w, 30.0),
-                &[
-                    ("Text", Some(Icon::TextLayer)),
-                    ("Visual", Some(Icon::VisualLayer)),
-                    ("Source", Some(Icon::Video)),
-                ],
-                active_idx,
-                5,
-            ) {
-                state.clip_tab = match clicked {
-                    0 => InspectorClipTab::Text,
-                    1 => InspectorClipTab::Effect,
-                    _ => InspectorClipTab::Source,
-                };
-                state.inspector_scroll_y = 0.0;
-            }
+            top_y = next_top_y;
         } else {
             let active_idx = match state.clip_tab {
-                InspectorClipTab::Effect => 0,
+                InspectorClipTab::Effect | InspectorClipTab::Text => 0,
                 InspectorClipTab::Source => 1,
-                _ => 2,
+                InspectorClipTab::Info => 2,
             };
             if let Some(clicked) = draw_segmented_tabs(
                 ui,
@@ -957,45 +1102,45 @@ pub fn render_inspector(
                 };
                 state.inspector_scroll_y = 0.0;
             }
-        }
-        top_y += 38.0;
+            top_y += 38.0;
 
-        // Compact pinned selected clip pill header with deselect button
-        let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 26.0);
-        let badge_col = match clip.kind {
-            TrackKind::Audio => TRACK_AUDIO,
-            TrackKind::Caption => TRACK_CAPTION,
-            TrackKind::Comment => TRACK_OVERLAY,
-            TrackKind::Video => TRACK_VIDEO,
-        };
-        ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
-        ui.push_rounded_rect(
-            UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 12.0),
-            badge_col,
-            2.0,
-            [0.0; 4],
-            0.0,
-        );
-        text.draw_label(
-            ui,
-            UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 42.0, hdr_rect.h),
-            &clip.name,
-            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-        );
-        let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 22.0, hdr_rect.y + 4.0, 18.0, 18.0);
-        hits.register("inspector:deselect", close_r, 6);
-        let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-        draw_icon(
-            ui,
-            Icon::Close,
-            UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
-            if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
-        );
-        if close_hov && input.mouse_pressed {
-            state.select_single_clip(None);
-            return;
+            // Compact pinned selected clip pill header with deselect button
+            let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 26.0);
+            let badge_col = match clip.kind {
+                TrackKind::Audio => TRACK_AUDIO,
+                TrackKind::Caption => TRACK_CAPTION,
+                TrackKind::Comment => TRACK_OVERLAY,
+                TrackKind::Video => TRACK_VIDEO,
+            };
+            ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
+            ui.push_rounded_rect(
+                UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 12.0),
+                badge_col,
+                2.0,
+                [0.0; 4],
+                0.0,
+            );
+            text.draw_label(
+                ui,
+                UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 42.0, hdr_rect.h),
+                &clip.name,
+                TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+            );
+            let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 22.0, hdr_rect.y + 4.0, 18.0, 18.0);
+            hits.register("inspector:deselect", close_r, 6);
+            let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            draw_icon(
+                ui,
+                Icon::Close,
+                UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
+                if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
+            );
+            if close_hov && input.mouse_pressed {
+                state.select_single_clip(None);
+                return;
+            }
+            top_y += 34.0;
         }
-        top_y += 34.0;
     } else if let Some(track) = selected_track.as_ref() {
         let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 30.0);
         let accent = match track.kind {
@@ -1119,45 +1264,13 @@ pub fn render_inspector(
         &mut masked_scroll_input
     };
 
+    let mut revealed_card_range: Option<(f32, f32)> = None;
+    let has_selected_clip = selected_clip.is_some();
+
     ui.push_clip(scroll_view);
     let end_y = if let Some(clip) = selected_clip {
-        match state.clip_tab {
-            InspectorClipTab::Effect => {
-                if clip.kind == TrackKind::Audio {
-                    render_audio_clip_effect_tab(
-                        state,
-                        &clip,
-                        inner_x,
-                        start_y,
-                        content_w,
-                        scroll_view,
-                        ui,
-                        text,
-                        hits,
-                        body_input,
-                    )
-                } else {
-                    render_video_clip_effect_tab(
-                        state,
-                        &clip,
-                        inner_x,
-                        start_y,
-                        content_w,
-                        scroll_view,
-                        ui,
-                        text,
-                        hits,
-                        body_input,
-                    )
-                }
-            }
-            InspectorClipTab::Source => {
-                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, scroll_view, ui, text, hits, body_input)
-            }
-            InspectorClipTab::Info => {
-                render_clip_info_tab(state, &clip, inner_x, start_y, content_w, ui, text)
-            }
-            InspectorClipTab::Text => render_clip_text_tab(
+        if is_contextual_props {
+            ui_properties::render_properties_body(
                 state,
                 &clip,
                 inner_x,
@@ -1168,7 +1281,56 @@ pub fn render_inspector(
                 text,
                 hits,
                 body_input,
-            ),
+            )
+        } else {
+            match state.clip_tab {
+                InspectorClipTab::Effect | InspectorClipTab::Text => {
+                    if clip.kind == TrackKind::Audio {
+                        render_audio_clip_effect_tab(
+                            state,
+                            &clip,
+                            inner_x,
+                            start_y,
+                            content_w,
+                            scroll_view,
+                            ui,
+                            text,
+                            hits,
+                            body_input,
+                        )
+                    } else {
+                        render_video_clip_effect_tab(
+                            state,
+                            &clip,
+                            inner_x,
+                            start_y,
+                            start_y,
+                            content_w,
+                            scroll_view,
+                            &mut revealed_card_range,
+                            ui,
+                            text,
+                            hits,
+                            body_input,
+                        )
+                    }
+                }
+                InspectorClipTab::Source => render_clip_source_tab(
+                    state,
+                    &clip,
+                    inner_x,
+                    start_y,
+                    content_w,
+                    scroll_view,
+                    ui,
+                    text,
+                    hits,
+                    body_input,
+                ),
+                InspectorClipTab::Info => {
+                    render_clip_info_tab(state, &clip, inner_x, start_y, content_w, ui, text)
+                }
+            }
         }
     } else if let Some(track) = selected_track {
         render_track_inspector(state, &track, inner_x, start_y, content_w, ui, text, hits, body_input)
@@ -1197,6 +1359,18 @@ pub fn render_inspector(
 
     // Draw sleek scrollbar indicator on right edge when content exceeds viewport
     let new_max_scroll = (state.inspector_content_h - scroll_view.h + 18.0).max(0.0);
+
+    // Complete pending effect-card reveal scrolling now that content height & card offset are known.
+    if let Some((card_rel_y, card_h)) = revealed_card_range {
+        if card_rel_y + card_h > state.inspector_scroll_y + scroll_view.h - 12.0
+            || card_rel_y < state.inspector_scroll_y
+        {
+            state.inspector_scroll_y = (card_rel_y - 12.0).clamp(0.0, new_max_scroll);
+        }
+        state.pending_effect_reveal = None;
+    } else if state.pending_effect_reveal.is_some() && !has_selected_clip {
+        state.pending_effect_reveal = None;
+    }
     if new_max_scroll > 2.0 && scroll_view.h > 24.0 {
         let track_r = UiRect::new(
             rect.x + rect.w - 6.0,
@@ -2393,8 +2567,10 @@ fn render_video_clip_effect_tab(
     clip: &Clip,
     x: f32,
     mut y: f32,
+    content_start_y: f32,
     w: f32,
     scroll_view: UiRect,
+    revealed_card: &mut Option<(f32, f32)>,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
@@ -2421,8 +2597,10 @@ fn render_video_clip_effect_tab(
         local_t,
         x,
         y,
+        content_start_y,
         w,
         scroll_view,
+        revealed_card,
         ui,
         text,
         hits,
@@ -2958,7 +3136,7 @@ fn render_transform_card(
 /// Draw a dark rounded scrubbable numeric pill (e.g. `X   960 px`, `1.00 x`, or `(↑) 0.0 °`).
 /// Drag horizontally anywhere on the pill to scrub the value live at 60fps!
 #[allow(clippy::too_many_arguments)]
-fn draw_scrubbable_pill(
+pub(crate) fn draw_scrubbable_pill(
     state: &mut EditorState,
     clip: &Clip,
     local_t: f64,
@@ -3067,7 +3245,7 @@ fn draw_scrubbable_pill(
 /// Crystal-clear right-aligned Stopwatch clock icon + `<>` keyframe/expression toggle button
 /// matching reference image 2!
 #[allow(clippy::too_many_arguments)]
-fn draw_right_clock_and_expr(
+pub(crate) fn draw_right_clock_and_expr(
     state: &mut EditorState,
     clip: &Clip,
     path: &str,
@@ -3193,7 +3371,7 @@ fn draw_right_clock_and_expr(
 /// Compact inline After Effects `< ◆ >` keyframe navigation bar shown when a property's
 /// Stopwatch is ON or `<>` is toggled open.
 #[allow(clippy::too_many_arguments)]
-fn draw_inline_keyframe_nav_bar(
+pub(crate) fn draw_inline_keyframe_nav_bar(
     state: &mut EditorState,
     clip: &Clip,
     path: &str,
@@ -3523,20 +3701,40 @@ fn render_visual_modifier_stack(
     local_t: f64,
     x: f32,
     mut y: f32,
+    content_start_y: f32,
     w: f32,
     scroll_view: UiRect,
+    revealed_card: &mut Option<(f32, f32)>,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> f32 {
-    // Stack header: title + Copy + Paste + `+ Add Modifier`
+    // Collapsible stack header: chevron + title + Copy + Paste + `+ Add Mod`
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let hdr_hit = UiRect::new(x, y, (w - 134.0).max(40.0), 24.0);
+    hits.register("inspector:vmod_section_toggle", hdr_hit, 6);
+    let hdr_hov = in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    draw_icon(
+        ui,
+        if state.modifiers_collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        UiRect::new(x, y + 6.0, 12.0, 12.0),
+        if hdr_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+    );
     text.draw_label(
         ui,
-        UiRect::new(x, y, w - 134.0, 24.0),
+        UiRect::new(x + 15.0, y, (w - 149.0).max(32.0), 24.0),
         &format!("Visual Modifiers ({})", clip.visual_modifiers.len()),
         TextStyle::ui_bold(11.5, TEXT_PRIMARY),
     );
+    if hdr_hov && input.mouse_pressed {
+        state.modifiers_collapsed = !state.modifiers_collapsed;
+    }
+
     let copy_r = UiRect::new(x + w - 132.0, y, 24.0, 24.0);
     if draw_icon_button(
         ui,
@@ -3592,13 +3790,13 @@ fn render_visual_modifier_stack(
     )
     .clicked
     {
-        state.add_modifier_is_audio = false;
-        state.show_add_modifier_menu = true;
-        state.add_modifier_scroll_y = 0.0;
-        state.modifier_search_edit.clear();
-        state.modifier_category_filter = None;
+        state.open_effect_chooser_for_selected();
     }
     y += 30.0;
+
+    if state.modifiers_collapsed {
+        return y;
+    }
 
     if clip.visual_modifiers.is_empty() {
         let empty_r = UiRect::new(x, y, w, 40.0);
@@ -3624,6 +3822,9 @@ fn render_visual_modifier_stack(
         };
         let card_h = 32.0 + body_h;
         let card_r = UiRect::new(x, y, w, card_h);
+        if state.pending_effect_reveal.as_deref() == Some(vmod.id.as_str()) {
+            *revealed_card = Some((y - content_start_y, card_h));
+        }
 
         ui.push_rounded_rect(
             card_r,
@@ -4439,478 +4640,6 @@ fn render_clip_info_tab(
     y + 8.0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_clip_text_tab(
-    state: &mut EditorState,
-    clip: &Clip,
-    x: f32,
-    mut y: f32,
-    w: f32,
-    scroll_view: UiRect,
-    ui: &mut UiBatchRenderer,
-    text: &mut TextRenderer,
-    hits: &mut HitMap,
-    input: &mut InputState,
-) -> f32 {
-    if let Some(scene_path) = clip.motion_path() {
-        let layer_count = state
-            .motion_scenes
-            .get(scene_path)
-            .map(|s| s.layers.len())
-            .unwrap_or(0);
-        let card = UiRect::new(x, y, w, 46.0);
-        ui.push_rounded_rect(card, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
-        text.draw_label(
-            ui,
-            UiRect::new(card.x + 10.0, card.y + 5.0, card.w - 20.0, 18.0),
-            scene_path,
-            TextStyle::mono(11.0, ACCENT_LAVENDER),
-        );
-        text.draw_label(
-            ui,
-            UiRect::new(card.x + 10.0, card.y + 23.0, card.w - 20.0, 16.0),
-            &format!("{layer_count} JSON motion layers · live GPU stage"),
-            TextStyle::ui(10.5, TEXT_SECONDARY),
-        );
-        y += 54.0;
-    }
-
-    // Text Content box
-    text.draw_label(
-        ui,
-        UiRect::new(x, y, w, 18.0),
-        "Text Content",
-        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-    );
-    y += 20.0;
-    let txt_res = draw_text_input(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:clip_text_input",
-        UiRect::new(x, y, w, 34.0),
-        &mut state.clip_text_edit,
-        "Enter caption or title text…",
-        false,
-        state.time_sec,
-        6,
-    );
-    y += 40.0;
-    let apply = draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:clip_text_apply",
-        UiRect::new(x, y, w, 26.0),
-        "Apply Text",
-        None,
-        ButtonTone::AccentOutline,
-        RADIUS_CONTROL,
-        6,
-    );
-    if txt_res.changed {
-        let live_text = state.clip_text_edit.text.clone();
-        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
-            ensure_text_data(c).text = live_text;
-        }
-    }
-    if txt_res.submitted || apply.clicked {
-        let content = state.clip_text_edit.text.trim().to_string();
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            if content.is_empty() {
-                c.text = None;
-            } else {
-                let td = ensure_text_data(c);
-                td.text = content;
-            }
-        }
-        state.commit_manifest(next);
-    }
-    y += 34.0;
-
-    // Typography & Styling Controls
-    let td = clip.text.clone().unwrap_or_else(default_text_strip_data);
-    let font_family = td.font_family.as_deref().unwrap_or("Sans-Serif");
-    let is_bold = td.bold.unwrap_or(true);
-    let is_italic = td.italic.unwrap_or(false);
-
-    // Font family + Bold + Italic row
-    let fam_w = (w - 68.0).max(80.0);
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_font",
-        UiRect::new(x, y, fam_w, 26.0),
-        &format!("Font: {font_family}"),
-        None,
-        ButtonTone::Filled,
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let next_fam = match font_family {
-            "Sans-Serif" => "Monospace",
-            "Monospace" => "Serif",
-            _ => "Sans-Serif",
-        };
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            ensure_text_data(c).font_family = Some(next_fam.to_string());
-        }
-        state.commit_manifest(next);
-    }
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_bold",
-        UiRect::new(x + fam_w + 4.0, y, 30.0, 26.0),
-        "B",
-        None,
-        if is_bold {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Filled
-        },
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            let t = ensure_text_data(c);
-            t.bold = Some(!t.bold.unwrap_or(true));
-        }
-        state.commit_manifest(next);
-    }
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_italic",
-        UiRect::new(x + fam_w + 38.0, y, 30.0, 26.0),
-        "I",
-        None,
-        if is_italic {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Filled
-        },
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            let t = ensure_text_data(c);
-            t.italic = Some(!t.italic.unwrap_or(false));
-        }
-        state.commit_manifest(next);
-    }
-    y += 32.0;
-
-    // Alignment segmented row
-    let align_idx = match td.align {
-        CoreTextAlign::Left => 0,
-        CoreTextAlign::Center => 1,
-        CoreTextAlign::Right => 2,
-    };
-    if let Some(clicked) = draw_segmented_tabs(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_align",
-        UiRect::new(x, y, w, 26.0),
-        &[("Left", None), ("Center", None), ("Right", None)],
-        align_idx,
-        6,
-    ) {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            ensure_text_data(c).align = match clicked {
-                0 => CoreTextAlign::Left,
-                1 => CoreTextAlign::Center,
-                _ => CoreTextAlign::Right,
-            };
-        }
-        state.commit_manifest(next);
-    }
-    y += 32.0;
-
-    // Color swatches row
-    text.draw_label(
-        ui,
-        UiRect::new(x, y, 76.0, 22.0),
-        "Text Color",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
-    );
-    let mut sx = x + 78.0;
-    for (idx, &(hex_str, rgba)) in QUICK_HEX_COLORS.iter().enumerate() {
-        let sw = UiRect::new(sx, y + 2.0, 18.0, 18.0);
-        hits.register(format!("inspector:text_color:{idx}"), sw, 6);
-        let active = td.color.eq_ignore_ascii_case(hex_str);
-        ui.push_rounded_rect(
-            sw,
-            rgba,
-            4.0,
-            if active { ACCENT_LAVENDER } else { BORDER },
-            if active { 2.0 } else { 1.0 },
-        );
-        if sw.contains(input.mouse_pos[0], input.mouse_pos[1])
-            && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])
-            && input.mouse_pressed
-        {
-            let mut next = state.manifest.clone();
-            if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-                ensure_text_data(c).color = hex_str.to_string();
-            }
-            state.commit_manifest(next);
-        }
-        sx += 22.0;
-    }
-    y += 28.0;
-
-    // Size, Letter Spacing, Line Height sliders
-    y = draw_keyframeable_clip_slider(
-        state,
-        clip,
-        0.0,
-        x,
-        y,
-        w,
-        scroll_view,
-        "Font Size",
-        InspectorFloatProp::TextSize,
-        None,
-        td.size as f32,
-        12.0,
-        140.0,
-        &format!("{:.0}px", td.size),
-        ui,
-        text,
-        hits,
-        input,
-    );
-    y = draw_keyframeable_clip_slider(
-        state,
-        clip,
-        0.0,
-        x,
-        y,
-        w,
-        scroll_view,
-        "Letter Spacing",
-        InspectorFloatProp::LetterSpacing,
-        None,
-        state.text_letter_spacing,
-        -4.0,
-        20.0,
-        &format!("{:.1}px", state.text_letter_spacing),
-        ui,
-        text,
-        hits,
-        input,
-    );
-    y = draw_keyframeable_clip_slider(
-        state,
-        clip,
-        0.0,
-        x,
-        y,
-        w,
-        scroll_view,
-        "Line Height",
-        InspectorFloatProp::LineHeight,
-        None,
-        state.text_line_height,
-        0.8,
-        2.4,
-        &format!("{:.2}x", state.text_line_height),
-        ui,
-        text,
-        hits,
-        input,
-    );
-
-    // Outline / Shadow / Background Box toggles
-    let has_outline = td.outline.is_some();
-    let has_shadow = td.shadow.is_some();
-    let has_box = td.box_enabled.unwrap_or(false);
-    let third = (w - 8.0) / 3.0;
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_outline_toggle",
-        UiRect::new(x, y, third, 24.0),
-        "Outline",
-        None,
-        if has_outline {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Filled
-        },
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            let t = ensure_text_data(c);
-            t.outline = if t.outline.is_some() {
-                None
-            } else {
-                Some(TextOutline {
-                    width: 2.0,
-                    color: "#0f0f12".to_string(),
-                })
-            };
-        }
-        state.commit_manifest(next);
-    }
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_shadow_toggle",
-        UiRect::new(x + third + 4.0, y, third, 24.0),
-        "Shadow",
-        None,
-        if has_shadow {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Filled
-        },
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            let t = ensure_text_data(c);
-            t.shadow = if t.shadow.is_some() {
-                None
-            } else {
-                Some(TextShadow {
-                    dx: 2.0,
-                    dy: 3.0,
-                    blur: 6.0,
-                    color: "#000000".to_string(),
-                })
-            };
-        }
-        state.commit_manifest(next);
-    }
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:text_box_toggle",
-        UiRect::new(x + (third + 4.0) * 2.0, y, third, 24.0),
-        "BG Box",
-        None,
-        if has_box {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Filled
-        },
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        let mut next = state.manifest.clone();
-        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
-            let t = ensure_text_data(c);
-            let next_on = !t.box_enabled.unwrap_or(false);
-            t.box_enabled = Some(next_on);
-            if next_on && t.box_color.is_none() {
-                t.box_color = Some("#15151a".to_string());
-            }
-        }
-        state.commit_manifest(next);
-    }
-    y += 30.0;
-
-    if let Some(outline) = &td.outline {
-        y = draw_keyframeable_clip_slider(
-            state,
-            clip,
-            0.0,
-            x,
-            y,
-            w,
-            scroll_view,
-            "Outline Width",
-            InspectorFloatProp::OutlineWidth,
-            None,
-            outline.width as f32,
-            0.5,
-            16.0,
-            &format!("{:.1}px", outline.width),
-            ui,
-            text,
-            hits,
-            input,
-        );
-    }
-    if let Some(shadow) = &td.shadow {
-        y = draw_keyframeable_clip_slider(
-            state,
-            clip,
-            0.0,
-            x,
-            y,
-            w,
-            scroll_view,
-            "Shadow Blur",
-            InspectorFloatProp::ShadowBlur,
-            None,
-            shadow.blur as f32,
-            0.0,
-            32.0,
-            &format!("{:.1}px", shadow.blur),
-            ui,
-            text,
-            hits,
-            input,
-        );
-    }
-
-    y += 10.0;
-    let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
-    y = render_visual_modifier_stack(
-        state,
-        clip,
-        local_t,
-        x,
-        y,
-        w,
-        scroll_view,
-        ui,
-        text,
-        hits,
-        input,
-    );
-    y + 8.0
-}
-
 // ---------------------------------------------------------------------------
 // Reusable Keyframeable Sliders & Data-Driven Modifier Controls
 // ---------------------------------------------------------------------------
@@ -5065,7 +4794,7 @@ fn upsert_keyframe_in_vec(
     list.sort_by(|a, b| a.time.total_cmp(&b.time));
 }
 
-fn apply_clip_float_prop(
+pub(crate) fn apply_clip_float_prop(
     state: &mut EditorState,
     clip_id: &str,
     prop: InspectorFloatProp,
@@ -5191,6 +4920,71 @@ fn apply_clip_float_prop(
                 sh.blur = effective_val;
                 t.shadow = Some(sh);
             }
+            InspectorFloatProp::TextShadowDx => {
+                let t = ensure_text_data(c);
+                let mut sh = t.shadow.clone().unwrap_or(TextShadow {
+                    dx: 2.0,
+                    dy: 3.0,
+                    blur: 6.0,
+                    color: "#000000".to_string(),
+                });
+                sh.dx = effective_val.clamp(-32.0, 32.0);
+                t.shadow = Some(sh);
+            }
+            InspectorFloatProp::TextShadowDy => {
+                let t = ensure_text_data(c);
+                let mut sh = t.shadow.clone().unwrap_or(TextShadow {
+                    dx: 2.0,
+                    dy: 3.0,
+                    blur: 6.0,
+                    color: "#000000".to_string(),
+                });
+                sh.dy = effective_val.clamp(-32.0, 32.0);
+                t.shadow = Some(sh);
+            }
+            InspectorFloatProp::TextBoxMargin => {
+                ensure_text_data(c).box_margin = Some(effective_val.clamp(0.0, 48.0));
+            }
+            InspectorFloatProp::ShapeWidth => {
+                let cw = state.manifest.width;
+                let ch = state.manifest.height;
+                let s = c
+                    .shape
+                    .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                s.width = val.clamp(4.0, 3840.0);
+                let max_r = 0.5 * s.width.min(s.height);
+                s.corner_radius = s.corner_radius.clamp(0.0, max_r);
+            }
+            InspectorFloatProp::ShapeHeight => {
+                let cw = state.manifest.width;
+                let ch = state.manifest.height;
+                let s = c
+                    .shape
+                    .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                s.height = val.clamp(4.0, 2160.0);
+                let max_r = 0.5 * s.width.min(s.height);
+                s.corner_radius = s.corner_radius.clamp(0.0, max_r);
+            }
+            InspectorFloatProp::ShapeCornerRadius => {
+                let cw = state.manifest.width;
+                let ch = state.manifest.height;
+                let s = c
+                    .shape
+                    .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                let max_r = 0.5 * s.width.min(s.height);
+                s.corner_radius = val.clamp(0.0, max_r);
+            }
+            InspectorFloatProp::ShapeStrokeWidth => {
+                let cw = state.manifest.width;
+                let ch = state.manifest.height;
+                let s = c
+                    .shape
+                    .get_or_insert_with(|| ShapeStripData::default_for_canvas(cw, ch));
+                let st = s.stroke.get_or_insert_with(|| {
+                    ShapeStroke::new(DEFAULT_SHAPE_STROKE_COLOR, DEFAULT_SHAPE_STROKE_WIDTH)
+                });
+                st.width = val.clamp(0.5, 64.0);
+            }
             InspectorFloatProp::LetterSpacing | InspectorFloatProp::LineHeight => {}
         }
 
@@ -5213,7 +5007,7 @@ fn apply_clip_float_prop(
     }
 }
 
-fn property_keyframes<'a>(clip: &'a Clip, path: &str) -> Option<&'a [anakot_core::Keyframe]> {
+pub(crate) fn property_keyframes<'a>(clip: &'a Clip, path: &str) -> Option<&'a [anakot_core::Keyframe]> {
     if let Some(rest) = path.strip_prefix("modifier.") {
         if let Some((mod_id, param_key)) = rest.split_once('.') {
             if let Some(vm) = clip.visual_modifiers.iter().find(|m| m.id == mod_id) {
@@ -5665,7 +5459,7 @@ fn render_modifier_param_control(
     }
 }
 
-fn default_text_strip_data() -> TextStripData {
+pub(crate) fn default_text_strip_data() -> TextStripData {
     TextStripData {
         text: String::new(),
         size: 48.0,
@@ -5745,6 +5539,6 @@ fn apply_modifier_float_param(
     }
 }
 
-fn ensure_text_data(clip: &mut Clip) -> &mut TextStripData {
+pub(crate) fn ensure_text_data(clip: &mut Clip) -> &mut TextStripData {
     clip.text.get_or_insert_with(default_text_strip_data)
 }

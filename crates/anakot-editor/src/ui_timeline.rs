@@ -12,6 +12,7 @@
 //!   blade, draggable Horizontal Scrollbar, emerald GPU waveforms, and right-edge
 //!   vertical stereo dB meter (`0` to `-60 dB`).
 
+use crate::quick_add::QuickAddKind;
 use crate::state::{ActiveDrag, EditorState};
 use anakot_core::{
     split_at_playhead, CollisionMode, StripType, TimelineTool, TrackKind, TransitionPlacement,
@@ -532,15 +533,20 @@ fn render_tracks_and_clips(
                 BORDER_SUBTLE,
             );
 
-            // Non-overlapping horizontal icon strip matching reference image 4:
-            // [Name] [Vis/Mute] [Lock] [+] | [A] [Shapes] [Effect] [Image]
-            let show_quick_add = tr.kind != TrackKind::Audio && hdr_r.w >= 210.0;
+            // Non-overlapping horizontal icon strip:
+            // - Video rows:   [Name] [Vis] [Lock] [+] | [A] [Shapes] [Effect] [Image]
+            // - Caption rows: [Name] [Vis] [Lock] [+] | [A]
+            // - Audio rows:   [Name] [Mute] [Lock] [+]
+            let quick_buttons = QuickAddKind::track_header_buttons(tr.kind);
+            let min_hdr_w = if quick_buttons.len() <= 1 { 150.0 } else { 210.0 };
+            let show_quick_add = !quick_buttons.is_empty() && hdr_r.w >= min_hdr_w;
             let icon_s = if show_quick_add { 21.0 } else { 22.0 };
             let icon_gap = if show_quick_add { 2.0 } else { 4.0 };
             let iy = hdr_r.y + (hdr_r.h - icon_s) * 0.5;
             let core_w = icon_s * 3.0 + icon_gap * 2.0;
             let quick_w = if show_quick_add {
-                4.0 * icon_s + 3.0 * icon_gap + 5.0
+                let n = quick_buttons.len() as f32;
+                n * icon_s + (n - 1.0).max(0.0) * icon_gap + 5.0
             } else {
                 0.0
             };
@@ -685,16 +691,18 @@ fn render_tracks_and_clips(
                 add_track_kind = Some(tr.kind);
             }
 
-            // Quick-add After Effects layer icons: [A Text] [Shapes] [Effect Palette] [Image]
+            // Quick-add layer icons per track family:
+            // Video -> [A Text] [Shapes] [Effect] [Image]; Caption -> [A Text] only; Audio -> none.
             if show_quick_add {
                 let mut qx = add_r.x + add_r.w + 4.0;
                 ui.push_line([qx - 2.0, iy + 3.0], [qx - 2.0, iy + icon_s - 3.0], 1.0, BORDER_SUBTLE);
-                for (qkind, qicon, qid_prefix) in [
-                    (QuickAddKind::Text, Icon::TextLayer, "track:add_text"),
-                    (QuickAddKind::Shape, Icon::Shapes, "track:add_shape"),
-                    (QuickAddKind::Effect, Icon::Palette, "track:add_effect"),
-                    (QuickAddKind::Image, Icon::Image, "track:add_image"),
-                ] {
+                for &qkind in quick_buttons {
+                    let (qicon, qid_prefix) = match qkind {
+                        QuickAddKind::Text => (Icon::TextLayer, "track:add_text"),
+                        QuickAddKind::Shape => (Icon::Shapes, "track:add_shape"),
+                        QuickAddKind::Effect => (Icon::Palette, "track:add_effect"),
+                        QuickAddKind::Image => (Icon::Image, "track:add_image"),
+                    };
                     let qr = UiRect::new(qx, iy, icon_s, icon_s);
                     let resp = draw_icon_button(
                         ui,
@@ -798,12 +806,8 @@ fn render_tracks_and_clips(
         match qkind {
             QuickAddKind::Text => state.add_text_layer_on_track(&tid),
             QuickAddKind::Shape => state.add_shape_layer_on_track(&tid),
-            QuickAddKind::Effect => state.add_effect_layer_on_track(&tid),
-            QuickAddKind::Image => {
-                state.open_file_dialog(crate::state::FileDialogTarget::AddImageLayer {
-                    track_id: tid,
-                });
-            }
+            QuickAddKind::Effect => state.trigger_effect_quick_add_on_track(&tid),
+            QuickAddKind::Image => state.begin_add_image_layer_on_track(&tid),
         }
     }
     if let Some((tid, kind)) = toggle_track_vis {
@@ -1760,14 +1764,6 @@ fn format_ruler_label(sec: f64) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum QuickAddKind {
-    Text,
-    Shape,
-    Effect,
-    Image,
-}
-
 #[derive(Debug, Clone)]
 struct KeyframeTrackRow {
     clip_id: String,
@@ -1867,10 +1863,12 @@ fn clip_type_icon(clip: &anakot_core::Clip) -> Icon {
         TrackKind::Comment => Icon::Info,
         TrackKind::Video => match clip.strip_type {
             Some(StripType::Text) => Icon::TextLayer,
+            Some(StripType::Shape) => Icon::Shapes,
             Some(StripType::Image) => Icon::Image,
             Some(StripType::Effect | StripType::Adjustment | StripType::Color) => Icon::Palette,
             Some(StripType::Motion) => Icon::Shapes,
             Some(StripType::Meta) => Icon::Folder,
+            _ if clip.shape.is_some() => Icon::Shapes,
             _ => Icon::Video,
         },
     }

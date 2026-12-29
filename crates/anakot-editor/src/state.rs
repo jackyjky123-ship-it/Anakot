@@ -68,9 +68,18 @@ pub enum InspectorFloatProp {
     OutroDuration,
     TextSize,
     OutlineWidth,
+    #[allow(dead_code)]
     ShadowBlur,
+    #[allow(dead_code)]
     LetterSpacing,
     LineHeight,
+    TextShadowDx,
+    TextShadowDy,
+    TextBoxMargin,
+    ShapeWidth,
+    ShapeHeight,
+    ShapeCornerRadius,
+    ShapeStrokeWidth,
 }
 
 /// User-created folder inside the Media Bin tab.
@@ -264,7 +273,10 @@ type TtsJobResult = Result<(String, f64, Vec<f32>), String>;
 pub enum FileDialogTarget {
     ImportMediaFiles,
     ImportMediaFolder,
-    AddImageLayer { track_id: String },
+    AddImageLayer {
+        track_id: String,
+        playhead_sec: f64,
+    },
     OpenWelcomeProject,
     AttachChatImage,
 }
@@ -282,6 +294,7 @@ enum MediaImportOutcome {
     },
     ImageLayer {
         track_id: String,
+        playhead_sec: f64,
         meta: anakot_core::MediaMetadata,
     },
     Done {
@@ -289,6 +302,16 @@ enum MediaImportOutcome {
         total: usize,
         last_error: Option<String>,
     },
+}
+
+/// Coalesced live Text editing session: live typing mutates `manifest` directly
+/// for instant preview without pushing history, then Enter/blur commits ONE undo
+/// entry or Escape restores `baseline_manifest` with zero undo entries.
+#[derive(Debug, Clone)]
+pub struct TextEditSession {
+    pub clip_id: String,
+    pub baseline_manifest: ProjectManifest,
+    pub baseline_text: String,
 }
 pub type ActiveStageScene<'a> = (
     &'a Clip,
@@ -365,6 +388,18 @@ pub struct EditorState {
     pub compositing_collapsed: bool,
     pub transform_collapsed: bool,
     pub transitions_collapsed: bool,
+    pub modifiers_collapsed: bool,
+    pub prop_text_collapsed: bool,
+    pub prop_text_extras_expanded: bool,
+    pub prop_shape_collapsed: bool,
+    pub prop_transform_collapsed: bool,
+    pub prop_transitions_collapsed: bool,
+    pub prop_details_collapsed: bool,
+    pub pending_text_focus_clip_id: Option<String>,
+    pub pending_inspector_scroll_top: bool,
+    pub pending_effect_reveal: Option<String>,
+    pub pending_modifier_search_focus: bool,
+    pub text_edit_session: Option<TextEditSession>,
     pub modifier_clipboard: Option<ModifierClipboard>,
     pub show_add_modifier_menu: bool,
     pub add_modifier_is_audio: bool,
@@ -385,6 +420,12 @@ pub struct EditorState {
     pub height_edit: TextEditState,
     pub clip_name_edit: TextEditState,
     pub clip_text_edit: TextEditState,
+    pub text_color_hex_edit: TextEditState,
+    pub text_outline_color_hex_edit: TextEditState,
+    pub text_shadow_color_hex_edit: TextEditState,
+    pub text_box_color_hex_edit: TextEditState,
+    pub shape_fill_hex_edit: TextEditState,
+    pub shape_stroke_hex_edit: TextEditState,
     pub tts_script_edit: TextEditState,
     pub media_path_edit: TextEditState,
     pub export_path_edit: TextEditState,
@@ -906,6 +947,18 @@ impl EditorState {
             compositing_collapsed: false,
             transform_collapsed: false,
             transitions_collapsed: false,
+            modifiers_collapsed: false,
+            prop_text_collapsed: false,
+            prop_text_extras_expanded: false,
+            prop_shape_collapsed: false,
+            prop_transform_collapsed: true,
+            prop_transitions_collapsed: true,
+            prop_details_collapsed: true,
+            pending_text_focus_clip_id: None,
+            pending_inspector_scroll_top: false,
+            pending_effect_reveal: None,
+            pending_modifier_search_focus: false,
+            text_edit_session: None,
             modifier_clipboard: None,
             show_add_modifier_menu: false,
             add_modifier_is_audio: false,
@@ -926,6 +979,12 @@ impl EditorState {
             height_edit,
             clip_name_edit: TextEditState::new("", false),
             clip_text_edit: TextEditState::new("", false),
+            text_color_hex_edit: TextEditState::new("#ffffff", false),
+            text_outline_color_hex_edit: TextEditState::new("#11111b", false),
+            text_shadow_color_hex_edit: TextEditState::new("#000000", false),
+            text_box_color_hex_edit: TextEditState::new("#11111b", false),
+            shape_fill_hex_edit: TextEditState::new(anakot_core::DEFAULT_SHAPE_FILL, false),
+            shape_stroke_hex_edit: TextEditState::new(anakot_core::DEFAULT_SHAPE_STROKE_COLOR, false),
             tts_script_edit: TextEditState::new("Welcome to Anakot Native Studio.", true),
             media_path_edit: TextEditState::new("", false),
             export_path_edit: TextEditState::new("out/anakot-export.mp4", false),
@@ -1129,9 +1188,12 @@ impl EditorState {
                         FileDialogTarget::ImportMediaFiles | FileDialogTarget::ImportMediaFolder => {
                             self.import_media_paths_async(res.paths);
                         }
-                        FileDialogTarget::AddImageLayer { track_id } => {
+                        FileDialogTarget::AddImageLayer {
+                            track_id,
+                            playhead_sec,
+                        } => {
                             if let Some(path) = res.paths.into_iter().next() {
-                                self.add_image_layer_async(track_id, path);
+                                self.add_image_layer_async(track_id, playhead_sec, path);
                             }
                         }
                         FileDialogTarget::OpenWelcomeProject => {
@@ -1175,41 +1237,17 @@ impl EditorState {
                     self.insert_media_bin_item(&item);
                     self.media_path_edit.clear();
                 }
-                MediaImportOutcome::ImageLayer { track_id, meta } => {
-                    let mut next = self.manifest.clone();
-                    let dur = meta.duration.max(4.0);
-                    let dest_track = pick_unobstructed_track(
-                        &mut next,
+                MediaImportOutcome::ImageLayer {
+                    track_id,
+                    playhead_sec,
+                    meta,
+                } => {
+                    crate::quick_add::complete_image_layer_import(
+                        self,
                         &track_id,
-                        self.playhead_sec,
-                        dur,
-                        false,
+                        playhead_sec,
+                        meta,
                     );
-                    let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
-                    let mut clip = Clip::new(
-                        id.clone(),
-                        dest_track,
-                        TrackKind::Video,
-                        meta.file_name.clone(),
-                        self.playhead_sec,
-                        dur,
-                    );
-                    clip.strip_type = Some(anakot_core::StripType::Image);
-                    clip.source_path = Some(meta.relative_path.clone());
-                    next.clips.push(clip);
-                    self.media_bin.push(MediaBinItem {
-                        name: meta.file_name.clone(),
-                        kind: TrackKind::Video,
-                        duration: meta.duration.max(4.0),
-                        path: Some(meta.relative_path),
-                        motion_scene: None,
-                        folder_id: self.active_media_folder_id.clone(),
-                        has_audio: false,
-                        waveform_peaks: None,
-                    });
-                    self.commit_manifest(next);
-                    self.select_single_clip(Some(id));
-                    self.show_toast(format!("Added Image Layer: {}", meta.file_name));
                 }
                 MediaImportOutcome::Done {
                     imported,
@@ -1565,6 +1603,8 @@ impl EditorState {
     }
 
     pub fn undo(&mut self) {
+        self.text_edit_session = None;
+        self.pending_text_focus_clip_id = None;
         if let Some(prev) = self.history.undo().cloned() {
             self.manifest = prev;
             self.sync_inspector_fields();
@@ -1574,6 +1614,8 @@ impl EditorState {
     }
 
     pub fn redo(&mut self) {
+        self.text_edit_session = None;
+        self.pending_text_focus_clip_id = None;
         if let Some(next) = self.history.redo().cloned() {
             self.manifest = next;
             self.sync_inspector_fields();
@@ -1583,6 +1625,10 @@ impl EditorState {
     }
 
     pub fn select_single_clip(&mut self, clip_id: Option<String>) {
+        // Commit any active live text draft for the outgoing clip BEFORE switching selection
+        // so drafts never leak onto the newly selected clip.
+        self.commit_text_draft_if_active();
+        self.pending_text_focus_clip_id = None;
         self.selected_clip_ids.clear();
         if let Some(id) = clip_id {
             self.selected_clip_ids.push(id);
@@ -1602,9 +1648,182 @@ impl EditorState {
     }
 
     pub fn select_track(&mut self, track_id: Option<String>) {
+        self.commit_text_draft_if_active();
+        self.pending_text_focus_clip_id = None;
         self.selected_clip_ids.clear();
         self.selected_track_id = track_id;
         self.inspector_scroll_y = 0.0;
+    }
+
+    /// Reset contextual Text Properties panel to its default expanded/collapsed state.
+    pub fn reset_text_panel_defaults(&mut self) {
+        self.prop_text_collapsed = false;
+        self.prop_text_extras_expanded = false;
+        self.prop_transform_collapsed = true;
+        self.prop_transitions_collapsed = true;
+        self.prop_details_collapsed = true;
+        self.inspector_scroll_y = 0.0;
+        self.pending_inspector_scroll_top = true;
+    }
+
+    /// Reset contextual Shape Properties panel to its default expanded/collapsed state.
+    pub fn reset_shape_panel_defaults(&mut self) {
+        self.prop_shape_collapsed = false;
+        self.prop_transform_collapsed = true;
+        self.prop_details_collapsed = true;
+        self.inspector_scroll_y = 0.0;
+        self.pending_inspector_scroll_top = true;
+    }
+
+    /// Update a Text clip's content live during typing without pushing undo entries yet.
+    /// Captures the pre-edit baseline manifest on the first keystroke so Escape can revert
+    /// cleanly and Enter/blur commits exactly ONE undo step.
+    pub fn update_text_draft_live(&mut self, clip_id: &str, new_text: String) {
+        let same_session = self
+            .text_edit_session
+            .as_ref()
+            .is_some_and(|s| s.clip_id == clip_id);
+        if !same_session {
+            self.commit_text_draft_if_active();
+            let baseline_text = self
+                .manifest
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .and_then(|c| c.text.as_ref())
+                .map(|t| t.text.clone())
+                .unwrap_or_default();
+            self.text_edit_session = Some(TextEditSession {
+                clip_id: clip_id.to_string(),
+                baseline_manifest: self.manifest.clone(),
+                baseline_text,
+            });
+        }
+        if let Some(clip) = self.manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+            let td = clip
+                .text
+                .get_or_insert_with(crate::quick_add::default_quick_add_text_data);
+            td.text = new_text;
+        }
+    }
+
+    /// Flush any active live text draft session without touching direct edits.
+    /// Useful before other manifest-mutating actions so undo entries stay clean and distinct.
+    pub fn flush_pending_text_draft(&mut self) -> bool {
+        self.commit_text_draft_if_active()
+    }
+
+    fn commit_text_draft_if_active(&mut self) -> bool {
+        let Some(session) = self.text_edit_session.take() else {
+            return false;
+        };
+        let current_text = self
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == session.clip_id)
+            .and_then(|c| c.text.as_ref())
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        if current_text != session.baseline_text {
+            let next = self.manifest.clone();
+            self.commit_manifest(next);
+            true
+        } else {
+            self.manifest = session.baseline_manifest;
+            false
+        }
+    }
+
+    /// Commit any pending coalesced Text edit as ONE undo entry (called on Enter or blur).
+    /// Also handles direct `clip_text_edit` mutations where `update_text_draft_live` was bypassed.
+    pub fn commit_text_draft(&mut self) -> bool {
+        if self.text_edit_session.is_some() {
+            return self.commit_text_draft_if_active();
+        }
+        let Some(clip) = self.primary_selected_clip().cloned() else {
+            return false;
+        };
+        let is_text = clip.kind == TrackKind::Caption
+            || clip.text.is_some()
+            || clip.strip_type == Some(anakot_core::StripType::Text);
+        if !is_text {
+            return false;
+        }
+        let edited = self.clip_text_edit.text.clone();
+        let current = clip
+            .text
+            .as_ref()
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        if edited == current {
+            return false;
+        }
+        let mut next = self.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            let td = c
+                .text
+                .get_or_insert_with(crate::quick_add::default_quick_add_text_data);
+            td.text = edited;
+        }
+        self.commit_manifest(next);
+        true
+    }
+
+    /// Revert an active live Text edit session on Escape with zero undo entries.
+    pub fn cancel_text_draft(&mut self) -> bool {
+        if let Some(session) = self.text_edit_session.take() {
+            self.manifest = session.baseline_manifest;
+            self.clip_text_edit.set_text(&session.baseline_text);
+            true
+        } else {
+            if let Some(clip) = self.primary_selected_clip() {
+                let txt = clip
+                    .text
+                    .as_ref()
+                    .map(|t| t.text.clone())
+                    .unwrap_or_default();
+                self.clip_text_edit.set_text(txt);
+            }
+            false
+        }
+    }
+
+    /// Open the searchable Visual effect chooser for the currently selected eligible clip,
+    /// without mutating timeline history or changing clip selection.
+    pub fn open_effect_chooser_for_selected(&mut self) {
+        self.layout_cfg.show_inspector = true;
+        self.clip_tab = InspectorClipTab::Effect;
+        self.modifiers_collapsed = false;
+        self.add_modifier_is_audio = false;
+        self.show_add_modifier_menu = true;
+        self.add_modifier_scroll_y = 0.0;
+        self.modifier_search_edit.clear();
+        self.modifier_category_filter = None;
+        self.pending_modifier_search_focus = true;
+    }
+
+    /// Append one visual modifier by catalog key onto `clip_id`, committing 1 undo entry,
+    /// keeping selection unchanged, expanding modifiers on the Visual tab, and scheduling
+    /// inspector scroll-to-reveal for the new effect card.
+    pub fn append_visual_modifier_and_reveal(
+        &mut self,
+        clip_id: &str,
+        catalog_key: &str,
+    ) -> Option<String> {
+        let effect = VisualModifierEffect::from_catalog_key(catalog_key)?;
+        let mut next = self.manifest.clone();
+        let mod_id = add_visual_modifier(&mut next, clip_id, effect).ok()?;
+        self.commit_manifest(next);
+        self.clip_tab = InspectorClipTab::Effect;
+        self.modifiers_collapsed = false;
+        self.collapsed_modifiers.remove(&mod_id);
+        self.pending_effect_reveal = Some(mod_id.clone());
+        self.show_add_modifier_menu = false;
+        self.modifier_search_edit.clear();
+        self.add_modifier_scroll_y = 0.0;
+        self.show_toast(format!("Added effect: {catalog_key}"));
+        Some(mod_id)
     }
 
     pub fn selected_track(&self) -> Option<&Track> {
@@ -1731,6 +1950,36 @@ impl EditorState {
                 .map(|t| t.text.clone())
                 .unwrap_or_default();
             self.clip_text_edit.set_text(txt);
+            if let Some(td) = clip.text.as_ref() {
+                self.text_color_hex_edit.set_text(&td.color);
+                self.text_outline_color_hex_edit.set_text(
+                    td.outline
+                        .as_ref()
+                        .map(|o| o.color.as_str())
+                        .unwrap_or("#11111b"),
+                );
+                self.text_shadow_color_hex_edit.set_text(
+                    td.shadow
+                        .as_ref()
+                        .map(|s| s.color.as_str())
+                        .unwrap_or("#000000"),
+                );
+                self.text_box_color_hex_edit
+                    .set_text(td.box_color.as_deref().unwrap_or("#11111b"));
+            }
+            if let Some(sd) = clip.shape.as_ref() {
+                self.shape_fill_hex_edit.set_text(
+                    sd.fill
+                        .as_deref()
+                        .unwrap_or(anakot_core::DEFAULT_SHAPE_FILL),
+                );
+                self.shape_stroke_hex_edit.set_text(
+                    sd.stroke
+                        .as_ref()
+                        .map(|s| s.color.as_str())
+                        .unwrap_or(anakot_core::DEFAULT_SHAPE_STROKE_COLOR),
+                );
+            }
         }
     }
 
@@ -2149,213 +2398,24 @@ impl EditorState {
         self.show_toast(format!("Added track {track_name}"));
     }
 
-    /// Quick-add an After Effects-style Text layer clip on `track_id` at the playhead.
+    /// Quick-add a Text layer clip on `track_id` at the current playhead via `quick_add`.
     pub fn add_text_layer_on_track(&mut self, track_id: &str) {
-        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if track.locked {
-            self.show_toast("Track is locked — unlock to add text");
-            return;
-        }
-        let mut next = self.manifest.clone();
-        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, true);
-        let kind = next
-            .tracks
-            .iter()
-            .find(|t| t.id == dest_track)
-            .map(|t| t.kind)
-            .unwrap_or(TrackKind::Video);
-        let kind = if kind == TrackKind::Audio {
-            TrackKind::Caption
-        } else {
-            kind
-        };
-        let id = format!("clip-txt-{}", uuid::Uuid::new_v4().simple());
-        let mut clip = Clip::new(
-            id.clone(),
-            dest_track,
-            kind,
-            "Text Layer",
-            self.playhead_sec,
-            4.0,
-        );
-        clip.strip_type = Some(anakot_core::StripType::Text);
-        clip.text = Some(anakot_core::TextStripData {
-            text: "New Text Layer".to_string(),
-            size: 56.0,
-            color: "#ffffff".to_string(),
-            align: anakot_core::TextAlign::Center,
-            valign: Some(anakot_core::TextValign::Middle),
-            wrap_width: None,
-            outline: Some(anakot_core::TextOutline {
-                width: 2.0,
-                color: "#11111b".to_string(),
-            }),
-            shadow: Some(anakot_core::TextShadow {
-                dx: 0.0,
-                dy: 3.0,
-                blur: 8.0,
-                color: "#000000".to_string(),
-            }),
-            font_family: Some("Sans-Serif".to_string()),
-            bold: Some(true),
-            italic: Some(false),
-            box_enabled: Some(false),
-            box_color: None,
-            box_margin: None,
-        });
-        // Keep newly added text layers immediately visible at the playhead so
-        // users can see, style, and drag them with the Pointer (V) tool right away.
-        clip.intro_transition = None;
-        next.clips.push(clip);
-        self.commit_manifest(next);
-        self.select_single_clip(Some(id));
-        self.clip_tab = InspectorClipTab::Text;
-        self.show_toast("Added Text Layer at playhead");
+        crate::quick_add::add_text_layer(self, track_id);
     }
 
-    /// Quick-add an After Effects-style Shape / Motion layer clip on `track_id` at the playhead.
+    /// Quick-add a Shape layer clip on `track_id` at the current playhead via `quick_add`.
     pub fn add_shape_layer_on_track(&mut self, track_id: &str) {
-        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if track.locked {
-            self.show_toast("Track is locked — unlock to add shape");
-            return;
-        }
-        let mut next = self.manifest.clone();
-        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, false);
-        let id = format!("clip-shp-{}", uuid::Uuid::new_v4().simple());
-        let mut clip = Clip::new(
-            id.clone(),
-            dest_track,
-            TrackKind::Video,
-            "Shape Layer",
-            self.playhead_sec,
-            4.0,
-        );
-        clip.strip_type = Some(anakot_core::StripType::Motion);
-        clip.intro_transition = Some(anakot_core::Transition {
-            kind: TransitionKind::Fade,
-            placement: TransitionPlacement::Intro,
-            duration: 0.3,
-            easing: EasingType::EaseOut,
-            preset: Some(TransitionPreset::Fade),
-            linked: false,
-        });
-        next.clips.push(clip);
-        self.commit_manifest(next);
-        self.select_single_clip(Some(id));
-        self.clip_tab = InspectorClipTab::Effect;
-        self.show_toast("Added Shape Layer at playhead");
+        crate::quick_add::add_shape_layer(self, track_id);
     }
 
-    /// Quick-add an After Effects-style Effect / Adjustment layer clip on `track_id` at the playhead.
-    pub fn add_effect_layer_on_track(&mut self, track_id: &str) {
-        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if track.locked {
-            self.show_toast("Track is locked — unlock to add effect layer");
-            return;
-        }
-        let mut next = self.manifest.clone();
-        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, false);
-        let id = format!("clip-fx-{}", uuid::Uuid::new_v4().simple());
-        let mut clip = Clip::new(
-            id.clone(),
-            dest_track,
-            TrackKind::Video,
-            "Effect Layer",
-            self.playhead_sec,
-            4.0,
-        );
-        clip.strip_type = Some(anakot_core::StripType::Effect);
-        clip.effect = Some(anakot_core::StripEffect {
-            effect_type: anakot_core::EffectStripType::ColorMix,
-            power: Some(1.0),
-            angle: None,
-            transition: None,
-            blur: None,
-            speed: None,
-            input1: None,
-            input2: None,
-        });
-        clip.intro_transition = Some(anakot_core::Transition {
-            kind: TransitionKind::Fade,
-            placement: TransitionPlacement::Intro,
-            duration: 0.35,
-            easing: EasingType::EaseOut,
-            preset: Some(TransitionPreset::Fade),
-            linked: false,
-        });
-        next.clips.push(clip);
-        let _ = add_visual_modifier(
-            &mut next,
-            &id,
-            VisualModifierEffect::ColorCorrection {
-                exposure: 0.0,
-                brightness: 0.0,
-                contrast: 1.08,
-                saturation: 1.12,
-                temperature: 0.0,
-                tint: 0.0,
-                hue: 0.0,
-            },
-        );
-        self.commit_manifest(next);
-        self.select_single_clip(Some(id));
-        self.clip_tab = InspectorClipTab::Effect;
-        self.show_toast("Added Effect Layer — adjust in Visual tab");
+    /// Trigger the selection-first Effect quick-add action on `track_id` via `quick_add`.
+    pub fn trigger_effect_quick_add_on_track(&mut self, track_id: &str) {
+        crate::quick_add::trigger_effect_quick_add(self, track_id);
     }
 
-    /// Quick-add an Image layer clip directly onto `track_id` at the playhead from a chosen path.
-    #[allow(dead_code)]
-    pub fn add_image_layer_from_path(&mut self, track_id: &str, path: &Path) {
-        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if track.locked {
-            self.show_toast("Track is locked — unlock to add image");
-            return;
-        }
-        let root = self
-            .project_root
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
-        let Ok(meta) = import_media_files(&root, path, TrackKind::Video) else {
-            self.show_toast("Failed to import image");
-            return;
-        };
-        let mut next = self.manifest.clone();
-        let dur = meta.duration.max(4.0);
-        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, dur, false);
-        let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
-        let mut clip = Clip::new(
-            id.clone(),
-            dest_track,
-            TrackKind::Video,
-            meta.file_name.clone(),
-            self.playhead_sec,
-            dur,
-        );
-        clip.strip_type = Some(anakot_core::StripType::Image);
-        clip.source_path = Some(meta.relative_path.clone());
-        next.clips.push(clip);
-        self.media_bin.push(MediaBinItem {
-            name: meta.file_name.clone(),
-            kind: TrackKind::Video,
-            duration: meta.duration.max(4.0),
-            path: Some(meta.relative_path),
-            motion_scene: None,
-            folder_id: self.active_media_folder_id.clone(),
-            has_audio: false,
-            waveform_peaks: None,
-        });
-        self.commit_manifest(next);
-        self.select_single_clip(Some(id));
-        self.show_toast(format!("Added Image Layer: {}", meta.file_name));
+    /// Begin the Image quick-add dialog on `track_id`, capturing playhead & target row at click time.
+    pub fn begin_add_image_layer_on_track(&mut self, track_id: &str) {
+        crate::quick_add::begin_image_layer_dialog(self, track_id);
     }
 
     /// Toggle After Effects-style expandable keyframe property lanes beneath `track_id`.
@@ -2683,13 +2743,15 @@ impl EditorState {
         });
     }
 
-    /// Asynchronously import and add an Image layer clip onto `track_id`.
-    pub fn add_image_layer_async(&mut self, track_id: String, path: PathBuf) {
-        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
-            return;
-        };
-        if track.locked {
-            self.show_toast("Track is locked — unlock to add image");
+    /// Asynchronously import and add an Image layer clip onto `track_id` at the
+    /// playhead captured when the Image quick-add button was clicked.
+    pub fn add_image_layer_async(&mut self, track_id: String, playhead_sec: f64, path: PathBuf) {
+        if let Err(err) = crate::quick_add::validate_clicked_track(
+            &self.manifest,
+            &track_id,
+            crate::quick_add::PlacementLayerKind::Image,
+        ) {
+            self.show_toast(err.format_toast(crate::quick_add::PlacementLayerKind::Image));
             return;
         }
         let root = self
@@ -2703,7 +2765,11 @@ impl EditorState {
 
         std::thread::spawn(move || match import_media_files(&root, &path, TrackKind::Video) {
             Ok(meta) => {
-                let _ = tx.send(MediaImportOutcome::ImageLayer { track_id, meta });
+                let _ = tx.send(MediaImportOutcome::ImageLayer {
+                    track_id,
+                    playhead_sec,
+                    meta,
+                });
                 let _ = tx.send(MediaImportOutcome::Done {
                     imported: 0,
                     total: 1,

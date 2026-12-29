@@ -7,6 +7,7 @@ pub mod history;
 pub mod modifiers;
 pub mod motion_scene;
 pub mod project;
+pub mod shape;
 pub mod time;
 pub mod timeline_edit;
 pub mod timeline_snap;
@@ -46,6 +47,11 @@ pub use project::{
     StripModifier, StripModifierType, StripType, TemplateMeta, TextAlign, TextOutline, TextShadow,
     TextStripData, TextValign, ToolMode, Track, TrackKind, Transition, TransitionKind,
     TransitionPlacement, WipeTransition,
+};
+pub use shape::{
+    build_shape_motion_scene, shape_to_motion_scene, ShapeKind, ShapeStripData, ShapeStroke,
+    DEFAULT_SHAPE_CORNER_RADIUS, DEFAULT_SHAPE_FILL, DEFAULT_SHAPE_HEIGHT,
+    DEFAULT_SHAPE_STROKE_COLOR, DEFAULT_SHAPE_STROKE_WIDTH, DEFAULT_SHAPE_WIDTH,
 };
 pub use time::RationalTime;
 pub use timeline_edit::{

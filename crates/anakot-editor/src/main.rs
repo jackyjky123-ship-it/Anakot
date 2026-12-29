@@ -10,6 +10,7 @@ mod app;
 mod audio;
 mod branding;
 mod chat;
+mod quick_add;
 mod renderer;
 mod settings;
 mod state;
@@ -18,6 +19,7 @@ mod ui_header;
 mod ui_inspector;
 mod ui_mcp;
 mod ui_preview;
+mod ui_properties;
 mod ui_settings;
 mod ui_timeline;
 mod ui_updater;
@@ -1940,7 +1942,7 @@ mod tests {
         renderer.render_frame(&ctx, &target.view, &mut state, &mut m_drag, 1440.0, 900.0, 1.0);
         assert!(state.ruler_measure.is_some());
 
-        // Quick-add an Effect Layer and Text Layer directly from track header icons.
+        // Quick-add Effect (selection-first chooser) and Text Layer directly from track header icons.
         let fx_btn = renderer.hits.rect_of("track:add_effect:track-v2").unwrap();
         let mut m_rel = InputState::new();
         m_rel.mouse_pos = m_drag.mouse_pos;
@@ -1948,15 +1950,32 @@ mod tests {
         renderer.render_frame(&ctx, &target.view, &mut state, &mut m_rel, 1440.0, 900.0, 1.0);
 
         let clips_before = state.manifest.clips.len();
+        let mods_before = state
+            .primary_selected_clip()
+            .unwrap()
+            .visual_modifiers
+            .len();
         state.playhead_sec = 4.5;
         let mut click_fx = InputState::new();
         click_fx.mouse_pos = [fx_btn.x + 8.0, fx_btn.y + 8.0];
         click_fx.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_fx, 1440.0, 900.0, 1.0);
-        assert_eq!(state.manifest.clips.len(), clips_before + 1);
-        let added_fx = state.primary_selected_clip().unwrap();
-        assert_eq!(added_fx.strip_type, Some(anakot_core::StripType::Effect));
-        assert!(!added_fx.visual_modifiers.is_empty());
+        // Effect quick-add NEVER creates a fake Effect Layer clip; it opens the searchable chooser.
+        assert_eq!(state.manifest.clips.len(), clips_before);
+        assert!(state.show_add_modifier_menu);
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
+        // Render frame so chooser popover renders and focuses search input, then pick a modifier.
+        let mut pop_frame = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut pop_frame, 1440.0, 900.0, 1.0);
+        assert_eq!(pop_frame.focused_field.as_deref(), Some("popover:add_mod_search"));
+        let added_mod_id = state
+            .append_visual_modifier_and_reveal("clip-scene-1", "color_correction")
+            .expect("should append visual modifier onto eligible selected clip");
+        assert_eq!(state.manifest.clips.len(), clips_before);
+        let sel_after_fx = state.primary_selected_clip().unwrap();
+        assert_eq!(sel_after_fx.id, "clip-scene-1");
+        assert_eq!(sel_after_fx.visual_modifiers.len(), mods_before + 1);
+        assert!(sel_after_fx.visual_modifiers.iter().any(|m| m.id == added_mod_id));
 
         let txt_btn = renderer.hits.rect_of("track:add_text:track-v2").unwrap();
         state.playhead_sec = 6.0;
@@ -1964,10 +1983,13 @@ mod tests {
         click_txt.mouse_pos = [txt_btn.x + 8.0, txt_btn.y + 8.0];
         click_txt.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_txt, 1440.0, 900.0, 1.0);
-        assert_eq!(state.manifest.clips.len(), clips_before + 2);
+        assert_eq!(state.manifest.clips.len(), clips_before + 1);
         let added_txt = state.primary_selected_clip().unwrap();
         assert_eq!(added_txt.strip_type, Some(anakot_core::StripType::Text));
-        assert_eq!(state.clip_tab, state::InspectorClipTab::Text);
+        assert!((added_txt.duration - 4.0).abs() < 1e-6);
+        assert!(added_txt.intro_transition.is_none() && added_txt.outro_transition.is_none());
+        assert!(added_txt.fade_in.is_none() && added_txt.fade_out.is_none());
+        assert!(!state.prop_text_collapsed && state.prop_transform_collapsed);
 
         // Switch back to clip-scene-1 so the Visual tab + AE keyframe sub-lane + Ruler are all visible
         // in our verification snapshot PNG!
@@ -2380,10 +2402,17 @@ mod tests {
         assert!((redone.transform.x - expected_dx).abs() < 2.0);
         assert!((redone.transform.y - expected_dy).abs() < 2.0);
 
-        // 5. Keyframe Position (syncs X & Y), scrub to t=2.5s, drag on stage -> auto-keys BOTH X & Y!
-        state.clip_tab = state::InspectorClipTab::Effect;
+        // 5. Expand Transform in contextual Text panel, keyframe Position (syncs X & Y),
+        // scrub to t=2.5s, drag on stage -> auto-keys BOTH X & Y!
+        state.prop_transform_collapsed = false;
         let mut warm_fx = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_fx, 1440.0, 900.0, 1.0);
+        // Scroll down if Transform stopwatch is below initial viewport height.
+        if renderer.hits.rect_of("inspector:stopwatch:transform.x").is_none() {
+            state.inspector_scroll_y = 260.0;
+            let mut warm_fx2 = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_fx2, 1440.0, 900.0, 1.0);
+        }
         let sw_pos = renderer
             .hits
             .rect_of("inspector:stopwatch:transform.x")
@@ -2496,5 +2525,791 @@ mod tests {
             ui_timeline::resolve_drag_target_track_for_clip(&tracks, 60.0, 1, anakot_core::TrackKind::Video, false),
             None
         );
+    }
+
+    #[test]
+    fn slice_c_quick_add_track_header_visibility_placement_locked_hidden_and_undo() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // Ensure demo has Video, Caption, and Audio tracks visible in timeline headers.
+        let has_caption = state
+            .manifest
+            .tracks
+            .iter()
+            .any(|t| t.kind == anakot_core::TrackKind::Caption);
+        let caption_track_id = if has_caption {
+            state
+                .manifest
+                .tracks
+                .iter()
+                .find(|t| t.kind == anakot_core::TrackKind::Caption)
+                .unwrap()
+                .id
+                .clone()
+        } else {
+            let mut next = state.manifest.clone();
+            next.tracks.push(anakot_core::Track {
+                id: "track-t1".into(),
+                kind: anakot_core::TrackKind::Caption,
+                name: "T1".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: -1,
+                channel: Some(10),
+            });
+            state.commit_manifest(next);
+            "track-t1".to_string()
+        };
+        let audio_track_id = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|t| t.kind == anakot_core::TrackKind::Audio)
+            .expect("demo has an audio track")
+            .id
+            .clone();
+
+        // Give timeline plenty of height so Video, Caption, and Audio headers are all visible.
+        state.layout_cfg.timeline_height = 360.0;
+        let mut warm = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+
+        // 1. Track header icon visibility: Video = 4, Caption = Text only, Audio = none.
+        for key in [
+            "track:add_text:track-v2",
+            "track:add_shape:track-v2",
+            "track:add_effect:track-v2",
+            "track:add_image:track-v2",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "Video row must expose `{key}`"
+            );
+        }
+        assert!(
+            renderer
+                .hits
+                .rect_of(&format!("track:add_text:{caption_track_id}"))
+                .is_some(),
+            "Caption row must expose Text quick-add button"
+        );
+        for forbidden in [
+            format!("track:add_shape:{caption_track_id}"),
+            format!("track:add_effect:{caption_track_id}"),
+            format!("track:add_image:{caption_track_id}"),
+            format!("track:add_text:{audio_track_id}"),
+            format!("track:add_shape:{audio_track_id}"),
+            format!("track:add_effect:{audio_track_id}"),
+            format!("track:add_image:{audio_track_id}"),
+        ] {
+            assert!(
+                renderer.hits.rect_of(&forbidden).is_none(),
+                "unexpected quick-add button `{forbidden}`"
+            );
+        }
+
+        // 2. Locked track refuses Text, Shape, Effect, and Image with message & ZERO mutation.
+        let mut lock_m = state.manifest.clone();
+        lock_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v2")
+            .unwrap()
+            .locked = true;
+        state.commit_manifest(lock_m);
+        let locked_manifest_snapshot = state.manifest.clone();
+        let undo_before_locked = state.history.can_undo();
+
+        let mut warm2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm2, 1440.0, 900.0, 1.0);
+        for btn_key in [
+            "track:add_text:track-v2",
+            "track:add_shape:track-v2",
+            "track:add_effect:track-v2",
+            "track:add_image:track-v2",
+        ] {
+            let r = renderer.hits.rect_of(btn_key).unwrap();
+            let mut click = InputState::new();
+            click.mouse_pos = [r.x + 8.0, r.y + 8.0];
+            click.on_left_press();
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+            assert_eq!(state.manifest, locked_manifest_snapshot, "locked track `{btn_key}` mutated manifest");
+            let toast_msg = state.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
+            assert!(
+                toast_msg.to_ascii_lowercase().contains("locked"),
+                "locked track `{btn_key}` must explain refusal in toast, got `{toast_msg}`"
+            );
+            assert!(!state.has_background_watchers(), "locked track must not open Image file dialog");
+            assert!(!state.show_add_modifier_menu, "locked track must not open Effect chooser");
+        }
+        assert_eq!(state.history.can_undo(), undo_before_locked);
+
+        // Unlock track-v2 for placement tests.
+        let mut unlock_m = state.manifest.clone();
+        unlock_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v2")
+            .unwrap()
+            .locked = false;
+        state.commit_manifest(unlock_m);
+
+        // 3. Shape quick-add on occupied V2 at t=1.0s elevates above active base visual (or creates
+        //    overflow Video track), creates 4s Shape with zero transitions, names destination in toast,
+        //    scrolls inspector to top, and pushes exactly ONE undo entry.
+        state.playhead_sec = 1.0;
+        state.inspector_scroll_y = 180.0;
+        let clips_before = state.manifest.clips.len();
+        let tracks_before = state.manifest.tracks.len();
+        let mut warm3 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm3, 1440.0, 900.0, 1.0);
+        let shp_btn = renderer.hits.rect_of("track:add_shape:track-v2").unwrap();
+        let mut click_shp = InputState::new();
+        click_shp.mouse_pos = [shp_btn.x + 8.0, shp_btn.y + 8.0];
+        click_shp.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_shp, 1440.0, 900.0, 1.0);
+
+        assert_eq!(state.manifest.clips.len(), clips_before + 1);
+        let shape_clip = state.primary_selected_clip().unwrap().clone();
+        assert_eq!(shape_clip.strip_type, Some(anakot_core::StripType::Shape));
+        assert_eq!(shape_clip.kind, anakot_core::TrackKind::Video);
+        assert!(shape_clip.shape.is_some());
+        assert!((shape_clip.timeline_start - 1.0).abs() < 1e-6);
+        assert!((shape_clip.duration - 4.0).abs() < 1e-6);
+        assert!(shape_clip.intro_transition.is_none() && shape_clip.outro_transition.is_none());
+        assert!(shape_clip.fade_in.is_none() && shape_clip.fade_out.is_none());
+        assert_ne!(shape_clip.track_id, "track-v2");
+        let base_ch = anakot_core::channel_of_track(
+            state.manifest.tracks.iter().find(|t| t.id == "track-v2").unwrap(),
+            &state.manifest.tracks,
+        );
+        let dest_track = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|t| t.id == shape_clip.track_id)
+            .unwrap();
+        assert_eq!(dest_track.kind, anakot_core::TrackKind::Video);
+        assert!(
+            anakot_core::channel_of_track(dest_track, &state.manifest.tracks) > base_ch,
+            "Shape must be placed strictly above active base visual"
+        );
+        let toast = state
+            .toast
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+        assert!(
+            toast.contains(&dest_track.name) && toast.contains("occupied"),
+            "moved placement toast must name destination & reason, got `{toast}`"
+        );
+        assert!((state.inspector_scroll_y - 0.0).abs() < 1e-3);
+
+        // Single undo removes both clip AND overflow track cleanly.
+        state.undo();
+        assert_eq!(state.manifest.clips.len(), clips_before);
+        assert_eq!(state.manifest.tracks.len(), tracks_before);
+
+        // 4. Text on Caption stays Caption family (never crosses track families) + Hidden track warning.
+        let mut hide_cap = state.manifest.clone();
+        hide_cap
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == caption_track_id)
+            .unwrap()
+            .hidden = true;
+        state.commit_manifest(hide_cap);
+        state.playhead_sec = 2.0;
+        let mut warm4 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm4, 1440.0, 900.0, 1.0);
+        let cap_txt_btn = renderer
+            .hits
+            .rect_of(&format!("track:add_text:{caption_track_id}"))
+            .unwrap();
+        let mut click_cap = InputState::new();
+        click_cap.mouse_pos = [cap_txt_btn.x + 8.0, cap_txt_btn.y + 8.0];
+        click_cap.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_cap, 1440.0, 900.0, 1.0);
+        let cap_clip = state.primary_selected_clip().unwrap();
+        assert_eq!(cap_clip.track_id, caption_track_id);
+        assert_eq!(cap_clip.kind, anakot_core::TrackKind::Caption);
+        assert_eq!(cap_clip.strip_type, Some(anakot_core::StripType::Text));
+        let hidden_toast = state.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
+        assert!(
+            hidden_toast.to_ascii_lowercase().contains("hidden"),
+            "adding to a hidden track must warn in toast, got `{hidden_toast}`"
+        );
+    }
+
+    #[test]
+    fn slice_c_effect_quick_add_eligibility_chooser_append_and_reveal() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.layout_cfg.timeline_height = 340.0;
+
+        // 1. Ineligible: no selection on track-v2 -> explains why & mutates nothing.
+        state.select_single_clip(None);
+        let snap0 = state.manifest.clone();
+        let mut warm = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let fx_v2 = renderer.hits.rect_of("track:add_effect:track-v2").unwrap();
+        let mut click = InputState::new();
+        click.mouse_pos = [fx_v2.x + 8.0, fx_v2.y + 8.0];
+        click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+        assert!(!state.show_add_modifier_menu);
+        assert_eq!(state.manifest, snap0);
+        assert!(state
+            .toast
+            .as_ref()
+            .map(|(m, _)| m.as_str())
+            .unwrap_or("")
+            .contains("Select"));
+
+        // 2. Ineligible: Text clip selected on its own track -> refuses & mutates nothing.
+        state.playhead_sec = 7.0;
+        let txt_id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        let txt_track = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == txt_id)
+            .unwrap()
+            .track_id
+            .clone();
+        let snap_txt = state.manifest.clone();
+        assert!(!quick_add::trigger_effect_quick_add(&mut state, &txt_track));
+        assert!(!state.show_add_modifier_menu);
+        assert_eq!(state.manifest, snap_txt);
+        assert!(state
+            .toast
+            .as_ref()
+            .map(|(m, _)| m.as_str())
+            .unwrap_or("")
+            .contains("Text"));
+
+        // 3. Ineligible: Shape clip selected on its own track -> refuses & mutates nothing.
+        state.playhead_sec = 12.0;
+        let shp_id = quick_add::add_shape_layer(&mut state, "track-v2").unwrap();
+        let shp_track = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == shp_id)
+            .unwrap()
+            .track_id
+            .clone();
+        let snap_shp = state.manifest.clone();
+        assert!(!quick_add::trigger_effect_quick_add(&mut state, &shp_track));
+        assert!(!state.show_add_modifier_menu);
+        assert_eq!(state.manifest, snap_shp);
+        assert!(state
+            .toast
+            .as_ref()
+            .map(|(m, _)| m.as_str())
+            .unwrap_or("")
+            .contains("Shape"));
+
+        // 4. Ineligible: selected clip is on a DIFFERENT track than clicked row.
+        state.select_single_clip(Some("clip-scene-1".into()));
+        let other_video_track = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|t| t.kind == anakot_core::TrackKind::Video && t.id != "track-v2")
+            .unwrap()
+            .id
+            .clone();
+        assert!(!quick_add::trigger_effect_quick_add(&mut state, &other_video_track));
+        assert!(!state.show_add_modifier_menu);
+
+        // 5. Eligible: primary selected Motion clip on track-v2, even when modifiers were collapsed
+        //    and Info tab was active -> opens searchable chooser, appends 1 modifier, keeps selection,
+        //    switches to Visual tab, expands modifiers, and reveals/scrolls to the new effect card.
+        state.clip_tab = state::InspectorClipTab::Info;
+        state.modifiers_collapsed = true;
+        state.inspector_scroll_y = 0.0;
+        // Seed a few modifiers first so the newly appended card starts below the viewport fold.
+        for key in ["color_correction", "color_grading", "pixelate"] {
+            let _ = state.append_visual_modifier_and_reveal("clip-scene-1", key);
+        }
+        state.pending_effect_reveal = None;
+        state.clip_tab = state::InspectorClipTab::Info;
+        state.modifiers_collapsed = true;
+        state.inspector_scroll_y = 0.0;
+
+        let clips_before = state.manifest.clips.len();
+        let mods_before = state.primary_selected_clip().unwrap().visual_modifiers.len();
+        let mut warm2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm2, 1440.0, 900.0, 1.0);
+        let fx_btn = renderer.hits.rect_of("track:add_effect:track-v2").unwrap();
+        let mut click_fx = InputState::new();
+        click_fx.mouse_pos = [fx_btn.x + 8.0, fx_btn.y + 8.0];
+        click_fx.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_fx, 1440.0, 900.0, 1.0);
+        assert!(state.show_add_modifier_menu);
+        assert_eq!(state.manifest.clips.len(), clips_before);
+
+        // Render popover frame -> search box focuses and clicking an item appends 1 modifier + reveals.
+        let mut pop_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut pop_in, 1440.0, 900.0, 1.0);
+        assert_eq!(pop_in.focused_field.as_deref(), Some("popover:add_mod_search"));
+        let item_r = renderer
+            .hits
+            .rect_of("popover:add_mod_item:vignette")
+            .expect("searchable chooser must list visual modifiers");
+        let mut pick = InputState::new();
+        pick.mouse_pos = [item_r.x + 12.0, item_r.y + 10.0];
+        pick.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut pick, 1440.0, 900.0, 1.0);
+
+        assert!(!state.show_add_modifier_menu);
+        assert_eq!(state.manifest.clips.len(), clips_before);
+        assert_eq!(state.primary_selected_clip().unwrap().id, "clip-scene-1");
+        assert_eq!(
+            state.primary_selected_clip().unwrap().visual_modifiers.len(),
+            mods_before + 1
+        );
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
+        assert!(!state.modifiers_collapsed);
+        // Layout may consume `pending_effect_reveal` on the same frame or the next frame;
+        // render one extra settle frame if still pending, then verify scroll revealed the card.
+        if state.pending_effect_reveal.is_some() {
+            let mut reveal_in = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut reveal_in, 1440.0, 900.0, 1.0);
+        }
+        assert!(state.pending_effect_reveal.is_none());
+        assert!(
+            state.inspector_scroll_y > 0.0,
+            "revealing the appended effect card below the fold must scroll inspector down"
+        );
+
+        // Single undo removes the appended modifier.
+        state.undo();
+        assert_eq!(
+            state.primary_selected_clip().unwrap().visual_modifiers.len(),
+            mods_before
+        );
+    }
+
+    #[test]
+    fn slice_c_image_quick_add_capture_cancel_failure_revalidate_and_dedup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.project_root = Some(tmp.path().to_path_buf());
+        state.select_single_clip(Some("clip-scene-1".into()));
+        state.clip_tab = state::InspectorClipTab::Info;
+
+        // 1. Failure path (missing image file): zero history entries, selection & panel unchanged.
+        let snap_before_fail = state.manifest.clone();
+        let bin_before_fail = state.media_bin.len();
+        let failed = quick_add::add_image_layer_from_path_at(
+            &mut state,
+            "track-v2",
+            1.5,
+            &tmp.path().join("does-not-exist.png"),
+        );
+        assert!(failed.is_none());
+        assert_eq!(state.manifest, snap_before_fail);
+        assert_eq!(state.media_bin.len(), bin_before_fail);
+        assert_eq!(state.primary_selected_clip().unwrap().id, "clip-scene-1");
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Info);
+
+        // 2. Async import failure path via `add_image_layer_async` + `poll_background_events`:
+        //    zero history entries, zero clips added, selection & panel unchanged.
+        state.add_image_layer_async(
+            "track-v2".into(),
+            1.25,
+            tmp.path().join("also-missing.png"),
+        );
+        for _ in 0..50 {
+            state.poll_background_events();
+            if !state.media_importing {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert!(!state.media_importing);
+        assert_eq!(state.manifest, snap_before_fail);
+        assert_eq!(state.media_bin.len(), bin_before_fail);
+        assert_eq!(state.primary_selected_clip().unwrap().id, "clip-scene-1");
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Info);
+
+        // Write a real 16x16 PNG fixture for valid import tests.
+        let png_path = tmp.path().join("overlay_badge.png");
+        let rgba = vec![240u8; 16 * 16 * 4];
+        renderer::write_rgba8_png(&png_path, 16, 16, &rgba).unwrap();
+
+        // 3. Revalidate lock on completion: track locked after click -> zero mutation.
+        let mut lock_m = state.manifest.clone();
+        lock_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v2")
+            .unwrap()
+            .locked = true;
+        state.commit_manifest(lock_m);
+        let locked_snap = state.manifest.clone();
+        assert!(
+            quick_add::add_image_layer_from_path_at(&mut state, "track-v2", 1.25, &png_path)
+                .is_none()
+        );
+        assert_eq!(state.manifest, locked_snap);
+        // Unlock track-v2 again.
+        let mut unlock_m = state.manifest.clone();
+        unlock_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v2")
+            .unwrap()
+            .locked = false;
+        state.commit_manifest(unlock_m);
+
+        // 4. Valid import with playhead moved AFTER capture: places at captured playhead (1.25s),
+        //    elevates above active base visual on V2, adds asset to media bin ONCE, selects Image,
+        //    opens Visual tab at top, and commits 1 undo entry.
+        let captured_playhead = 1.25;
+        state.playhead_sec = 9.5; // user scrubbed elsewhere before dialog completed
+        state.inspector_scroll_y = 220.0;
+        let clips_before = state.manifest.clips.len();
+        let bin_before = state.media_bin.len();
+        let img_id = quick_add::add_image_layer_from_path_at(
+            &mut state,
+            "track-v2",
+            captured_playhead,
+            &png_path,
+        )
+        .expect("valid PNG import should succeed");
+        assert_eq!(state.manifest.clips.len(), clips_before + 1);
+        assert_eq!(state.media_bin.len(), bin_before + 1);
+        let img_clip = state.primary_selected_clip().unwrap().clone();
+        assert_eq!(img_clip.id, img_id);
+        assert_eq!(img_clip.strip_type, Some(anakot_core::StripType::Image));
+        assert!((img_clip.timeline_start - captured_playhead).abs() < 1e-6);
+        assert!((img_clip.duration - 4.0).abs() < 1e-6);
+        assert!(img_clip.intro_transition.is_none() && img_clip.outro_transition.is_none());
+        assert_ne!(img_clip.track_id, "track-v2");
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
+        assert!((state.inspector_scroll_y - 0.0).abs() < 1e-3);
+        assert!(state.pending_inspector_scroll_top);
+
+        // Completing a second image layer for the same project asset deduplicates the media bin entry.
+        let bin_after_first = state.media_bin.len();
+        let existing_rel = img_clip.source_path.clone().unwrap();
+        let existing_meta = anakot_core::MediaMetadata {
+            asset_path: tmp.path().join(&existing_rel).to_string_lossy().into_owned(),
+            file_name: img_clip.name.clone(),
+            relative_path: existing_rel.clone(),
+            kind: anakot_core::TrackKind::Video,
+            duration: 4.0,
+            width: Some(16),
+            height: Some(16),
+            fps: None,
+            video_codec: None,
+            audio_codec: None,
+            has_audio: false,
+            has_video: true,
+            waveform_peaks: None,
+        };
+        let img_id_2 = quick_add::complete_image_layer_import(&mut state, "track-v2", 6.0, existing_meta)
+            .expect("second placement of same image asset should still add a new clip");
+        assert_ne!(img_id_2, img_id);
+        assert_eq!(
+            state.media_bin.len(),
+            bin_after_first,
+            "same image asset must be added to media bin only once"
+        );
+
+        // Undo removes second image clip cleanly in 1 step.
+        state.undo();
+        assert!(!state.manifest.clips.iter().any(|c| c.id == img_id_2));
+        assert!(state.manifest.clips.iter().any(|c| c.id == img_id));
+    }
+
+    #[test]
+    fn slice_c_contextual_properties_text_live_draft_shape_controls_and_drag_coalescing() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // 1. Add Text layer -> Contextual Text panel (NO tabs, NO Apply button, content focused).
+        state.playhead_sec = 1.0;
+        let txt1_id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        // Attach a legacy visual modifier on the Text clip to confirm the panel hides it yet preserves data.
+        let mut with_legacy_mod = state.manifest.clone();
+        let legacy_mod_id = anakot_core::add_visual_modifier(
+            &mut with_legacy_mod,
+            &txt1_id,
+            anakot_core::VisualModifierEffect::from_catalog_key("color_correction").unwrap(),
+        )
+        .unwrap();
+        state.commit_manifest(with_legacy_mod);
+        state.pending_text_focus_clip_id = Some(txt1_id.clone());
+
+        let mut focus_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut focus_in, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            focus_in.focused_field.as_deref(),
+            Some("inspector:clip_text_input"),
+            "new Text clip must focus content field"
+        );
+        assert!(
+            renderer.hits.rect_of("inspector:clip_tab:0").is_none(),
+            "Text contextual panel must have NO Visual/Playback/Info tabs"
+        );
+        assert!(
+            renderer.hits.rect_of("inspector:add_visual_modifier").is_none(),
+            "inert Text modifier stack must be hidden"
+        );
+        assert!(renderer.hits.rect_of("inspector:prop_text_toggle").is_some());
+        assert!(renderer.hits.rect_of("inspector:transform_toggle").is_some());
+        assert!(renderer.hits.rect_of("inspector:transitions_toggle").is_some());
+        assert!(renderer.hits.rect_of("inspector:prop_details_toggle").is_some());
+
+        // 2. Live typing -> Escape reverts with 0 undo entries.
+        let orig_text = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == txt1_id)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .text
+            .clone();
+        let mut type_in = InputState::new();
+        type_in.focus("inspector:clip_text_input");
+        type_in.keys_pressed.push(anakot_ui::KeyAction::Character("A".into()));
+        type_in.keys_pressed.push(anakot_ui::KeyAction::Character("B".into()));
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut type_in, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap().text.as_ref().unwrap().text,
+            "AB",
+            "typing updates Text clip live without Apply button"
+        );
+        let mut esc_in = InputState::new();
+        esc_in.focus("inspector:clip_text_input");
+        esc_in.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut esc_in, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap().text.as_ref().unwrap().text,
+            orig_text,
+            "Escape must revert live draft"
+        );
+
+        // 3. Multi-character live typing + Enter commits ONE undo entry.
+        state.clip_text_edit.set_text("");
+        for ch in ["H", "e", "l", "l", "o"] {
+            let mut k = InputState::new();
+            k.focus("inspector:clip_text_input");
+            k.keys_pressed.push(anakot_ui::KeyAction::Character(ch.into()));
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut k, 1440.0, 900.0, 1.0);
+        }
+        let mut enter_in = InputState::new();
+        enter_in.focus("inspector:clip_text_input");
+        enter_in.keys_pressed.push(anakot_ui::KeyAction::Enter);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut enter_in, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap().text.as_ref().unwrap().text,
+            "Hello"
+        );
+        state.undo();
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap().text.as_ref().unwrap().text,
+            orig_text,
+            "single undo must revert entire coalesced text edit"
+        );
+        state.redo();
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap().text.as_ref().unwrap().text,
+            "Hello"
+        );
+
+        // 4. Selection switch syncs draft and never leaks previous clip's draft; legacy modifier preserved!
+        state.playhead_sec = 6.0;
+        let txt2_id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        state.update_text_draft_live(&txt2_id, "Second Clip Draft".into());
+        state.clip_text_edit.set_text("Second Clip Draft");
+        state.select_single_clip(Some(txt1_id.clone()));
+        assert_eq!(state.clip_text_edit.text, "Hello");
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == txt2_id).unwrap().text.as_ref().unwrap().text,
+            "Second Clip Draft"
+        );
+        let txt1 = state.manifest.clips.iter().find(|c| c.id == txt1_id).unwrap();
+        assert!(
+            txt1.visual_modifiers.iter().any(|m| m.id == legacy_mod_id),
+            "existing modifier data on Text clip must be preserved when hidden"
+        );
+
+        // 5. Shape contextual panel: NO tabs, NO Effects/Transitions, NO keyframes on shape params,
+        //    Radius shown for RoundedRectangle & hidden for Rectangle/Ellipse, single-commit slider drag.
+        state.playhead_sec = 1.0;
+        let shp_id = quick_add::add_shape_layer(&mut state, "track-v2").unwrap();
+        let mut shp_warm = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut shp_warm, 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:clip_tab:0").is_none());
+        assert!(renderer.hits.rect_of("inspector:transitions_toggle").is_none());
+        assert!(renderer.hits.rect_of("inspector:add_visual_modifier").is_none());
+        assert!(renderer.hits.rect_of("inspector:prop_shape_toggle").is_some());
+        assert!(renderer.hits.rect_of("inspector:shape_kind:0").is_some());
+        assert!(renderer.hits.rect_of("inspector:shape_kind:1").is_some());
+        assert!(renderer.hits.rect_of("inspector:shape_kind:2").is_some());
+        assert!(renderer.hits.rect_of("inspector:slider:ShapeCornerRadius").is_some());
+
+        // Drag Corner Radius slider across multiple frames -> commits ONCE on release!
+        let orig_radius = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == shp_id)
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .corner_radius;
+        let rad_sl = renderer
+            .hits
+            .rect_of("inspector:slider:ShapeCornerRadius")
+            .unwrap();
+        let mut press_sl = InputState::new();
+        press_sl.mouse_pos = [rad_sl.x + rad_sl.w * 0.5, rad_sl.y + rad_sl.h * 0.5];
+        press_sl.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut press_sl, 1440.0, 900.0, 1.0);
+        for frac in [0.65_f32, 0.80, 0.90] {
+            let mut drag_sl = InputState::new();
+            drag_sl.mouse_pos = [rad_sl.x + rad_sl.w * frac, rad_sl.y + rad_sl.h * 0.5];
+            drag_sl.mouse_down = true;
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut drag_sl, 1440.0, 900.0, 1.0);
+        }
+        let mut rel_sl = InputState::new();
+        rel_sl.mouse_pos = [rad_sl.x + rad_sl.w * 0.90, rad_sl.y + rad_sl.h * 0.5];
+        rel_sl.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut rel_sl, 1440.0, 900.0, 1.0);
+        let dragged_radius = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == shp_id)
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .corner_radius;
+        assert!((dragged_radius - orig_radius).abs() > 10.0);
+        state.undo();
+        let undone_radius = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.id == shp_id)
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .corner_radius;
+        assert!(
+            (undone_radius - orig_radius).abs() < 1e-3,
+            "multi-frame slider drag must coalesce into a single undo entry"
+        );
+
+        // Switching shape kind to Ellipse hides Corner Radius control.
+        let ell_btn = renderer.hits.rect_of("inspector:shape_kind:2").unwrap();
+        let mut click_ell = InputState::new();
+        click_ell.mouse_pos = [ell_btn.x + 8.0, ell_btn.y + 8.0];
+        click_ell.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_ell, 1440.0, 900.0, 1.0);
+        let mut after_ell = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut after_ell, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.manifest.clips.iter().find(|c| c.id == shp_id).unwrap().shape.as_ref().unwrap().kind,
+            anakot_core::ShapeKind::Ellipse
+        );
+        assert!(
+            renderer.hits.rect_of("inspector:slider:ShapeCornerRadius").is_none(),
+            "Corner Radius must only show for RoundedRectangle"
+        );
+    }
+
+    #[test]
+    fn slice_c_ui_snapshots_at_210_316_420_widths_and_stage_shape() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let out_dir = std::env::var("ANAKOT_SLICE_C_SNAPSHOT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| tmp.path().to_path_buf());
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // 1. Contextual Text Inspector snapshots at 210px, 316px, and 420px.
+        let mut text_state = EditorState::new_demo(false);
+        text_state.playhead_sec = 1.0;
+        let txt_id = quick_add::add_text_layer(&mut text_state, "track-v2").unwrap();
+        text_state.update_text_draft_live(&txt_id, "Contextual Properties".into());
+        text_state.clip_text_edit.set_text("Contextual Properties");
+        text_state.commit_text_draft();
+        text_state.prop_text_extras_expanded = true;
+
+        for width in [210.0_f32, 316.0, 420.0] {
+            text_state.layout_cfg.inspector_width = width;
+            text_state.inspector_scroll_y = 0.0;
+            let mut inp = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut text_state, &mut inp, 1440.0, 900.0, 1.0);
+            let mut inp2 = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut text_state, &mut inp2, 1440.0, 900.0, 1.0);
+            let rgba = ctx.readback_rgba8(&target).unwrap();
+            let path = out_dir.join(format!("slice_c_text_inspector_{}px.png", width as u32));
+            renderer::write_rgba8_png(&path, 1440, 900, &rgba).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.len() > 2000 && bytes[0..8] == [137, 80, 78, 71, 13, 10, 26, 10]);
+        }
+
+        // 2. Contextual Shape Inspector snapshots at 210px, 316px, and 420px with Shape rendered on stage.
+        let mut shape_state = EditorState::new_demo(false);
+        shape_state.playhead_sec = 1.0;
+        let shp_id = quick_add::add_shape_layer(&mut shape_state, "track-v2").unwrap();
+        let mut next = shape_state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == shp_id) {
+            if let Some(s) = c.shape.as_mut() {
+                s.fill = Some("#3584e4".into());
+                s.stroke = Some(anakot_core::ShapeStroke::new("#f9e2af", 6.0));
+                s.width = 560.0;
+                s.height = 300.0;
+                s.corner_radius = 28.0;
+            }
+        }
+        shape_state.commit_manifest(next);
+
+        for width in [210.0_f32, 316.0, 420.0] {
+            shape_state.layout_cfg.inspector_width = width;
+            shape_state.inspector_scroll_y = 0.0;
+            let mut inp = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut shape_state, &mut inp, 1440.0, 900.0, 1.0);
+            let mut inp2 = InputState::new();
+            renderer.render_frame(&ctx, &target.view, &mut shape_state, &mut inp2, 1440.0, 900.0, 1.0);
+            let rgba = ctx.readback_rgba8(&target).unwrap();
+            let path = out_dir.join(format!("slice_c_shape_inspector_{}px.png", width as u32));
+            renderer::write_rgba8_png(&path, 1440, 900, &rgba).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.len() > 2000 && bytes[0..8] == [137, 80, 78, 71, 13, 10, 26, 10]);
+        }
     }
 }

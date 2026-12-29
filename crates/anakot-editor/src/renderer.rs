@@ -588,6 +588,24 @@ impl StudioRenderer {
             });
         }
 
+        // Pass A2: Composite active visible Shape overlays above the active base visual
+        // (or all active visible Shapes when no base visual is active) in ascending
+        // channel order with `clear_background = false`. Text overlays remain in Pass E.
+        let base_visual_channel = active_base_visual_channel(
+            &state.manifest,
+            &state.motion_scenes,
+            state.playhead_sec,
+        );
+        render_shape_overlays(
+            ctx,
+            &mut encoder,
+            &self.stage_target,
+            &mut self.compositor,
+            &state.manifest,
+            state.playhead_sec,
+            base_visual_channel,
+        );
+
         // Pass B: Base UI chrome & panels
         self.ui_base
             .render(ctx, &mut encoder, target_view, Some(theme::clear_color()));
@@ -1013,4 +1031,429 @@ pub fn write_rgba8_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res
         .write_image_data(rgba)
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Resolve the channel of the active highest-channel visible base visual
+/// (`MotionScene` or `Movie`/`Image`) at `playhead_sec`, matching
+/// `EditorState::active_stage_visual()` and excluding `StripType::Shape`.
+fn active_base_visual_channel(
+    manifest: &anakot_core::ProjectManifest,
+    motion_scenes: &std::collections::BTreeMap<String, anakot_core::MotionScene>,
+    playhead_sec: f64,
+) -> Option<i32> {
+    let mut best_channel: Option<i32> = None;
+    for clip in &manifest.clips {
+        if clip.kind != anakot_core::TrackKind::Video || clip.muted == Some(true) {
+            continue;
+        }
+        if playhead_sec < clip.timeline_start || playhead_sec > clip.timeline_end() {
+            continue;
+        }
+        let st = clip
+            .strip_type
+            .unwrap_or_else(|| anakot_core::infer_strip_type(clip));
+        if matches!(
+            st,
+            anakot_core::StripType::Shape
+                | anakot_core::StripType::Text
+                | anakot_core::StripType::Sound
+        ) {
+            continue;
+        }
+        let Some(track) = manifest.tracks.iter().find(|tr| tr.id == clip.track_id) else {
+            continue;
+        };
+        if track.hidden || track.muted {
+            continue;
+        }
+        let has_scene = clip
+            .motion_path()
+            .is_some_and(|p| motion_scenes.contains_key(p));
+        let has_media = clip
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_scene && !has_media {
+            continue;
+        }
+        let ch = anakot_core::channel_of_track(track, &manifest.tracks);
+        best_channel = Some(best_channel.map_or(ch, |prev| prev.max(ch)));
+    }
+    best_channel
+}
+
+/// Collect active visible `StripType::Shape` clips at `playhead_sec` whose
+/// channel sits above `base_visual_channel` (or all active visible Shapes when
+/// `base_visual_channel` is `None`), sorted in ascending channel order so
+/// higher-channel shapes draw later / on top.
+fn active_shape_overlays<'a>(
+    manifest: &'a anakot_core::ProjectManifest,
+    playhead_sec: f64,
+    base_visual_channel: Option<i32>,
+) -> Vec<(i32, &'a anakot_core::Clip)> {
+    let mut shapes: Vec<(i32, &'a anakot_core::Clip)> = manifest
+        .clips
+        .iter()
+        .filter(|clip| {
+            clip.muted != Some(true)
+                && playhead_sec >= clip.timeline_start
+                && playhead_sec <= clip.timeline_end()
+                && clip.shape.is_some()
+                && clip
+                    .strip_type
+                    .unwrap_or_else(|| anakot_core::infer_strip_type(clip))
+                    == anakot_core::StripType::Shape
+        })
+        .filter_map(|clip| {
+            let track = manifest.tracks.iter().find(|tr| tr.id == clip.track_id)?;
+            if track.hidden || track.muted {
+                return None;
+            }
+            let ch = anakot_core::channel_of_track(track, &manifest.tracks);
+            if base_visual_channel.is_some_and(|base_ch| ch <= base_ch) {
+                return None;
+            }
+            Some((ch, clip))
+        })
+        .collect();
+    shapes.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.timeline_start.total_cmp(&b.1.timeline_start))
+            .then_with(|| a.1.id.cmp(&b.1.id))
+    });
+    shapes
+}
+
+/// Render all eligible active Shape overlays into `target` using the shared
+/// transient `anakot_core::build_shape_motion_scene` helper with
+/// `clear_background = false`.
+///
+/// Submits `encoder` before each shape pass so `StageCompositor`'s shared uniform
+/// and storage buffers (`globals_buffer` / `layers_buffer`) are never clobbered
+/// across consecutive `StageCompositor` passes (e.g. base visual -> shape 1 -> shape 2).
+fn render_shape_overlays(
+    ctx: &GpuContext,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &OffscreenTarget,
+    compositor: &mut StageCompositor,
+    manifest: &anakot_core::ProjectManifest,
+    playhead_sec: f64,
+    base_visual_channel: Option<i32>,
+) {
+    let shapes = active_shape_overlays(manifest, playhead_sec, base_visual_channel);
+    for (_, clip) in shapes {
+        let local_t = (playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
+        if let Some(scene) = anakot_core::build_shape_motion_scene(
+            clip,
+            local_t,
+            manifest.width,
+            manifest.height,
+            manifest.fps,
+        ) {
+            let prev = std::mem::replace(
+                encoder,
+                ctx.device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("anakot-studio-shape-pass"),
+                    }),
+            );
+            ctx.queue().submit(Some(prev.finish()));
+
+            compositor.render_scene_with_transform_preset_and_modifiers(
+                ctx,
+                encoder,
+                target,
+                &scene,
+                0.0,
+                [0.0, 0.0],
+                [1.0, 1.0],
+                1.0,
+                None,
+                &[],
+                false,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anakot_core::{
+        BlendMode, Clip, ColorRgba, LayerKind, MotionLayer, MotionScene, ProjectManifest,
+        ShapeKind, ShapeStripData, ShapeStroke, StripType, Track, TrackKind,
+    };
+    use std::collections::BTreeMap;
+
+    fn test_manifest(width: u32, height: u32) -> ProjectManifest {
+        let mut m = anakot_core::create_demo_project().manifest;
+        m.name = "Shape Preview Test".into();
+        m.width = width;
+        m.height = height;
+        m.fps = 30.0;
+        m.clips.clear();
+        m.tracks = vec![
+            Track {
+                id: "track-v3".into(),
+                kind: TrackKind::Video,
+                name: "V3".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 0,
+                channel: Some(3),
+            },
+            Track {
+                id: "track-v2".into(),
+                kind: TrackKind::Video,
+                name: "V2".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 1,
+                channel: Some(2),
+            },
+            Track {
+                id: "track-v1".into(),
+                kind: TrackKind::Video,
+                name: "V1".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 2,
+                channel: Some(1),
+            },
+        ];
+        m
+    }
+
+    fn px_at(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * width + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    fn make_shape_clip(
+        id: &str,
+        track_id: &str,
+        kind: ShapeKind,
+        w: f32,
+        h: f32,
+        fill: Option<&str>,
+        stroke: Option<ShapeStroke>,
+    ) -> Clip {
+        let mut c = Clip::new(id, track_id, TrackKind::Video, id, 0.0, 4.0);
+        c.strip_type = Some(StripType::Shape);
+        c.shape = Some(ShapeStripData {
+            kind,
+            width: w,
+            height: h,
+            corner_radius: 16.0,
+            fill: fill.map(str::to_string),
+            stroke,
+        });
+        c
+    }
+
+    #[test]
+    fn preview_shape_overlays_render_standalone_composited_and_channel_ordered() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let w = 160u32;
+        let h = 90u32;
+        let target = ctx.create_offscreen_target(w, h);
+        let mut compositor = StageCompositor::new(&ctx, target.format);
+
+        // 1. Standalone shapes-only (stage cleared first, then RoundedRectangle + stroke-only Ellipse).
+        let mut manifest = test_manifest(w, h);
+        let mut red_box = make_shape_clip(
+            "shape-red",
+            "track-v1",
+            ShapeKind::RoundedRectangle,
+            60.0,
+            40.0,
+            Some("#e02020"),
+            None,
+        );
+        red_box.transform.x = -35.0;
+
+        let mut stroke_ellipse = make_shape_clip(
+            "shape-ring",
+            "track-v2",
+            ShapeKind::Ellipse,
+            60.0,
+            36.0,
+            None,
+            Some(ShapeStroke::new("#20e020", 6.0)),
+        );
+        stroke_ellipse.transform.x = 35.0;
+
+        manifest.clips = vec![red_box, stroke_ellipse];
+        let scenes = BTreeMap::new();
+        let base_ch = active_base_visual_channel(&manifest, &scenes, 1.0);
+        assert_eq!(base_ch, None, "shapes-only timeline has no base visual");
+
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("test-shapes-only"),
+            });
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("stage-empty-clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0667,
+                            g: 0.0667,
+                            b: 0.1059,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+        render_shape_overlays(&ctx, &mut encoder, &target, &mut compositor, &manifest, 1.0, base_ch);
+        ctx.queue().submit(Some(encoder.finish()));
+        let rgba = ctx.readback_rgba8(&target).unwrap();
+
+        // Corner stays dark stage clear color.
+        let corner = px_at(&rgba, w as usize, 4, 4);
+        assert!(corner[0] < 35 && corner[1] < 35 && corner[2] < 45, "corner={corner:?}");
+        // Left shape center (80 - 35 = 45, 45) is bright red.
+        let left_c = px_at(&rgba, w as usize, 45, 45);
+        assert!(left_c[0] > 200 && left_c[1] < 60 && left_c[3] > 240, "left={left_c:?}");
+        // Right stroke-only ellipse interior (80 + 35 = 115, 45) remains dark background,
+        // while top edge of ellipse (115, 45 - 16 = 29) renders bright green stroke!
+        let ring_interior = px_at(&rgba, w as usize, 115, 45);
+        let ring_edge = px_at(&rgba, w as usize, 115, 29);
+        assert!(
+            ring_interior[1] < 45,
+            "stroke-only ellipse interior must stay transparent, got {ring_interior:?}"
+        );
+        assert!(
+            ring_edge[1] > 180 && ring_edge[0] < 60,
+            "stroke-only ellipse ring must render visible green stroke, got {ring_edge:?}"
+        );
+
+        // 2. Composited over a solid green MotionScene base visual on V1 + higher-channel
+        //    shape ordering (V2 red under V3 blue) + hidden track skip.
+        let mut manifest2 = test_manifest(w, h);
+        let base_scene = MotionScene {
+            version: "1.0".into(),
+            id: Some("base-green".into()),
+            name: None,
+            width: w,
+            height: h,
+            fps: 30.0,
+            duration: 4.0,
+            background: ColorRgba::from_hex("#10b020").unwrap(),
+            layers: vec![MotionLayer {
+                id: "bg".into(),
+                name: None,
+                kind: LayerKind::Rect,
+                start_time: 0.0,
+                end_time: None,
+                x: 0.0,
+                y: 0.0,
+                width: w as f64,
+                height: h as f64,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                opacity: 1.0,
+                corner_radius: 0.0,
+                fill: Some(ColorRgba::from_hex("#10b020").unwrap()),
+                stroke: None,
+                gradient: None,
+                text: None,
+                image_path: None,
+                shader: None,
+                blend_mode: BlendMode::Normal,
+                keyframes: BTreeMap::new(),
+            }],
+        };
+        let mut scenes2 = BTreeMap::new();
+        scenes2.insert("motion/base.motion.json".to_string(), base_scene.clone());
+
+        let mut base_clip = Clip::new("base", "track-v1", TrackKind::Video, "Base", 0.0, 4.0);
+        base_clip.strip_type = Some(StripType::Motion);
+        base_clip.motion_scene = Some("motion/base.motion.json".into());
+
+        // Put V3 BEFORE V2 in `manifest.clips` to prove sorting is by ascending channel!
+        let top_blue = make_shape_clip(
+            "shape-blue-v3",
+            "track-v3",
+            ShapeKind::Rectangle,
+            40.0,
+            40.0,
+            Some("#2040f0"),
+            None,
+        );
+        let mid_red = make_shape_clip(
+            "shape-red-v2",
+            "track-v2",
+            ShapeKind::Rectangle,
+            80.0,
+            60.0,
+            Some("#f02020"),
+            None,
+        );
+        manifest2.clips = vec![base_clip, top_blue, mid_red];
+
+        let base_ch2 = active_base_visual_channel(&manifest2, &scenes2, 1.0);
+        assert_eq!(base_ch2, Some(1));
+
+        let mut enc2 = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("test-composited-shapes"),
+            });
+        compositor.render_scene_with_transform_preset_and_modifiers(
+            &ctx,
+            &mut enc2,
+            &target,
+            &base_scene,
+            1.0,
+            [0.0, 0.0],
+            [1.0, 1.0],
+            1.0,
+            None,
+            &[],
+            true,
+        );
+        render_shape_overlays(&ctx, &mut enc2, &target, &mut compositor, &manifest2, 1.0, base_ch2);
+        ctx.queue().submit(Some(enc2.finish()));
+        let rgba2 = ctx.readback_rgba8(&target).unwrap();
+
+        // Outside shapes (10, 10): green base visual intact!
+        let bg_px = px_at(&rgba2, w as usize, 10, 10);
+        assert!(bg_px[1] > 150 && bg_px[0] < 40 && bg_px[2] < 50, "bg={bg_px:?}");
+        // Inside V2 red rect, outside V3 blue rect (50, 45): red!
+        let mid_px = px_at(&rgba2, w as usize, 50, 45);
+        assert!(mid_px[0] > 200 && mid_px[1] < 50 && mid_px[2] < 50, "mid={mid_px:?}");
+        // Center overlap (80, 45): V3 blue wins over V2 red!
+        let top_px = px_at(&rgba2, w as usize, 80, 45);
+        assert!(top_px[2] > 200 && top_px[0] < 60 && top_px[1] < 90, "top={top_px:?}");
+
+        // 3. Hiding V3 removes top blue shape; center becomes V2 red!
+        manifest2
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-v3")
+            .unwrap()
+            .hidden = true;
+        let visible_shapes = active_shape_overlays(&manifest2, 1.0, base_ch2);
+        assert_eq!(visible_shapes.len(), 1);
+        assert_eq!(visible_shapes[0].1.id, "shape-red-v2");
+    }
 }

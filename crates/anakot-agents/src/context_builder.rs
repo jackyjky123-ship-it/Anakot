@@ -53,6 +53,7 @@ fn strip_type_label(strip_type: StripType) -> &'static str {
         StripType::Image => "image",
         StripType::Sound => "sound",
         StripType::Text => "text",
+        StripType::Shape => "shape",
         StripType::Color => "color",
         StripType::Adjustment => "adjustment",
         StripType::Effect => "effect",

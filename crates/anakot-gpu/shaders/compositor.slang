@@ -62,6 +62,15 @@ float sd_rounded_box(float2 p, float2 b, float r) {
     return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0, 0.0))) - rad;
 }
 
+float4 composite_stroke(float4 fill_col, float4 stroke_col, float stroke_cov) {
+    float sa = clamp(stroke_cov, 0.0, 1.0) * stroke_col.a;
+    float out_a = sa + fill_col.a * (1.0 - sa);
+    float3 out_rgb = (out_a > 1e-5)
+        ? (stroke_col.rgb * sa + fill_col.rgb * fill_col.a * (1.0 - sa)) / out_a
+        : float3(0.0, 0.0, 0.0);
+    return float4(out_rgb, out_a);
+}
+
 [shader("vertex")]
 VsOut vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     StageLayer layer = layers[iid];
@@ -115,8 +124,8 @@ float4 fs_main(VsOut input) : SV_Target {
         mask = 1.0 - smoothstep(-aa, aa, d);
         if (border_w > 0.01) {
             float inner = 1.0 - smoothstep(-aa, aa, d + border_w);
-            float ring = clamp(mask - inner, 0.0, 1.0);
-            col.rgb = lerp(col.rgb, layer.color_b.rgb, ring * layer.color_b.a);
+            float stroke_cov = clamp(1.0 - inner, 0.0, 1.0);
+            col = composite_stroke(col, layer.color_b, stroke_cov);
         }
     } else {
         float d = sd_rounded_box(rel, half_size, corner_r);
@@ -161,8 +170,8 @@ float4 fs_main(VsOut input) : SV_Target {
         } else if (border_w > 0.01) {
             // 0: RoundedRect with stroke
             float inner = 1.0 - smoothstep(-aa, aa, d + border_w);
-            float ring = clamp(mask - inner, 0.0, 1.0);
-            col.rgb = lerp(col.rgb, layer.color_b.rgb, ring * layer.color_b.a);
+            float stroke_cov = clamp(1.0 - inner, 0.0, 1.0);
+            col = composite_stroke(col, layer.color_b, stroke_cov);
         }
     }
 

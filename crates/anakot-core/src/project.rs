@@ -2,6 +2,7 @@
 //! markers, media metadata, and export contracts.
 
 use crate::modifiers::{AudioModifier, ClipTransitions, TransitionPreset, VisualModifier};
+use crate::shape::ShapeStripData;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -106,6 +107,7 @@ pub enum StripType {
     Image,
     Sound,
     Text,
+    Shape,
     Color,
     Adjustment,
     Effect,
@@ -768,6 +770,8 @@ pub struct Clip {
     pub effect: Option<StripEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextStripData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeStripData>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -866,6 +870,7 @@ impl Clip {
             color_tag: None,
             effect: None,
             text: None,
+            shape: None,
             modifiers: None,
             filter: None,
             flip_x: None,
@@ -981,6 +986,9 @@ fn has_image_extension(source_path: Option<&str>) -> bool {
 
 /// Infer the default `StripType` when `clip.strip_type` is omitted.
 pub fn infer_strip_type(clip: &Clip) -> StripType {
+    if clip.shape.is_some() {
+        return StripType::Shape;
+    }
     if clip.motion_path().is_some() {
         return StripType::Motion;
     }
@@ -1057,6 +1065,9 @@ fn normalize_clip(clip: &mut Clip) {
     } else {
         1.0
     };
+    if let Some(shape) = &mut clip.shape {
+        shape.sanitize();
+    }
     if clip.strip_type.is_none() {
         clip.strip_type = Some(infer_strip_type(clip));
     }
@@ -1453,5 +1464,89 @@ mod tests {
 
         let second = normalized_manifest(manifest.clone());
         assert_eq!(manifest, second);
+    }
+
+    #[test]
+    fn old_manifest_without_shape_field_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "version": "2.0.0",
+            "id": "legacy-proj",
+            "name": "Legacy Project",
+            "rootDir": "/tmp/legacy",
+            "width": 1920,
+            "height": 1080,
+            "fps": 30.0,
+            "tracks": [
+                { "id": "t1", "kind": "video", "name": "V1", "order": 0 }
+            ],
+            "clips": [
+                {
+                    "id": "c-legacy",
+                    "trackId": "t1",
+                    "kind": "video",
+                    "name": "Old Footage",
+                    "timelineStart": 0.0,
+                    "duration": 5.0,
+                    "sourcePath": "media/clip.mp4"
+                }
+            ]
+        }"#;
+
+        let mut manifest: ProjectManifest = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(manifest.clips.len(), 1);
+        assert!(manifest.clips[0].shape.is_none());
+        normalize_manifest(&mut manifest);
+        assert_eq!(manifest.clips[0].strip_type, Some(StripType::Movie));
+
+        // Serializing a non-shape clip omits `"shape"` from JSON.
+        let serialized = serde_json::to_string(&manifest.clips[0]).unwrap();
+        assert!(!serialized.contains("\"shape\""));
+    }
+
+    #[test]
+    fn infer_strip_type_gives_shape_precedence() {
+        let mut clip = Clip::new("c-shp", "t1", TrackKind::Video, "Badge", 0.0, 4.0);
+        clip.shape = Some(ShapeStripData::default_for_canvas(1920, 1080));
+        assert_eq!(infer_strip_type(&clip), StripType::Shape);
+
+        // Even if other optional fields (motion_scene, text, effect, source_path) are set,
+        // `clip.shape.is_some()` takes precedence when inferring StripType::Shape.
+        clip.motion_scene = Some("motion/legacy.motion.json".into());
+        clip.source_path = Some("assets/pic.png".into());
+        assert_eq!(infer_strip_type(&clip), StripType::Shape);
+
+        // Normalization also populates `strip_type = Some(StripType::Shape)` and sanitizes shape.
+        clip.shape.as_mut().unwrap().width = -50.0;
+        let mut manifest = ProjectManifest {
+            version: "2.0.0".into(),
+            id: "p-shp".into(),
+            name: "Shape Test".into(),
+            root_dir: "/tmp/shp".into(),
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            tracks: vec![Track {
+                id: "t1".into(),
+                kind: TrackKind::Video,
+                name: "V1".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 0,
+                channel: None,
+            }],
+            clips: vec![clip],
+            templates: Vec::new(),
+            markers: None,
+            start_frame: None,
+            end_frame: None,
+            preview_range: None,
+            color_management: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        normalize_manifest(&mut manifest);
+        assert_eq!(manifest.clips[0].strip_type, Some(StripType::Shape));
+        assert_eq!(manifest.clips[0].shape.as_ref().unwrap().width, 1.0);
     }
 }

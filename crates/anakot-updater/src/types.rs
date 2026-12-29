@@ -7,7 +7,7 @@ use thiserror::Error;
 /// Default GitHub repository owner for Anakot Native releases.
 pub const DEFAULT_REPO_OWNER: &str = "jackyjky123-ship-it";
 /// Default GitHub repository name for Anakot Native releases.
-pub const DEFAULT_REPO_NAME: &str = "swichy_studio";
+pub const DEFAULT_REPO_NAME: &str = "Anakot";
 /// Environment variable overriding the release manifest URL.
 pub const UPDATE_URL_ENV: &str = "ANAKOT_UPDATE_URL";
 
@@ -18,7 +18,7 @@ pub struct UpdateConfig {
     pub current_version: String,
     /// GitHub repository owner (default: `"jackyjky123-ship-it"`).
     pub repo_owner: String,
-    /// GitHub repository name (default: `"swichy_studio"`).
+    /// GitHub repository name (default: `"Anakot"`).
     pub repo_name: String,
     /// Optional explicit manifest URL override (defaults to `ANAKOT_UPDATE_URL` env var).
     pub manifest_url_override: Option<String>,
@@ -82,7 +82,7 @@ mod tests {
         let url = cfg.resolved_check_url();
         assert_eq!(
             url,
-            "https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest/download/latest.json"
+            "https://github.com/jackyjky123-ship-it/Anakot/releases/latest/download/latest.json"
         );
         assert!(!url.contains("api.github.com"));
     }

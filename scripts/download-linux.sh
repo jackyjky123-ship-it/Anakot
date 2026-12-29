@@ -6,7 +6,7 @@ set -euo pipefail
 # into ~/.local/bin with a desktop launcher.
 
 REPO_OWNER="${ANAKOT_REPO_OWNER:-jackyjky123-ship-it}"
-REPO_NAME="${ANAKOT_REPO_NAME:-swichy_studio}"
+REPO_NAME="${ANAKOT_REPO_NAME:-Anakot}"
 RELEASES_BASE="${ANAKOT_RELEASES_BASE:-https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest/download}"
 OUT_PATH="${ANAKOT_DOWNLOAD_PATH:-$PWD/anakot-linux-x86_64}"
 INSTALL=0

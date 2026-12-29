@@ -7,14 +7,14 @@ The interface uses a Catppuccin Mocha purple theme inspired by the Anakot play-m
 
 ## Download for Linux (x86_64)
 
-**[Download the latest Anakot for Linux](https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest)** — download either the single-file binary
+**[Download the latest Anakot for Linux](https://github.com/jackyjky123-ship-it/Anakot/releases/latest)** — download either the single-file binary
 (`anakot-linux-x86_64`) or the tarball (`anakot-v*-linux-x86_64.tar.gz`).
 
 ### One-line install (terminal)
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fL https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest/download/anakot-linux-x86_64 -o ~/.local/bin/anakot
+curl -fL https://github.com/jackyjky123-ship-it/Anakot/releases/latest/download/anakot-linux-x86_64 -o ~/.local/bin/anakot
 chmod +x ~/.local/bin/anakot
 ~/.local/bin/anakot
 ```
@@ -22,7 +22,7 @@ chmod +x ~/.local/bin/anakot
 ### Recommended install (with desktop launcher + self-updates)
 
 1. Download the latest `anakot-v*-linux-x86_64.tar.gz` from the
-   [releases page](https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest).
+   [releases page](https://github.com/jackyjky123-ship-it/Anakot/releases/latest).
 2. Extract and run the installer (no sudo needed):
 
 ```bash
@@ -175,6 +175,6 @@ Packaging outputs to `dist/`:
 Releases are built and published by
 `.github/workflows/release-linux.yml` on `v*` tags (or manual
 `workflow_dispatch` with an optional tag). The app checks
-`https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest` by default;
+`https://github.com/jackyjky123-ship-it/Anakot/releases/latest` by default;
 set `ANAKOT_UPDATE_URL` to point at a custom `latest.json` or Releases API
 endpoint for local testing.

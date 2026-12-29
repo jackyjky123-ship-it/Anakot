@@ -204,7 +204,7 @@ pub fn build_rawvideo_pipe_args(
         crf.to_string(),
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
-        "-fps_mode".to_string(),
+        "-vsync".to_string(),
         "cfr".to_string(),
         "-r".to_string(),
         fps_text,
@@ -1053,7 +1053,7 @@ mod tests {
         assert!(args.contains(&"rgba".to_string()));
         assert!(args.contains(&"pipe:0".to_string()));
         assert!(args.contains(&"-nostats".to_string()));
-        assert!(args.contains(&"-fps_mode".to_string()));
+        assert!(args.contains(&"-vsync".to_string()));
         assert!(args.contains(&"1920x1080".to_string()));
     }
 

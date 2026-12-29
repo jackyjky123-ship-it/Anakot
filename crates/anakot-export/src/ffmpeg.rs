@@ -478,7 +478,7 @@ pub fn build_ffmpeg_export_args(request: &ExportRequest) -> Vec<String> {
         crf.to_string(),
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
-        "-fps_mode".to_string(),
+        "-vsync".to_string(),
         "cfr".to_string(),
         "-r".to_string(),
         fps_text,

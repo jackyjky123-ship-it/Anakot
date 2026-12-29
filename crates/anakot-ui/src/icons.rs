@@ -73,6 +73,7 @@ pub enum Icon {
     Caption,
     Playback,
     VisualLayer,
+    Settings,
 }
 
 /// Draw `icon` centered inside `rect` using `color`.
@@ -391,6 +392,21 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
             for (dy, knob_x) in [(-0.48, -0.25), (0.0, 0.32), (0.48, -0.1)] {
                 ui.push_line([cx - r * 0.82, cy + r * dy], [cx + r * 0.82, cy + r * dy], stroke, color);
                 ui.push_circle(cx + r * knob_x, cy + r * dy, r * 0.2, color, [0.0; 4], 0.0);
+            }
+        }
+        Icon::Settings => {
+            // Gear: ring + center hub + 8 radial teeth
+            ui.push_circle(cx, cy, r * 0.48, [0.0; 4], color, stroke);
+            ui.push_circle(cx, cy, r * 0.16, color, [0.0; 4], 0.0);
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::TAU / 8.0;
+                let (sin, cos) = angle.sin_cos();
+                ui.push_line(
+                    [cx + cos * r * 0.46, cy + sin * r * 0.46],
+                    [cx + cos * r * 0.86, cy + sin * r * 0.86],
+                    stroke * 1.25,
+                    color,
+                );
             }
         }
         Icon::Info => {

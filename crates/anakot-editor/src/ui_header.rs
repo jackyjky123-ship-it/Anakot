@@ -31,7 +31,7 @@ pub fn render_header_menu_popover(
     }
 
     let mw = 236.0;
-    let mh = 96.0;
+    let mh = 126.0;
     let menu_r = UiRect::new(
         (header_rect.x + header_rect.w - mw - 10.0).max(8.0),
         header_rect.y + header_rect.h + 4.0,
@@ -50,8 +50,47 @@ pub fn render_header_menu_popover(
         consumed = true;
     }
 
-    // Row 2: Keyboard Shortcuts
-    let r2 = UiRect::new(menu_r.x + 5.0, menu_r.y + 34.0, menu_r.w - 10.0, 28.0);
+    // Row 2: Settings
+    let r_settings = UiRect::new(menu_r.x + 5.0, menu_r.y + 34.0, menu_r.w - 10.0, 28.0);
+    hits.register("header_menu:settings", r_settings, 50);
+    let r_settings_hov = r_settings.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if r_settings_hov {
+        overlay.push_rounded_rect(r_settings, BG_ELEVATED, 6.0, [0.0; 4], 0.0);
+    }
+    draw_icon(
+        overlay,
+        Icon::Settings,
+        UiRect::new(r_settings.x + 8.0, r_settings.y + 7.5, 13.0, 13.0),
+        if state.show_settings_modal {
+            ACCENT_LAVENDER
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    text.draw_label(
+        overlay,
+        UiRect::new(r_settings.x + 26.0, r_settings.y, 130.0, r_settings.h),
+        "Settings",
+        TextStyle::ui(11.5, TEXT_PRIMARY),
+    );
+    text.draw_label(
+        overlay,
+        UiRect::new(
+            r_settings.x + 148.0,
+            r_settings.y,
+            r_settings.w - 156.0,
+            r_settings.h,
+        ),
+        "Ctrl+,",
+        TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+    );
+    if r_settings_hov && input.mouse_pressed {
+        state.open_settings();
+        consumed = true;
+    }
+
+    // Row 3: Keyboard Shortcuts
+    let r2 = UiRect::new(menu_r.x + 5.0, menu_r.y + 63.0, menu_r.w - 10.0, 28.0);
     hits.register("header_menu:shortcuts", r2, 50);
     let r2_hov = r2.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if r2_hov {
@@ -72,12 +111,13 @@ pub fn render_header_menu_popover(
     if r2_hov && input.mouse_pressed {
         state.show_shortcuts_modal = true;
         state.show_export_modal = false;
+        state.show_settings_modal = false;
         state.show_header_menu = false;
         consumed = true;
     }
 
-    // Row 3: Export Video (Ctrl+E)
-    let r3 = UiRect::new(menu_r.x + 5.0, menu_r.y + 63.0, menu_r.w - 10.0, 28.0);
+    // Row 4: Export Video (Ctrl+E)
+    let r3 = UiRect::new(menu_r.x + 5.0, menu_r.y + 92.0, menu_r.w - 10.0, 28.0);
     hits.register("header_menu:export", r3, 50);
     let r3_hov = r3.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if r3_hov {
@@ -104,6 +144,7 @@ pub fn render_header_menu_popover(
     if r3_hov && input.mouse_pressed {
         state.show_export_modal = true;
         state.show_shortcuts_modal = false;
+        state.show_settings_modal = false;
         state.show_header_menu = false;
         consumed = true;
     }
@@ -144,8 +185,27 @@ pub fn render_header(
         logo_size,
         logo_size,
     );
+    let logo_hov = logo_rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if logo_hov {
+        ui.push_rounded_rect(
+            UiRect::new(
+                logo_rect.x - 4.0,
+                logo_rect.y - 4.0,
+                logo_rect.w + 8.0,
+                logo_rect.h + 8.0,
+            ),
+            BG_ELEVATED,
+            7.0,
+            BORDER_SUBTLE,
+            1.0,
+        );
+    }
     crate::branding::draw_logo(ui, logo_rect, brand_logo_uv);
-    hits.register("header:brand", logo_rect, 8);
+    hits.register("header:brand", logo_rect, 12);
+    if logo_hov && input.mouse_pressed {
+        state.go_to_welcome();
+        return;
+    }
     let mut lx = logo_rect.x + logo_rect.w + 8.0;
 
     let insp_tone = if state.layout_cfg.show_inspector {
@@ -299,6 +359,30 @@ pub fn render_header(
         ui,
         hits,
         input,
+        "header:settings",
+        UiRect::new(rx, btn_y, btn_size, btn_size),
+        Icon::Settings,
+        if state.show_settings_modal {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        10,
+    )
+    .clicked
+    {
+        if state.show_settings_modal {
+            state.show_settings_modal = false;
+        } else {
+            state.open_settings();
+        }
+    }
+
+    rx -= btn_size + 6.0;
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
         "header:export",
         UiRect::new(rx, btn_y, btn_size, btn_size),
         Icon::Export,
@@ -313,6 +397,7 @@ pub fn render_header(
     {
         state.show_export_modal = !state.show_export_modal;
         state.show_shortcuts_modal = false;
+        state.show_settings_modal = false;
         state.show_header_menu = false;
     }
 

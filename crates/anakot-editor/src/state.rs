@@ -3,6 +3,7 @@
 //! timeline interactions, inspector fields, and AI co-editor integration.
 
 use crate::chat::{ChatUiState, LandedSceneChip};
+use crate::settings::AppSettings;
 use crate::ui_updater::UpdaterUiState;
 use anakot_core::{
     add_visual_modifier, box_select_clips, compute_snap, copy_modifiers, create_demo_project,
@@ -347,6 +348,7 @@ pub struct EditorState {
     pub show_fps_dropdown: bool,
     pub show_shortcuts_modal: bool,
     pub show_export_modal: bool,
+    pub show_settings_modal: bool,
     pub prev_focused_field: Option<String>,
     pub media_bin: Vec<MediaBinItem>,
     pub media_folders: Vec<MediaBinFolder>,
@@ -370,6 +372,10 @@ pub struct EditorState {
     // Right AI Co-Editor & Phase 5 Self-Updater
     pub chat: ChatUiState,
     pub updater: UpdaterUiState,
+
+    // Persisted app preferences (Settings modal)
+    pub settings: AppSettings,
+    pub(crate) settings_store_path: PathBuf,
 }
 
 impl EditorState {
@@ -410,6 +416,72 @@ impl EditorState {
         if let Some(root) = self.project_root.clone() {
             self.welcome_recent = crate::welcome::record_recent_project(&root, &self.manifest.name);
         }
+    }
+
+    /// Leave the Studio editor and return to the Welcome / Recent Projects launcher.
+    /// Triggered by clicking the Anakot brand logo in the studio header.
+    pub fn go_to_welcome(&mut self) {
+        self.is_playing = false;
+        self.show_header_menu = false;
+        self.show_settings_modal = false;
+        self.show_shortcuts_modal = false;
+        self.show_export_modal = false;
+        self.updater.modal_open = false;
+        self.show_add_modifier_menu = false;
+        self.open_transition_picker = None;
+        self.show_blend_menu = false;
+        self.show_easing_menu = None;
+        self.show_fps_dropdown = false;
+        self.editing_header_title = false;
+        self.select_object_mode = false;
+        self.record_recent_current();
+        self.welcome_recent = crate::welcome::load_recent_projects();
+        self.welcome_error = None;
+        self.welcome_active = true;
+    }
+
+    /// Open the Settings modal (closing any other floating menu/modal first).
+    pub fn open_settings(&mut self) {
+        self.show_header_menu = false;
+        self.show_shortcuts_modal = false;
+        self.show_export_modal = false;
+        self.updater.modal_open = false;
+        self.show_add_modifier_menu = false;
+        self.open_transition_picker = None;
+        self.show_blend_menu = false;
+        self.show_easing_menu = None;
+        self.show_fps_dropdown = false;
+        self.show_settings_modal = true;
+    }
+
+    /// Apply persisted preferences into live editor toggles.
+    pub fn apply_settings(&mut self) {
+        self.show_guides = self.settings.show_guides;
+        self.show_ruler = self.settings.show_ruler;
+        if !self.show_ruler {
+            self.ruler_measure = None;
+        }
+        self.magnet_snap = self.settings.magnet_snap;
+        self.follow_ai = self.settings.follow_ai;
+    }
+
+    /// Save current preferences to `~/.config/anakot/settings.json`.
+    pub fn persist_settings(&mut self) -> Result<(), String> {
+        match self.settings.save_to(&self.settings_store_path) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.show_toast(format!("Could not save settings: {err}"));
+                Err(err)
+            }
+        }
+    }
+
+    /// Restore defaults, apply them immediately, and persist the reset.
+    pub fn reset_settings(&mut self) {
+        self.settings = AppSettings::default();
+        self.apply_settings();
+        let _ = self.persist_settings();
+        self.show_toast("Settings reset to defaults");
     }
 
     /// Open a project folder on disk and attach a live [`ProjectWatcher`].
@@ -513,6 +585,11 @@ impl EditorState {
         let fps_edit = TextEditState::new(format!("{}", manifest.fps.round() as i32), false);
         let width_edit = TextEditState::new(format!("{}", manifest.width), false);
         let height_edit = TextEditState::new(format!("{}", manifest.height), false);
+        let settings = AppSettings::load();
+        let updater = UpdaterUiState::new(
+            probe_providers && settings.auto_check_updates,
+            std::env::args().skip(1).collect(),
+        );
 
         Self {
             manifest,
@@ -529,17 +606,17 @@ impl EditorState {
             live_fps: 60.0,
             frame_time_ms: 16.6,
             last_draw_primitives: 0,
-            show_guides: false,
-            show_ruler: false,
+            show_guides: settings.show_guides,
+            show_ruler: settings.show_ruler,
             ruler_measure: None,
             time_sec: 0.0,
-            follow_ai: true,
+            follow_ai: settings.follow_ai,
             follow_ai_paused_by_user: false,
             toast: None,
             ai_pulse_clips: HashMap::new(),
             active_tool: TimelineTool::Pointer,
             collision_mode: CollisionMode::Block,
-            magnet_snap: true,
+            magnet_snap: settings.magnet_snap,
             show_keyframes: false,
             pixels_per_sec: 86.0,
             scroll_x_sec: 0.0,
@@ -594,6 +671,7 @@ impl EditorState {
             show_fps_dropdown: false,
             show_shortcuts_modal: false,
             show_export_modal: false,
+            show_settings_modal: false,
             prev_focused_field: None,
             media_bin,
             media_folders: Vec::new(),
@@ -612,7 +690,9 @@ impl EditorState {
             stereo_meter: [0.34, 0.29, 0.56, 0.51],
             audio: crate::audio::AudioEngine::new(),
             chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
-            updater: UpdaterUiState::new(probe_providers, std::env::args().skip(1).collect()),
+            updater,
+            settings,
+            settings_store_path: crate::settings::settings_path(),
         }
     }
 

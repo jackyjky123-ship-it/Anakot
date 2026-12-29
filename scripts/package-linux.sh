@@ -112,7 +112,7 @@ if [[ -n "$NOTES_FILE" ]]; then
 elif [[ -n "$NOTES_OVERRIDE" ]]; then
     RELEASE_NOTES="$NOTES_OVERRIDE"
 else
-    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — After Effects-style timeline with Ruler measurement tool, expandable keyframe lanes, track quick-add layer buttons, cobalt/gold layer color coding, and real-time multi-track audio playback with background waveform extraction. Also includes the Inspector Visual/Transform/Transitions tabs, GPU video/image preview rendering, Catppuccin Mocha purple rebrand, Welcome/Recent Projects launcher, Select Object AI tool, native GTK3 import picker, and safe in-app self-updater."
+    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — New Settings modal with persistent preferences (guides, preview Ruler, magnetic snapping, Follow AI, launch update checks), a direct Check for Updates workflow in Settings and on the Welcome screen, and clickable studio logo navigation back to the Welcome / Recent Projects screen. Includes the After Effects-style timeline, Ruler measurement tool, expandable keyframe lanes, quick-add layer buttons, real-time multi-track audio playback with waveforms, Inspector Visual/Transform/Transitions tabs, GPU video/image preview, Catppuccin Mocha theme, Select Object AI tool, native GTK3 import picker, and safe in-app self-updater."
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then

@@ -10,8 +10,8 @@ use anakot_ui::theme::{
     RADIUS_CARD, RADIUS_CONTROL, STATUS_ERR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use anakot_ui::{
-    draw_icon, draw_text_button, ButtonTone, HitMap, Icon, InputState, TextAlign, TextRenderer,
-    TextStyle,
+    draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon, InputState,
+    TextAlign, TextRenderer, TextStyle,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -78,17 +78,78 @@ pub fn render_welcome(
         "GPU-native AI video & motion editor",
         TextStyle::ui(10.5, TEXT_SECONDARY),
     );
-    text.draw_label(
-        ui,
-        UiRect::new(
-            win.x + win.w - pad_x - 200.0,
-            hdr_y + logo_size * 0.5 - 9.0,
-            200.0,
-            18.0,
-        ),
-        &format!("v{} · Linux x86_64", env!("CARGO_PKG_VERSION")),
-        TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+    let right_edge = win.x + win.w - pad_x;
+    let gear_size = 28.0;
+    let gear_rect = UiRect::new(
+        right_edge - gear_size,
+        hdr_y + (logo_size - gear_size) * 0.5,
+        gear_size,
+        gear_size,
     );
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "welcome:settings",
+        gear_rect,
+        Icon::Settings,
+        if state.show_settings_modal {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        20,
+    )
+    .clicked
+    {
+        state.open_settings();
+    }
+
+    let mut header_right = gear_rect.x - 8.0;
+    if win.w >= 820.0 {
+        let update_rect = UiRect::new(
+            header_right - 156.0,
+            gear_rect.y + 1.0,
+            156.0,
+            26.0,
+        );
+        let busy = state.updater.is_busy();
+        let label = if busy { "Checking…" } else { "Check for Updates" };
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "welcome:check_updates",
+            update_rect,
+            label,
+            Some(Icon::Download),
+            ButtonTone::Subtle,
+            RADIUS_CONTROL,
+            20,
+        )
+        .clicked
+            && !busy
+        {
+            state.updater.trigger_manual_check();
+        }
+        header_right = update_rect.x - 10.0;
+    }
+
+    let version_w = 190.0;
+    if header_right - version_w > brand_text_x + 250.0 {
+        text.draw_label(
+            ui,
+            UiRect::new(
+                header_right - version_w,
+                hdr_y + logo_size * 0.5 - 9.0,
+                version_w,
+                18.0,
+            ),
+            &format!("v{} · Linux x86_64", env!("CARGO_PKG_VERSION")),
+            TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+        );
+    }
     let divider_y = hdr_y + logo_size + 9.0;
     ui.push_line(
         [win.x + pad_x, divider_y],

@@ -11,11 +11,13 @@ mod audio;
 mod branding;
 mod chat;
 mod renderer;
+mod settings;
 mod state;
 mod ui_chat;
 mod ui_header;
 mod ui_inspector;
 mod ui_preview;
+mod ui_settings;
 mod ui_timeline;
 mod ui_updater;
 mod ui_welcome;
@@ -35,6 +37,7 @@ struct CliArgs {
     demo_update_modal: bool,
     demo_modifiers: bool,
     demo_media_folders: bool,
+    demo_settings: bool,
     welcome: bool,
 }
 
@@ -61,6 +64,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_update_modal: false,
         demo_modifiers: false,
         demo_media_folders: false,
+        demo_settings: false,
         welcome: false,
     };
 
@@ -98,6 +102,9 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-media-folders" => {
                 cli.demo_media_folders = true;
             }
+            "--demo-settings" => {
+                cli.demo_settings = true;
+            }
             "--welcome" => {
                 cli.welcome = true;
             }
@@ -107,7 +114,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--welcome] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers]\n\
+                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings]\n\
                        anakot --tts-cli [--status | --project-root <dir> --text <string> ...]\n"
                 );
                 std::process::exit(0);
@@ -178,6 +185,10 @@ fn main() {
 
     if cli.demo_update_modal {
         state.updater.seed_demo_update_modal();
+    }
+
+    if cli.demo_settings {
+        state.open_settings();
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -1921,5 +1932,172 @@ mod tests {
         }
         let rgba = ctx.readback_rgba8(&target).unwrap();
         renderer::write_rgba8_png(&snap_path, 1440, 900, &rgba).unwrap();
+    }
+
+    #[test]
+    fn settings_modal_persists_toggles_and_logo_returns_to_welcome() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.settings_store_path = tmp.path().join("settings.json");
+        state.settings = settings::AppSettings::default();
+        state.apply_settings();
+
+        let mut idle = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle, 1440.0, 900.0, 1.0);
+        let settings_btn = renderer
+            .hits
+            .rect_of("header:settings")
+            .expect("header should expose a Settings gear button");
+        let logo_btn = renderer
+            .hits
+            .rect_of("header:brand")
+            .expect("header should expose the clickable Anakot logo");
+
+        // Open Settings from the header gear button.
+        let mut click_settings = InputState::new();
+        click_settings.mouse_pos = [settings_btn.x + 14.0, settings_btn.y + 14.0];
+        click_settings.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_settings,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.show_settings_modal, "gear button opens Settings modal");
+        for key in [
+            "modal:settings_card",
+            "settings:toggle_guides",
+            "settings:toggle_ruler",
+            "settings:toggle_magnet",
+            "settings:toggle_follow_ai",
+            "settings:toggle_auto_updates",
+            "settings:check_updates",
+            "settings:reset_defaults",
+            "settings:done",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing settings target `{key}`"
+            );
+        }
+
+        // Toggle Safe-Area Guides and confirm it applies live and persists to disk.
+        let guides_btn = renderer.hits.rect_of("settings:toggle_guides").unwrap();
+        let mut click_guides = InputState::new();
+        click_guides.mouse_pos = [guides_btn.x + 20.0, guides_btn.y + 18.0];
+        click_guides.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_guides,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.settings.show_guides);
+        assert!(state.show_guides);
+        let persisted =
+            settings::AppSettings::load_from(&state.settings_store_path);
+        assert!(persisted.show_guides, "toggle must persist to settings.json");
+
+        // Done closes the settings modal.
+        let done_btn = renderer.hits.rect_of("settings:done").unwrap();
+        let mut click_done = InputState::new();
+        click_done.mouse_pos = [done_btn.x + 20.0, done_btn.y + 14.0];
+        click_done.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_done,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.show_settings_modal);
+
+        // Header menu also has a Settings row.
+        let menu_btn = renderer.hits.rect_of("header:menu").unwrap();
+        let mut click_menu = InputState::new();
+        click_menu.mouse_pos = [menu_btn.x + 14.0, menu_btn.y + 14.0];
+        click_menu.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_menu,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        let mut idle2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle2, 1440.0, 900.0, 1.0);
+        assert!(
+            renderer.hits.rect_of("header_menu:settings").is_some(),
+            "header menu must expose Settings"
+        );
+        state.show_header_menu = false;
+        let mut idle3 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle3, 1440.0, 900.0, 1.0);
+
+        // Clicking the studio logo returns to the Welcome / Recent Projects screen.
+        let mut click_logo = InputState::new();
+        click_logo.mouse_pos = [logo_btn.x + 10.0, logo_btn.y + 10.0];
+        click_logo.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_logo,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.welcome_active, "clicking the logo returns to Welcome");
+        let mut welcome_frame = InputState::new();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut welcome_frame,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(
+            renderer.hits.rect_of("welcome:settings").is_some(),
+            "Welcome screen must expose Settings"
+        );
+        assert!(
+            renderer.hits.rect_of("welcome:check_updates").is_some(),
+            "Welcome screen must expose Check for Updates"
+        );
+
+        // Settings can also be opened from the Welcome screen (and render above it).
+        let w_settings = renderer.hits.rect_of("welcome:settings").unwrap();
+        let mut click_w_settings = InputState::new();
+        click_w_settings.mouse_pos = [w_settings.x + 14.0, w_settings.y + 14.0];
+        click_w_settings.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_w_settings,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.show_settings_modal);
+        assert!(renderer.hits.rect_of("modal:settings_card").is_some());
+        assert!(renderer.hits.rect_of("settings:check_updates").is_some());
     }
 }

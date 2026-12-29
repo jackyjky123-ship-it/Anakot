@@ -61,6 +61,13 @@ anakot --project /path/to/project
 
 ## Studio highlights
 
+- **Settings & Updates** — open Settings from the header gear, Menu (`Ctrl+,`),
+  or the Welcome screen. Preferences (guides, Ruler, magnetic snapping, Follow AI,
+  and update checks on launch) persist under `~/.config/anakot/settings.json`.
+  Use **Check for Updates** in Settings, the header menu, or the Welcome screen to
+  check, download, verify, and install new releases in-app.
+- **Clickable brand logo** — click the Anakot logo in the studio header to return
+  to the Welcome / Recent Projects screen at any time.
 - **After Effects-style timeline** — crisp cobalt/gold layer color coding, wider
   track headers, quick-add Text/Shape/Effect/Image buttons (`T`/`S`/etc.), a
   preview Ruler measurement tool (`R`), and expandable per-layer keyframe lanes

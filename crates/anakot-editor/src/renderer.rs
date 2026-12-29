@@ -3,7 +3,10 @@
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
 use crate::state::{ActiveDrag, ActiveStageVisual, EditorState, StageMediaStatus};
-use crate::{ui_chat, ui_header, ui_inspector, ui_preview, ui_timeline, ui_updater, ui_welcome};
+use crate::{
+    ui_chat, ui_header, ui_inspector, ui_preview, ui_settings, ui_timeline, ui_updater,
+    ui_welcome,
+};
 use anakot_gpu::{
     ActiveTransitionPreset, GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect,
     WaveformRenderer,
@@ -110,16 +113,62 @@ impl StudioRenderer {
         // Welcome / Recent Projects launcher: full-window screen before Studio editor.
         if state.welcome_active {
             let t = state.time_sec;
-            ui_welcome::render_welcome(
-                state,
-                layout.window,
-                &mut self.ui_base,
-                &mut self.text,
-                &mut self.hits,
-                input,
-                brand_logo_uv,
-                t,
-            );
+            let welcome_modal = state.updater.modal_open || state.show_settings_modal;
+            let mut welcome_masked_input = input.clone();
+            if welcome_modal {
+                welcome_masked_input.mouse_pressed = false;
+                welcome_masked_input.mouse_down = false;
+                welcome_masked_input.right_pressed = false;
+                welcome_masked_input.double_clicked = false;
+                welcome_masked_input.wheel_delta = [0.0, 0.0];
+                welcome_masked_input.keys_pressed.clear();
+            }
+            {
+                let welcome_input: &mut InputState = if welcome_modal {
+                    &mut welcome_masked_input
+                } else {
+                    input
+                };
+                ui_welcome::render_welcome(
+                    state,
+                    layout.window,
+                    &mut self.ui_base,
+                    &mut self.text,
+                    &mut self.hits,
+                    welcome_input,
+                    brand_logo_uv,
+                    t,
+                );
+            }
+            let mut fresh_welcome_modal_input = input.clone();
+            fresh_welcome_modal_input.mouse_pressed = false;
+            fresh_welcome_modal_input.mouse_down = false;
+            let welcome_modal_input: &InputState = if welcome_modal {
+                input
+            } else {
+                &fresh_welcome_modal_input
+            };
+            if state.updater.modal_open {
+                let mut modal_input = (*welcome_modal_input).clone();
+                ui_updater::render_update_modal(
+                    &mut state.updater,
+                    layout.window,
+                    &mut self.ui_overlay,
+                    &mut self.text,
+                    &mut self.hits,
+                    &mut modal_input,
+                );
+            } else if state.show_settings_modal {
+                let modal_input = (*welcome_modal_input).clone();
+                ui_settings::render_settings_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_overlay,
+                    &mut self.text,
+                    &mut self.hits,
+                    &modal_input,
+                );
+            }
             self.text
                 .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
             self.text
@@ -139,8 +188,10 @@ impl StudioRenderer {
         }
 
         // Modal & floating dropdown input interception (BEFORE underlying panels!).
-        let modal_open =
-            state.updater.modal_open || state.show_export_modal || state.show_shortcuts_modal;
+        let modal_open = state.updater.modal_open
+            || state.show_export_modal
+            || state.show_shortcuts_modal
+            || state.show_settings_modal;
 
         let mut masked_input = input.clone();
         if modal_open {
@@ -372,6 +423,15 @@ impl StudioRenderer {
             );
         } else if state.show_shortcuts_modal {
             render_shortcuts_modal(
+                state,
+                layout.window,
+                &mut self.ui_overlay,
+                &mut self.text,
+                &mut self.hits,
+                modal_input,
+            );
+        } else if state.show_settings_modal {
+            ui_settings::render_settings_modal(
                 state,
                 layout.window,
                 &mut self.ui_overlay,

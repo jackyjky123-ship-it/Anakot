@@ -2,17 +2,23 @@ name: Release Linux x86_64
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Optional GitHub Release tag to publish (e.g. v0.1.0); leave blank for build-only dry run"
+        description: "Optional GitHub Release tag to publish (e.g. v0.6.1); leave blank for build-only dry run"
         required: false
         default: ""
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-linux
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,8 +33,84 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve and validate release tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          SKIP_RELEASE=false
+          RAW_TAG=""
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
+            RAW_TAG="${REF_NAME#refs/tags/}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            RAW_TAG="$INPUT_TAG"
+          elif [[ "$REF_NAME" == "refs/heads/main" ]]; then
+            EXISTING_HEAD_TAG="$(git tag --points-at HEAD --list 'v*' | head -n 1 || true)"
+            if [[ -n "$EXISTING_HEAD_TAG" ]]; then
+              echo "HEAD is already tagged with ${EXISTING_HEAD_TAG}; skipping duplicate release."
+              SKIP_RELEASE=true
+            else
+              RAW_TAG="$(python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def read_workspace_version(cargo_toml: Path) -> tuple[int, int, int]:
+              in_ws_pkg = False
+              for line in cargo_toml.read_text(encoding="utf-8").splitlines():
+                  stripped = line.strip()
+                  if stripped.startswith("["):
+                      in_ws_pkg = stripped == "[workspace.package]"
+                      continue
+                  if in_ws_pkg:
+                      m = re.match(r'^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"', stripped)
+                      if m:
+                          return tuple(int(g) for g in m.groups())
+              raise SystemExit("Error: could not read [workspace.package] version from Cargo.toml")
+
+          ws_ver = read_workspace_version(Path("Cargo.toml"))
+          tags_out = subprocess.check_output(["git", "tag", "--list", "v*"], text=True)
+          highest = (0, 0, 0)
+          for raw in tags_out.splitlines():
+              m = re.match(r"^v(\d+)\.(\d+)\.(\d+)$", raw.strip())
+              if m:
+                  ver = tuple(int(g) for g in m.groups())
+                  if ver > highest:
+                      highest = ver
+
+          next_ver = ws_ver if ws_ver > highest else (highest[0], highest[1], highest[2] + 1)
+          print(f"v{next_ver[0]}.{next_ver[1]}.{next_ver[2]}")
+          PY
+              )"
+            fi
+          fi
+
+          echo "SKIP_RELEASE=${SKIP_RELEASE}" >> "$GITHUB_ENV"
+          if [[ "$SKIP_RELEASE" == "true" ]]; then
+            echo "RELEASE_VERSION=" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+          elif [[ -n "$RAW_TAG" ]]; then
+            if [[ ! "$RAW_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Error: invalid semver release tag: '$RAW_TAG'" >&2
+              exit 1
+            fi
+            VERSION="${RAW_TAG#v}"
+            NORM_TAG="v${VERSION}"
+            echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=${NORM_TAG}" >> "$GITHUB_ENV"
+            echo "Resolved normalized release tag: ${NORM_TAG} (version ${VERSION})"
+          else
+            echo "RELEASE_VERSION=" >> "$GITHUB_ENV"
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "No release tag provided; running build-only packaging dry run."
+          fi
 
       - name: Install Linux GUI, Vulkan & FFmpeg dependencies
+        if: env.SKIP_RELEASE != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -45,6 +127,7 @@ jobs:
             ffmpeg
 
       - name: Install Khronos Slang compiler (slangc)
+        if: env.SKIP_RELEASE != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/opt/slang" "$HOME/.local/bin"
@@ -58,63 +141,89 @@ jobs:
           "$HOME/.local/bin/slangc" -v
 
       - name: Install Rust stable toolchain
+        if: env.SKIP_RELEASE != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - name: Cache Cargo artifacts
+        if: env.SKIP_RELEASE != 'true'
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace tests & clippy
+      - name: Sync workspace Cargo.toml version
+        if: env.SKIP_RELEASE != 'true' && env.RELEASE_VERSION != ''
         run: |
-          cargo test --workspace
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          target = os.environ["RELEASE_VERSION"]
+          path = Path("Cargo.toml")
+          lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+          in_ws_pkg = False
+          updated = False
+          out = []
+          for line in lines:
+              stripped = line.strip()
+              if stripped.startswith("["):
+                  in_ws_pkg = stripped == "[workspace.package]"
+                  out.append(line)
+                  continue
+              if in_ws_pkg and not updated:
+                  new_line, count = re.subn(
+                      r'^(\s*version\s*=\s*")[^"]+(")',
+                      rf'\g<1>{target}\g<2>',
+                      line,
+                      count=1,
+                  )
+                  if count:
+                      out.append(new_line)
+                      updated = True
+                      continue
+              out.append(line)
+          if not updated:
+              raise SystemExit("Error: could not update [workspace.package] version in Cargo.toml")
+          path.write_text("".join(out), encoding="utf-8")
+          print(f"Synced [workspace.package] version to {target}")
+          PY
+
+      - name: Run workspace tests & clippy
+        if: env.SKIP_RELEASE != 'true'
+        run: |
+          cargo test --workspace -- --test-threads=1
           cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Resolve and validate release tag
-        env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-          REF_NAME: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          RAW_TAG=""
-          if [[ "$REF_NAME" == refs/tags/v* ]]; then
-            RAW_TAG="${REF_NAME#refs/tags/}"
-          elif [[ -n "$INPUT_TAG" ]]; then
-            RAW_TAG="$INPUT_TAG"
-          fi
-
-          if [[ -n "$RAW_TAG" ]]; then
-            if [[ ! "$RAW_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "Error: invalid semver release tag: '$RAW_TAG'" >&2
-              exit 1
-            fi
-            VERSION="${RAW_TAG#v}"
-            NORM_TAG="v${VERSION}"
-            echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=${NORM_TAG}" >> "$GITHUB_ENV"
-            echo "Resolved normalized release tag: ${NORM_TAG} (version ${VERSION})"
-          else
-            echo "RELEASE_VERSION=" >> "$GITHUB_ENV"
-            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
-            echo "No release tag provided; running build-only packaging dry run."
-          fi
-
       - name: Package portable Linux release artifacts
+        if: env.SKIP_RELEASE != 'true'
         env:
           ANAKOT_REPO_OWNER: ${{ github.repository_owner }}
           ANAKOT_REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
           chmod +x scripts/package-linux.sh scripts/install-linux.sh
+          PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "${RELEASE_TAG:-}" | head -n 1 || true)"
+          NOTES_TITLE="Anakot Native ${RELEASE_TAG:-dry-run} for Linux x86_64"
+          {
+            echo "$NOTES_TITLE"
+            echo ""
+            if [[ -n "$PREV_TAG" ]] && [[ -n "$(git log "${PREV_TAG}..HEAD" --oneline)" ]]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" -n 20
+            else
+              git log -n 10 --pretty=format:"- %s"
+            fi
+            echo ""
+          } > /tmp/release-notes.md
           if [[ -n "${RELEASE_VERSION:-}" ]]; then
-            ./scripts/package-linux.sh --version "$RELEASE_VERSION"
+            ./scripts/package-linux.sh --version "$RELEASE_VERSION" --notes-file /tmp/release-notes.md
           else
-            ./scripts/package-linux.sh
+            ./scripts/package-linux.sh --notes-file /tmp/release-notes.md
           fi
           (cd dist && sha256sum -c SHA256SUMS.txt)
           cat dist/latest.json
 
       - name: Upload dist artifacts
+        if: env.SKIP_RELEASE != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: anakot-linux-x86_64-dist
@@ -125,7 +234,7 @@ jobs:
             dist/latest.json
 
       - name: Publish GitHub Release
-        if: env.RELEASE_TAG != ''
+        if: env.SKIP_RELEASE != 'true' && env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -141,6 +250,7 @@ jobs:
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" "${ASSETS[@]}" \
+              --target "${{ github.sha }}" \
               --title "Anakot Native ${TAG}" \
               --generate-notes
           fi

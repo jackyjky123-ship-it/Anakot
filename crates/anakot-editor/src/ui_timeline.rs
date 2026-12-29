@@ -1702,19 +1702,14 @@ fn render_stereo_meter(
 /// Resolve the compatible target track during a clip drag:
 /// - Multi-clip selection (`selected_count > 1`) preserves each clip's original track (`None`).
 /// - Single-clip drag only allows switching to tracks with matching [`TrackKind`].
+#[cfg(test)]
 pub fn resolve_drag_target_track(
     track_rects: &[(String, TrackKind, UiRect)],
     mouse_y: f32,
     selected_count: usize,
     dragged_kind: TrackKind,
 ) -> Option<String> {
-    if selected_count > 1 {
-        return None;
-    }
-    track_rects
-        .iter()
-        .find(|(_, kind, r)| *kind == dragged_kind && mouse_y >= r.y && mouse_y <= r.y + r.h)
-        .map(|(id, _, _)| id.clone())
+    resolve_drag_target_track_for_clip(track_rects, mouse_y, selected_count, dragged_kind, false)
 }
 
 /// Resolve the compatible target track during a clip drag, allowing text clips

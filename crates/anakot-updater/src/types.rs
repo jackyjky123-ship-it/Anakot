@@ -8,7 +8,7 @@ use thiserror::Error;
 pub const DEFAULT_REPO_OWNER: &str = "jackyjky123-ship-it";
 /// Default GitHub repository name for Anakot Native releases.
 pub const DEFAULT_REPO_NAME: &str = "swichy_studio";
-/// Environment variable overriding the release manifest / GitHub Releases API URL.
+/// Environment variable overriding the release manifest URL.
 pub const UPDATE_URL_ENV: &str = "ANAKOT_UPDATE_URL";
 
 /// Configuration for the Linux self-updater.
@@ -20,7 +20,7 @@ pub struct UpdateConfig {
     pub repo_owner: String,
     /// GitHub repository name (default: `"swichy_studio"`).
     pub repo_name: String,
-    /// Optional explicit manifest/API URL override (defaults to `ANAKOT_UPDATE_URL` env var).
+    /// Optional explicit manifest URL override (defaults to `ANAKOT_UPDATE_URL` env var).
     pub manifest_url_override: Option<String>,
     /// Path to persisted updater state (`~/.config/anakot/updater.json`).
     pub state_path: PathBuf,
@@ -51,7 +51,10 @@ impl UpdateConfig {
     }
 
     /// Resolve the active release check URL (either `manifest_url_override` or
-    /// GitHub Releases API `latest` endpoint).
+    /// the latest GitHub Release's direct `latest.json` asset). The direct
+    /// release asset endpoint redirects to the newest published non-prerelease
+    /// manifest and is not subject to the unauthenticated GitHub REST API rate
+    /// limit that otherwise makes startup checks fail silently.
     pub fn resolved_check_url(&self) -> String {
         if let Some(url) = self
             .manifest_url_override
@@ -62,9 +65,35 @@ impl UpdateConfig {
             return url.to_string();
         }
         format!(
-            "https://api.github.com/repos/{}/{}/releases/latest",
+            "https://github.com/{}/{}/releases/latest/download/latest.json",
             self.repo_owner, self.repo_name
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_check_url_uses_direct_latest_manifest_not_rate_limited_api() {
+        let mut cfg = UpdateConfig::new("0.4.0");
+        cfg.manifest_url_override = None;
+        let url = cfg.resolved_check_url();
+        assert_eq!(
+            url,
+            "https://github.com/jackyjky123-ship-it/swichy_studio/releases/latest/download/latest.json"
+        );
+        assert!(!url.contains("api.github.com"));
+    }
+
+    #[test]
+    fn manifest_override_wins_when_non_empty() {
+        let mut cfg = UpdateConfig::new("0.4.0");
+        cfg.manifest_url_override = Some("  http://localhost:1234/latest.json  ".to_string());
+        assert_eq!(cfg.resolved_check_url(), "http://localhost:1234/latest.json");
+        cfg.manifest_url_override = Some("   ".to_string());
+        assert!(cfg.resolved_check_url().contains("releases/latest/download/latest.json"));
     }
 }
 

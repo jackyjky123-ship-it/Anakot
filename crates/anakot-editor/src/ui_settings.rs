@@ -93,7 +93,7 @@ pub fn render_settings_modal(
 
     overlay.push_rect(win, theme::hex_alpha(0x000000, 0.58));
     let mw = 500.0_f32.min(win.w - 28.0);
-    let mh = 440.0_f32.min(win.h - 24.0);
+    let mh = 516.0_f32.min(win.h - 24.0);
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
     hits.register("modal:settings_backdrop", win, 55);
     hits.register("modal:settings_card", mr, 58);
@@ -190,8 +190,63 @@ pub fn render_settings_modal(
         row_y += row_h + 2.0;
     }
 
+    // External AI (MCP) section
+    let mcp_title_y = row_y + 6.0;
+    text.draw_label(
+        overlay,
+        UiRect::new(ix + 2.0, mcp_title_y, iw - 110.0, 14.0),
+        "EXTERNAL AI APPS (MCP)",
+        TextStyle::ui_bold(10.0, TEXT_SECONDARY),
+    );
+    let mcp_card_y = mcp_title_y + 18.0;
+    let mcp_card_h = 46.0;
+    let mcp_card_r = UiRect::new(ix, mcp_card_y, iw, mcp_card_h);
+    overlay.push_rounded_rect(mcp_card_r, BG_CANVAS, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    let mcp_toggle_r = UiRect::new(
+        mcp_card_r.x + 2.0,
+        mcp_card_r.y + 4.0,
+        (mcp_card_r.w - 118.0).max(120.0),
+        38.0,
+    );
+    let mcp_sub = if let Some(b) = &state.mcp_bridge {
+        format!("Live bridge on 127.0.0.1:{}", b.port())
+    } else if state.settings.mcp_enabled {
+        "Connect Antigravity, Claude, Codex, OpenCode".to_string()
+    } else {
+        "Bridge disabled — click Configure to enable".to_string()
+    };
+    let mcp_toggled = draw_toggle_row(
+        overlay,
+        text,
+        hits,
+        input,
+        "settings:toggle_mcp",
+        mcp_toggle_r,
+        "External AI Bridge (MCP)",
+        &mcp_sub,
+        state.settings.mcp_enabled,
+    );
+    if draw_text_button(
+        overlay,
+        text,
+        hits,
+        input,
+        "settings:open_mcp",
+        UiRect::new(mcp_card_r.x + mcp_card_r.w - 108.0, mcp_card_r.y + 9.0, 98.0, 28.0),
+        "Configure…",
+        Some(Icon::Link),
+        ButtonTone::AccentOutline,
+        RADIUS_CONTROL,
+        66,
+    )
+    .clicked
+    {
+        state.open_mcp_modal();
+        return;
+    }
+
     // Updates section
-    let updates_title_y = row_y + 8.0;
+    let updates_title_y = mcp_card_y + mcp_card_h + 10.0;
     text.draw_label(
         overlay,
         UiRect::new(ix + 2.0, updates_title_y, iw - 4.0, 14.0),
@@ -201,7 +256,7 @@ pub fn render_settings_modal(
 
     let card_y = updates_title_y + 20.0;
     let footer_y = mr.y + mr.h - 40.0;
-    let card_h = (footer_y - 12.0 - card_y).max(104.0);
+    let card_h = (footer_y - 12.0 - card_y).max(100.0);
     let card_r = UiRect::new(ix, card_y, iw, card_h);
     overlay.push_rounded_rect(card_r, BG_CANVAS, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
 
@@ -341,6 +396,9 @@ pub fn render_settings_modal(
     }
     if auto_clicked {
         state.settings.auto_check_updates = !state.settings.auto_check_updates;
+    }
+    if mcp_toggled {
+        state.set_mcp_enabled(!state.settings.mcp_enabled);
     }
     if toggle_clicks.iter().any(|v| *v) || auto_clicked {
         state.apply_settings();

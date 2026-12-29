@@ -83,6 +83,7 @@ impl AnakotApp {
                     self.state.show_export_modal = false;
                     self.state.show_shortcuts_modal = false;
                     self.state.show_settings_modal = false;
+                    self.state.show_mcp_modal = false;
                     self.state.show_header_menu = false;
                     self.state.show_add_modifier_menu = false;
                     self.state.open_transition_picker = None;
@@ -133,6 +134,7 @@ impl AnakotApp {
                                 self.state.show_export_modal = !self.state.show_export_modal;
                                 self.state.show_shortcuts_modal = false;
                                 self.state.show_settings_modal = false;
+                                self.state.show_mcp_modal = false;
                             }
                             "," => {
                                 if self.state.show_settings_modal {

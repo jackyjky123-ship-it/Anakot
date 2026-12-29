@@ -288,6 +288,58 @@ pub fn render_ai_panel(
         TextStyle::ui_bold(12.5, TEXT_PRIMARY),
     );
 
+    let mcp_w = 56.0;
+    let mcp_x = if state.chat.is_working() {
+        ix + iw - 54.0 - 6.0 - mcp_w
+    } else {
+        ix + iw - mcp_w
+    };
+    let mcp_r = UiRect::new(mcp_x, hdr_y + 1.0, mcp_w, 22.0);
+    hits.register("chat:mcp_connect", mcp_r, 10);
+    let mcp_hov = mcp_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let mcp_on = state.settings.mcp_enabled;
+    let mcp_active = state.mcp_recently_active();
+    ui.push_rounded_rect(
+        mcp_r,
+        if mcp_hov || state.show_mcp_modal {
+            BG_INPUT_HOVER
+        } else if mcp_active {
+            ACCENT_SOFT
+        } else {
+            BG_INPUT
+        },
+        RADIUS_CLIP,
+        if mcp_active || state.show_mcp_modal {
+            ACCENT_MAUVE
+        } else {
+            BORDER_SUBTLE
+        },
+        1.0,
+    );
+    ui.push_circle(
+        mcp_r.x + 10.0,
+        mcp_r.y + mcp_r.h * 0.5,
+        3.0,
+        if mcp_active {
+            ACCENT_LAVENDER
+        } else if mcp_on {
+            STATUS_OK
+        } else {
+            TEXT_MUTED
+        },
+        [0.0; 4],
+        0.0,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(mcp_r.x + 17.0, mcp_r.y, mcp_r.w - 20.0, mcp_r.h),
+        "MCP",
+        TextStyle::ui_bold(10.0, if mcp_active { ACCENT_LAVENDER } else { TEXT_SECONDARY }),
+    );
+    if mcp_hov && input.mouse_pressed {
+        state.open_mcp_modal();
+    }
+
     if state.chat.is_working() {
         let stop_r = UiRect::new(ix + iw - 54.0, hdr_y + 1.0, 54.0, 22.0);
         if draw_text_button(

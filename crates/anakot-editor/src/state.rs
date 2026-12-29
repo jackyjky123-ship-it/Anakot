@@ -382,6 +382,7 @@ pub struct EditorState {
     pub show_shortcuts_modal: bool,
     pub show_export_modal: bool,
     pub show_settings_modal: bool,
+    pub show_mcp_modal: bool,
     pub prev_focused_field: Option<String>,
     pub media_bin: Vec<MediaBinItem>,
     pub media_folders: Vec<MediaBinFolder>,
@@ -412,6 +413,14 @@ pub struct EditorState {
     // Persisted app preferences (Settings modal)
     pub settings: AppSettings,
     pub(crate) settings_store_path: PathBuf,
+
+    // External AI Desktop App MCP bridge & Connect modal state
+    pub mcp_bridge: Option<anakot_mcp::bridge::LiveBridgeServer>,
+    pub mcp_client_reports: Vec<anakot_mcp::clients::ClientReport>,
+    pub mcp_status_message: Option<String>,
+    pub mcp_last_tool: Option<String>,
+    pub mcp_call_count: u64,
+    pub mcp_last_activity_at: Option<std::time::Instant>,
 }
 
 impl EditorState {
@@ -431,9 +440,38 @@ impl EditorState {
     }
 
     /// Open a project folder from the Welcome screen and enter the Studio editor.
+    /// Preserves any running MCP Live Bridge so external AI apps stay connected.
     pub fn open_welcome_project(&mut self, root: &Path) -> Result<(), String> {
-        let opened = Self::open_folder(root, true)?;
+        let prev_bridge = self.mcp_bridge.take();
+        let prev_reports = std::mem::take(&mut self.mcp_client_reports);
+        let prev_status = self.mcp_status_message.take();
+        let prev_tool = self.mcp_last_tool.take();
+        let prev_calls = self.mcp_call_count;
+        let prev_activity = self.mcp_last_activity_at.take();
+        let had_bridge = prev_bridge.is_some();
+
+        let opened = match Self::open_folder(root, true) {
+            Ok(s) => s,
+            Err(err) => {
+                self.mcp_bridge = prev_bridge;
+                self.mcp_client_reports = prev_reports;
+                self.mcp_status_message = prev_status;
+                self.mcp_last_tool = prev_tool;
+                self.mcp_call_count = prev_calls;
+                self.mcp_last_activity_at = prev_activity;
+                return Err(err);
+            }
+        };
         *self = opened;
+        if had_bridge {
+            self.mcp_bridge = prev_bridge;
+            self.mcp_client_reports = prev_reports;
+            self.mcp_status_message = prev_status;
+            self.mcp_last_tool = prev_tool;
+            self.mcp_call_count = prev_calls;
+            self.mcp_last_activity_at = prev_activity;
+            self.sync_mcp_session();
+        }
         self.welcome_active = false;
         self.welcome_error = None;
         self.record_recent_current();
@@ -460,6 +498,7 @@ impl EditorState {
         self.is_playing = false;
         self.show_header_menu = false;
         self.show_settings_modal = false;
+        self.show_mcp_modal = false;
         self.show_shortcuts_modal = false;
         self.show_export_modal = false;
         self.updater.modal_open = false;
@@ -474,6 +513,7 @@ impl EditorState {
         self.welcome_recent = crate::welcome::load_recent_projects();
         self.welcome_error = None;
         self.welcome_active = true;
+        self.sync_mcp_session();
     }
 
     /// Open the Settings modal (closing any other floating menu/modal first).
@@ -481,6 +521,7 @@ impl EditorState {
         self.show_header_menu = false;
         self.show_shortcuts_modal = false;
         self.show_export_modal = false;
+        self.show_mcp_modal = false;
         self.updater.modal_open = false;
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
@@ -488,6 +529,155 @@ impl EditorState {
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.show_settings_modal = true;
+    }
+
+    /// Open the External AI Apps (MCP) modal and refresh desktop client config statuses.
+    pub fn open_mcp_modal(&mut self) {
+        self.show_header_menu = false;
+        self.show_shortcuts_modal = false;
+        self.show_export_modal = false;
+        self.show_settings_modal = false;
+        self.updater.modal_open = false;
+        self.show_add_modifier_menu = false;
+        self.open_transition_picker = None;
+        self.show_blend_menu = false;
+        self.show_easing_menu = None;
+        self.show_fps_dropdown = false;
+        self.refresh_mcp_clients();
+        self.show_mcp_modal = true;
+    }
+
+    pub fn refresh_mcp_clients(&mut self) {
+        let exe = anakot_mcp::clients::current_anakot_executable();
+        self.mcp_client_reports = anakot_mcp::clients::inspect_all_clients(&exe);
+    }
+
+    pub fn start_mcp_bridge(&mut self) {
+        if self.mcp_bridge.is_some() {
+            self.sync_mcp_session();
+            return;
+        }
+        let cfg = crate::welcome::config_dir();
+        match anakot_mcp::bridge::LiveBridgeServer::start(
+            cfg,
+            self.project_root.clone(),
+            Some(self.manifest.name.clone()),
+        ) {
+            Ok(server) => {
+                self.mcp_bridge = Some(server);
+            }
+            Err(err) => {
+                self.mcp_status_message = Some(format!("MCP bridge failed to start: {err}"));
+            }
+        }
+    }
+
+    pub fn stop_mcp_bridge(&mut self) {
+        if let Some(mut server) = self.mcp_bridge.take() {
+            server.shutdown();
+        }
+    }
+
+    pub fn sync_mcp_session(&self) {
+        if let Some(server) = &self.mcp_bridge {
+            let root = if self.welcome_active {
+                None
+            } else {
+                self.project_root.as_deref()
+            };
+            let name = if self.welcome_active {
+                None
+            } else {
+                Some(self.manifest.name.as_str())
+            };
+            server.update_session_project(root, name);
+        }
+    }
+
+    pub fn set_mcp_enabled(&mut self, enabled: bool) {
+        self.settings.mcp_enabled = enabled;
+        if enabled {
+            self.start_mcp_bridge();
+            self.mcp_status_message = Some("MCP Live Bridge enabled".to_string());
+            self.show_toast("MCP Live Bridge enabled");
+        } else {
+            self.stop_mcp_bridge();
+            self.mcp_status_message = Some("MCP Live Bridge disabled".to_string());
+            self.show_toast("MCP Live Bridge disabled");
+        }
+        let _ = self.persist_settings();
+    }
+
+    pub fn connect_mcp_client(&mut self, app: anakot_mcp::clients::McpClientApp) {
+        let exe = anakot_mcp::clients::current_anakot_executable();
+        match anakot_mcp::clients::install_for_client(app, &exe) {
+            Ok(path) => {
+                let msg = format!(
+                    "Connected {} → {} (restart app to reload)",
+                    app.display_name(),
+                    path.display()
+                );
+                self.mcp_status_message = Some(msg.clone());
+                self.show_toast(format!("Connected {}", app.display_name()));
+            }
+            Err(err) => {
+                let msg = format!("Failed to connect {}: {err}", app.display_name());
+                self.mcp_status_message = Some(msg);
+                self.show_toast(format!("Could not connect {}", app.short_label()));
+            }
+        }
+        self.refresh_mcp_clients();
+    }
+
+    pub fn disconnect_mcp_client(&mut self, app: anakot_mcp::clients::McpClientApp) {
+        match anakot_mcp::clients::uninstall_for_client(app) {
+            Ok(_) => {
+                self.mcp_status_message = Some(format!(
+                    "Disconnected {} (restart app to reload)",
+                    app.display_name()
+                ));
+                self.show_toast(format!("Disconnected {}", app.display_name()));
+            }
+            Err(err) => {
+                self.mcp_status_message =
+                    Some(format!("Failed to disconnect {}: {err}", app.display_name()));
+            }
+        }
+        self.refresh_mcp_clients();
+    }
+
+    pub fn copy_mcp_snippet(&mut self, app: anakot_mcp::clients::McpClientApp) {
+        let exe = anakot_mcp::clients::current_anakot_executable();
+        let snippet = anakot_mcp::clients::format_snippet(app, &exe);
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(snippet)) {
+            Ok(()) => {
+                let msg = format!("Copied {} MCP config snippet", app.display_name());
+                self.mcp_status_message = Some(msg.clone());
+                self.show_toast(msg);
+            }
+            Err(err) => {
+                self.mcp_status_message = Some(format!("Clipboard unavailable: {err}"));
+            }
+        }
+    }
+
+    pub fn copy_mcp_command(&mut self) {
+        let exe = anakot_mcp::clients::current_anakot_executable();
+        let cmd = format!("\"{}\" --mcp", exe.display());
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(cmd.clone())) {
+            Ok(()) => {
+                self.mcp_status_message = Some(format!("Copied: {cmd}"));
+                self.show_toast("Copied anakot --mcp command");
+            }
+            Err(err) => {
+                self.mcp_status_message = Some(format!("Clipboard unavailable: {err}"));
+            }
+        }
+    }
+
+    pub fn mcp_recently_active(&self) -> bool {
+        self.mcp_last_activity_at
+            .is_some_and(|at| at.elapsed().as_secs_f32() < 15.0)
     }
 
     /// Apply persisted preferences into live editor toggles.
@@ -626,6 +816,16 @@ impl EditorState {
             probe_providers && settings.auto_check_updates,
             std::env::args().skip(1).collect(),
         );
+        let mcp_bridge = if probe_providers && settings.mcp_enabled {
+            anakot_mcp::bridge::LiveBridgeServer::start(
+                crate::welcome::config_dir(),
+                project_root.clone(),
+                Some(manifest.name.clone()),
+            )
+            .ok()
+        } else {
+            None
+        };
 
         Self {
             manifest,
@@ -708,6 +908,7 @@ impl EditorState {
             show_shortcuts_modal: false,
             show_export_modal: false,
             show_settings_modal: false,
+            show_mcp_modal: false,
             prev_focused_field: None,
             media_bin,
             media_folders: Vec::new(),
@@ -732,6 +933,12 @@ impl EditorState {
             updater,
             settings,
             settings_store_path: crate::settings::settings_path(),
+            mcp_bridge,
+            mcp_client_reports: Vec::new(),
+            mcp_status_message: None,
+            mcp_last_tool: None,
+            mcp_call_count: 0,
+            mcp_last_activity_at: None,
         }
     }
 
@@ -801,6 +1008,7 @@ impl EditorState {
     /// require periodic idle polling in the `winit` event loop.
     pub fn has_background_watchers(&self) -> bool {
         self.watch_rx.is_some()
+            || self.mcp_bridge.is_some()
             || self.chat.has_pending_background_work()
             || self.updater.is_busy()
             || self.tts_rx.is_some()
@@ -837,6 +1045,10 @@ impl EditorState {
         }
 
         if self.updater.poll_events() {
+            dirty = true;
+        }
+
+        if self.poll_mcp_bridge() {
             dirty = true;
         }
 
@@ -1091,6 +1303,220 @@ impl EditorState {
         self.history.push(normalized.clone());
         self.sync_inspector_fields();
         self.persist_if_disk();
+        self.sync_mcp_session();
+    }
+
+    /// Drain and execute incoming loopback MCP Live Bridge commands from external
+    /// AI desktop apps (Antigravity, Claude Desktop, Codex, OpenCode).
+    pub fn poll_mcp_bridge(&mut self) -> bool {
+        let mut envelopes = Vec::new();
+        if let Some(server) = &self.mcp_bridge {
+            while let Some(env) = server.try_recv() {
+                envelopes.push(env);
+            }
+        }
+        if envelopes.is_empty() {
+            return false;
+        }
+
+        let mut dirty = false;
+        for env in envelopes {
+            let reply = self.handle_mcp_command(env.command);
+            if reply.ok {
+                dirty = true;
+            }
+            let _ = env.reply_tx.send(reply);
+        }
+        dirty
+    }
+
+    fn handle_mcp_command(
+        &mut self,
+        cmd: anakot_mcp::bridge::LiveBridgeCommand,
+    ) -> anakot_mcp::bridge::BridgeResponse {
+        use anakot_mcp::bridge::{
+            BridgeResponse, LiveBridgeCommand, LiveProjectPayload, StudioControlAction,
+            StudioLiveStatus,
+        };
+        use serde_json::json;
+
+        match cmd {
+            LiveBridgeCommand::Ping => BridgeResponse::ok(json!({ "ok": true })),
+            LiveBridgeCommand::GetStudioStatus => {
+                let selected_object = self
+                    .stage_selected_object
+                    .as_ref()
+                    .and_then(|s| s.to_selected_object_ref(&self.manifest))
+                    .or_else(|| {
+                        crate::chat::build_selected_object(&self.manifest, &self.selected_clip_ids)
+                    });
+                let port = self.mcp_bridge.as_ref().map(|b| b.port()).unwrap_or(0);
+                let status = StudioLiveStatus {
+                    pid: std::process::id(),
+                    port,
+                    project_root: self
+                        .project_root
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    project_name: if self.welcome_active {
+                        None
+                    } else {
+                        Some(self.manifest.name.clone())
+                    },
+                    welcome_active: self.welcome_active,
+                    playhead_sec: self.playhead_sec,
+                    is_playing: self.is_playing,
+                    follow_ai: self.follow_ai,
+                    width: self.manifest.width,
+                    height: self.manifest.height,
+                    fps: self.manifest.fps,
+                    duration_sec: self.manifest.duration_sec(),
+                    selected_clip_ids: self.selected_clip_ids.clone(),
+                    selected_object,
+                    clip_count: self.manifest.clips.len(),
+                    track_count: self.manifest.tracks.len(),
+                    motion_scene_paths: self.motion_scenes.keys().cloned().collect(),
+                };
+                match serde_json::to_value(status) {
+                    Ok(val) => BridgeResponse::ok(val),
+                    Err(e) => BridgeResponse::err(e.to_string()),
+                }
+            }
+            LiveBridgeCommand::GetProject => {
+                let payload = LiveProjectPayload {
+                    manifest: self.manifest.clone(),
+                    motion_scenes: self.motion_scenes.clone(),
+                    project_root: self
+                        .project_root
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                };
+                match serde_json::to_value(payload) {
+                    Ok(val) => BridgeResponse::ok(val),
+                    Err(e) => BridgeResponse::err(e.to_string()),
+                }
+            }
+            LiveBridgeCommand::CommitManifest {
+                manifest,
+                toast,
+                pulse_clip_ids,
+                focus_time_sec,
+                focus_label,
+            } => {
+                let diff = anakot_project::diff::diff_manifests(&self.manifest, &manifest);
+                self.commit_manifest(manifest);
+
+                for id in diff
+                    .added_clip_ids
+                    .iter()
+                    .chain(diff.updated_clip_ids.iter())
+                    .chain(pulse_clip_ids.iter())
+                {
+                    self.ai_pulse_clips.insert(id.clone(), 1.0);
+                    if let Some(clip) = self.manifest.clips.iter().find(|c| &c.id == id) {
+                        self.chat.record_landed_scene(
+                            clip.id.clone(),
+                            clip.name.clone(),
+                            clip.timeline_start,
+                        );
+                    }
+                }
+
+                if self.follow_ai {
+                    let target_t = focus_time_sec.or(diff.latest_scene_time);
+                    if let Some(t) = target_t {
+                        self.playhead_sec = t.max(0.0);
+                        self.ensure_time_visible(t);
+                    }
+                }
+                if let Some(msg) = toast {
+                    self.show_toast(msg);
+                } else if let Some(lbl) = focus_label.or(diff.latest_scene_label) {
+                    self.show_toast(format!("MCP → {lbl}"));
+                }
+                BridgeResponse::ok(json!({ "committed": true }))
+            }
+            LiveBridgeCommand::UpsertMotionScene {
+                relative_path,
+                scene,
+            } => {
+                if let Some(root) = &self.project_root {
+                    let json_text = match serde_json::to_string_pretty(&scene) {
+                        Ok(mut s) => {
+                            s.push('\n');
+                            s
+                        }
+                        Err(e) => return BridgeResponse::err(e.to_string()),
+                    };
+                    if let Ok(resolved) =
+                        anakot_project::workspace::resolve_motion_path(root, &relative_path)
+                    {
+                        self.suppression.suppress(&resolved, &json_text);
+                    }
+                    if let Err(e) =
+                        anakot_project::workspace::write_motion_file(root, &relative_path, &json_text)
+                    {
+                        return BridgeResponse::err(format!("Failed to write motion scene: {e}"));
+                    }
+                }
+                self.motion_scenes.insert(relative_path.clone(), scene);
+                let matching: Vec<(String, String, f64)> = self
+                    .manifest
+                    .clips
+                    .iter()
+                    .filter(|c| c.motion_path() == Some(relative_path.as_str()))
+                    .map(|c| (c.id.clone(), c.name.clone(), c.timeline_start))
+                    .collect();
+                for (id, name, start) in matching {
+                    self.ai_pulse_clips.insert(id.clone(), 1.0);
+                    self.chat.record_landed_scene(id, name, start);
+                    if self.follow_ai {
+                        self.playhead_sec = start;
+                        self.ensure_time_visible(start);
+                    }
+                }
+                BridgeResponse::ok(json!({ "saved": true, "relativePath": relative_path }))
+            }
+            LiveBridgeCommand::OpenProject { project_root } => {
+                let path = PathBuf::from(&project_root);
+                match self.open_welcome_project(&path) {
+                    Ok(()) => BridgeResponse::ok(json!({ "opened": true, "projectRoot": project_root })),
+                    Err(e) => BridgeResponse::err(e),
+                }
+            }
+            LiveBridgeCommand::ControlStudio(action) => {
+                match action {
+                    StudioControlAction::Seek { time_sec } => {
+                        self.playhead_sec = time_sec.clamp(0.0, self.total_duration_sec().max(60.0));
+                        self.ensure_time_visible(self.playhead_sec);
+                    }
+                    StudioControlAction::SetPlayback { playing } => {
+                        self.is_playing = playing;
+                    }
+                    StudioControlAction::SelectClips { clip_ids } => {
+                        self.selected_clip_ids = clip_ids;
+                        self.selected_track_id = None;
+                        self.sync_inspector_fields();
+                    }
+                    StudioControlAction::SetFollowAi { enabled } => {
+                        self.follow_ai = enabled;
+                        if enabled {
+                            self.follow_ai_paused_by_user = false;
+                        }
+                    }
+                    StudioControlAction::Undo => self.undo(),
+                    StudioControlAction::Redo => self.redo(),
+                    StudioControlAction::ShowToast { message } => self.show_toast(message),
+                }
+                BridgeResponse::ok(json!({ "ok": true }))
+            }
+            LiveBridgeCommand::NotifyActivity { tool_name } => {
+                self.mcp_call_count = self.mcp_call_count.saturating_add(1);
+                self.mcp_last_tool = Some(tool_name);
+                self.mcp_last_activity_at = Some(std::time::Instant::now());
+                BridgeResponse::ok(json!({ "ok": true }))
+            }
+        }
     }
 
     pub fn persist_if_disk(&self) {

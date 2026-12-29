@@ -31,7 +31,7 @@ pub fn render_header_menu_popover(
     }
 
     let mw = 236.0;
-    let mh = 126.0;
+    let mh = 155.0;
     let menu_r = UiRect::new(
         (header_rect.x + header_rect.w - mw - 10.0).max(8.0),
         header_rect.y + header_rect.h + 4.0,
@@ -89,8 +89,36 @@ pub fn render_header_menu_popover(
         consumed = true;
     }
 
-    // Row 3: Keyboard Shortcuts
-    let r2 = UiRect::new(menu_r.x + 5.0, menu_r.y + 63.0, menu_r.w - 10.0, 28.0);
+    // Row 3: Connect AI App (MCP)
+    let r_mcp = UiRect::new(menu_r.x + 5.0, menu_r.y + 63.0, menu_r.w - 10.0, 28.0);
+    hits.register("header_menu:mcp", r_mcp, 50);
+    let r_mcp_hov = r_mcp.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if r_mcp_hov {
+        overlay.push_rounded_rect(r_mcp, BG_ELEVATED, 6.0, [0.0; 4], 0.0);
+    }
+    draw_icon(
+        overlay,
+        Icon::Link,
+        UiRect::new(r_mcp.x + 8.0, r_mcp.y + 7.5, 13.0, 13.0),
+        if state.show_mcp_modal {
+            ACCENT_LAVENDER
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    text.draw_label(
+        overlay,
+        UiRect::new(r_mcp.x + 26.0, r_mcp.y, r_mcp.w - 34.0, r_mcp.h),
+        "Connect AI App (MCP)",
+        TextStyle::ui(11.5, TEXT_PRIMARY),
+    );
+    if r_mcp_hov && input.mouse_pressed {
+        state.open_mcp_modal();
+        consumed = true;
+    }
+
+    // Row 4: Keyboard Shortcuts
+    let r2 = UiRect::new(menu_r.x + 5.0, menu_r.y + 92.0, menu_r.w - 10.0, 28.0);
     hits.register("header_menu:shortcuts", r2, 50);
     let r2_hov = r2.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if r2_hov {
@@ -112,12 +140,13 @@ pub fn render_header_menu_popover(
         state.show_shortcuts_modal = true;
         state.show_export_modal = false;
         state.show_settings_modal = false;
+        state.show_mcp_modal = false;
         state.show_header_menu = false;
         consumed = true;
     }
 
-    // Row 4: Export Video (Ctrl+E)
-    let r3 = UiRect::new(menu_r.x + 5.0, menu_r.y + 92.0, menu_r.w - 10.0, 28.0);
+    // Row 5: Export Video (Ctrl+E)
+    let r3 = UiRect::new(menu_r.x + 5.0, menu_r.y + 121.0, menu_r.w - 10.0, 28.0);
     hits.register("header_menu:export", r3, 50);
     let r3_hov = r3.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if r3_hov {
@@ -145,6 +174,7 @@ pub fn render_header_menu_popover(
         state.show_export_modal = true;
         state.show_shortcuts_modal = false;
         state.show_settings_modal = false;
+        state.show_mcp_modal = false;
         state.show_header_menu = false;
         consumed = true;
     }
@@ -398,6 +428,7 @@ pub fn render_header(
         state.show_export_modal = !state.show_export_modal;
         state.show_shortcuts_modal = false;
         state.show_settings_modal = false;
+        state.show_mcp_modal = false;
         state.show_header_menu = false;
     }
 

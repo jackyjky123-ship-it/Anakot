@@ -4,7 +4,7 @@
 
 use crate::state::{ActiveDrag, ActiveStageVisual, EditorState, StageMediaStatus};
 use crate::{
-    ui_chat, ui_header, ui_inspector, ui_preview, ui_settings, ui_timeline, ui_updater,
+    ui_chat, ui_header, ui_inspector, ui_mcp, ui_preview, ui_settings, ui_timeline, ui_updater,
     ui_welcome,
 };
 use anakot_gpu::{
@@ -113,7 +113,8 @@ impl StudioRenderer {
         // Welcome / Recent Projects launcher: full-window screen before Studio editor.
         if state.welcome_active {
             let t = state.time_sec;
-            let welcome_modal = state.updater.modal_open || state.show_settings_modal;
+            let welcome_modal =
+                state.updater.modal_open || state.show_settings_modal || state.show_mcp_modal;
             let mut welcome_masked_input = input.clone();
             if welcome_modal {
                 welcome_masked_input.mouse_pressed = false;
@@ -168,6 +169,16 @@ impl StudioRenderer {
                     &mut self.hits,
                     &modal_input,
                 );
+            } else if state.show_mcp_modal {
+                let modal_input = (*welcome_modal_input).clone();
+                ui_mcp::render_mcp_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_overlay,
+                    &mut self.text,
+                    &mut self.hits,
+                    &modal_input,
+                );
             }
             self.text
                 .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
@@ -191,7 +202,8 @@ impl StudioRenderer {
         let modal_open = state.updater.modal_open
             || state.show_export_modal
             || state.show_shortcuts_modal
-            || state.show_settings_modal;
+            || state.show_settings_modal
+            || state.show_mcp_modal;
 
         let mut masked_input = input.clone();
         if modal_open {
@@ -432,6 +444,15 @@ impl StudioRenderer {
             );
         } else if state.show_settings_modal {
             ui_settings::render_settings_modal(
+                state,
+                layout.window,
+                &mut self.ui_overlay,
+                &mut self.text,
+                &mut self.hits,
+                modal_input,
+            );
+        } else if state.show_mcp_modal {
+            ui_mcp::render_mcp_modal(
                 state,
                 layout.window,
                 &mut self.ui_overlay,

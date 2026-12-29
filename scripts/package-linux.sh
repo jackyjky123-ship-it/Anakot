@@ -112,7 +112,7 @@ if [[ -n "$NOTES_FILE" ]]; then
 elif [[ -n "$NOTES_OVERRIDE" ]]; then
     RELEASE_NOTES="$NOTES_OVERRIDE"
 else
-    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — Upgraded timeline clip visuals and crisp fixed-pitch DAW audio waveforms, fixed imported/dropped video clips landing on V1 (with linked audio on A1), eliminated UI freezes across file dialogs/media imports/provider probes/event loop, fixed OpenCode headless CLI & model discovery, added per-provider AI Thinking Level selector (Claude, Codex, Antigravity, OpenCode), added AI chat Login/Logout status & controls, and added full clipboard image Copy & Paste (Ctrl+V) in AI chat."
+    RELEASE_NOTES="Anakot Native ${TAG} for Linux x86_64 — Built-in Model Context Protocol (MCP) server (anakot --mcp), authenticated loopback Live Studio bridge, and one-click desktop AI app integration for Antigravity App, Claude Desktop, ChatGPT Codex, and OpenCode Desktop (with in-app Connect modal, Settings toggle, Welcome button, and CLI commands --mcp-install / --mcp-status). Also includes upgraded timeline clip visuals and fixed-pitch DAW audio waveforms, V1/A1 placement fixes, freeze fixes across dialogs/imports/probes, OpenCode headless CLI & model discovery, per-provider AI Thinking Level selector, AI chat Login/Logout controls, and clipboard image Copy & Paste (Ctrl+V)."
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then

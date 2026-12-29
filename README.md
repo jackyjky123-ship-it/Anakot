@@ -59,13 +59,44 @@ Open a project directly into the Studio editor with:
 anakot --project /path/to/project
 ```
 
+## Connect External AI Apps (MCP)
+
+Use your preferred desktop AI provider app instead of (or alongside) the built-in
+chat panel. Anakot includes a built-in stdio MCP server (`anakot --mcp`) that connects
+to the running Studio window over an authenticated loopback bridge (or edits projects
+directly on disk when the GUI is closed).
+
+**In the app:** click **MCP** in the AI Co-Editor panel header (or Welcome screen /
+Header Menu → *Connect AI App (MCP)*) to one-click connect or copy configs for:
+
+- **Antigravity App** (`~/.gemini/config/mcp_config.json`)
+- **Claude Desktop** (`~/.config/Claude/claude_desktop_config.json`)
+- **ChatGPT Codex** (`~/.codex/config.toml`)
+- **OpenCode Desktop** (`~/.config/opencode/opencode.json`)
+
+**From the CLI:**
+
+```bash
+anakot --mcp-install all          # or antigravity | claude | codex | opencode
+anakot --mcp-status               # check live bridge & client config status
+anakot --mcp                      # run MCP stdio server (auto-connects to live GUI)
+anakot --mcp --project /path/dir  # pin MCP server to a specific project folder
+```
+
+Restart the AI desktop app after connecting so it picks up the `anakot` toolset.
+
 ## Studio highlights
 
 - **Settings & Updates** — open Settings from the header gear, Menu (`Ctrl+,`),
   or the Welcome screen. Preferences (guides, Ruler, magnetic snapping, Follow AI,
-  and update checks on launch) persist under `~/.config/anakot/settings.json`.
+  MCP Live Bridge, and update checks on launch) persist under `~/.config/anakot/settings.json`.
   Use **Check for Updates** in Settings, the header menu, or the Welcome screen to
   check, download, verify, and install new releases in-app.
+- **External AI Apps (MCP)** — click **MCP** in the AI Co-Editor header, Welcome screen,
+  or Header Menu (`Connect AI App (MCP)`) to connect **Antigravity App**,
+  **Claude Desktop**, **ChatGPT Codex**, or **OpenCode Desktop** directly to Anakot
+  using the built-in Model Context Protocol server (`anakot --mcp`). See below for
+  CLI commands.
 - **Clickable brand logo** — click the Anakot logo in the studio header to return
   to the Welcome / Recent Projects screen at any time.
 - **After Effects-style timeline** — crisp cobalt/gold layer color coding, wider

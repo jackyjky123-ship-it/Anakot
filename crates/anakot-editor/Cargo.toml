@@ -13,6 +13,7 @@ anakot-agents = { workspace = true }
 anakot-core = { workspace = true }
 anakot-export = { workspace = true }
 anakot-gpu = { workspace = true }
+anakot-mcp = { workspace = true }
 anakot-media = { workspace = true }
 anakot-project = { workspace = true }
 anakot-tts = { workspace = true }

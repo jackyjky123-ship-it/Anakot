@@ -16,6 +16,7 @@ mod state;
 mod ui_chat;
 mod ui_header;
 mod ui_inspector;
+mod ui_mcp;
 mod ui_preview;
 mod ui_settings;
 mod ui_timeline;
@@ -38,6 +39,7 @@ struct CliArgs {
     demo_modifiers: bool,
     demo_media_folders: bool,
     demo_settings: bool,
+    demo_mcp: bool,
     welcome: bool,
 }
 
@@ -47,6 +49,17 @@ struct CliArgs {
 /// without `DISPLAY` or `WAYLAND_DISPLAY`.
 pub fn try_extract_tts_cli_args(raw_args: &[String]) -> Option<Vec<String>> {
     let idx = raw_args.iter().position(|a| a == "--tts-cli")?;
+    let mut forwarded = Vec::with_capacity(raw_args.len().saturating_sub(1));
+    forwarded.extend_from_slice(&raw_args[..idx]);
+    forwarded.extend_from_slice(&raw_args[idx + 1..]);
+    Some(forwarded)
+}
+
+/// Detect `--mcp` anywhere in CLI arguments and return the remaining arguments
+/// forwarded to [`anakot_mcp::run_stdio_from_args`]. Intercepted BEFORE `winit`
+/// or `wgpu` initialization so stdout stays strictly clean for JSON-RPC frames.
+pub fn try_extract_mcp_cli_args(raw_args: &[String]) -> Option<Vec<String>> {
+    let idx = raw_args.iter().position(|a| a == "--mcp")?;
     let mut forwarded = Vec::with_capacity(raw_args.len().saturating_sub(1));
     forwarded.extend_from_slice(&raw_args[..idx]);
     forwarded.extend_from_slice(&raw_args[idx + 1..]);
@@ -65,6 +78,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_modifiers: false,
         demo_media_folders: false,
         demo_settings: false,
+        demo_mcp: false,
         welcome: false,
     };
 
@@ -105,6 +119,9 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-settings" => {
                 cli.demo_settings = true;
             }
+            "--demo-mcp" => {
+                cli.demo_mcp = true;
+            }
             "--welcome" => {
                 cli.welcome = true;
             }
@@ -114,7 +131,10 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--welcome] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings]\n\
+                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp]\n\
+                       anakot --mcp [--project <dir>]\n\
+                       anakot --mcp-install <antigravity|claude|codex|opencode|all>\n\
+                       anakot --mcp-status\n\
                        anakot --tts-cli [--status | --project-root <dir> --text <string> ...]\n"
                 );
                 std::process::exit(0);
@@ -131,6 +151,24 @@ fn main() {
     // [HIGH-1] Intercept `--tts-cli` BEFORE winit/wgpu initialization for headless AI runs.
     if let Some(tts_args) = try_extract_tts_cli_args(&raw_args) {
         let code = anakot_tts::cli::run_from_args(&tts_args);
+        std::process::exit(code);
+    }
+
+    // Intercept MCP CLI subcommands BEFORE winit/wgpu initialization so stdout stays clean.
+    if let Some(mcp_args) = try_extract_mcp_cli_args(&raw_args) {
+        let code = anakot_mcp::run_stdio_from_args(&mcp_args);
+        std::process::exit(code);
+    }
+    if let Some(idx) = raw_args.iter().position(|a| a == "--mcp-install") {
+        let target = raw_args
+            .get(idx + 1)
+            .map(String::as_str)
+            .unwrap_or("all");
+        let code = anakot_mcp::run_cli_install(target);
+        std::process::exit(code);
+    }
+    if raw_args.iter().any(|a| a == "--mcp-status") {
+        let code = anakot_mcp::run_cli_status();
         std::process::exit(code);
     }
 
@@ -189,6 +227,10 @@ fn main() {
 
     if cli.demo_settings {
         state.open_settings();
+    }
+
+    if cli.demo_mcp {
+        state.open_mcp_modal();
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -2099,5 +2141,150 @@ mod tests {
         assert!(state.show_settings_modal);
         assert!(renderer.hits.rect_of("modal:settings_card").is_some());
         assert!(renderer.hits.rect_of("settings:check_updates").is_some());
+    }
+
+    #[test]
+    fn mcp_cli_flag_extracted_and_modal_renders_with_live_bridge_integration() {
+        // 1. CLI extraction for --mcp
+        let raw = vec![
+            "--mcp".to_string(),
+            "--project".to_string(),
+            "/tmp/proj".to_string(),
+        ];
+        assert_eq!(
+            try_extract_mcp_cli_args(&raw),
+            Some(vec!["--project".to_string(), "/tmp/proj".to_string()])
+        );
+        assert!(try_extract_mcp_cli_args(&["--width".to_string(), "1280".to_string()]).is_none());
+
+        // 2. Live bridge + EditorState::poll_mcp_bridge integration (hermetic tempdir)
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.settings_store_path = tmp.path().join("settings.json");
+        state.mcp_bridge = Some(
+            anakot_mcp::bridge::LiveBridgeServer::start(
+                tmp.path().to_path_buf(),
+                None,
+                Some(state.manifest.name.clone()),
+            )
+            .unwrap(),
+        );
+        let client = anakot_mcp::bridge::LiveBridgeClient::connect_from_config_dir(tmp.path())
+            .expect("client connects to live bridge");
+        let seek_client = client.clone();
+        let seek_thread = std::thread::spawn(move || {
+            seek_client
+                .call(anakot_mcp::bridge::LiveBridgeCommand::ControlStudio(
+                    anakot_mcp::bridge::StudioControlAction::Seek { time_sec: 3.5 },
+                ))
+                .unwrap()
+        });
+        let mut polled = false;
+        for _ in 0..50 {
+            if state.poll_mcp_bridge() {
+                polled = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert!(polled);
+        assert_eq!(seek_thread.join().unwrap()["ok"], true);
+        assert!((state.playhead_sec - 3.5).abs() < 0.01);
+
+        // CommitManifest pulses clip and supports Undo
+        let orig_count = state.manifest.clips.len();
+        let mut next_m = state.manifest.clone();
+        next_m.clips.push(anakot_core::Clip::new(
+            "clip-mcp-live",
+            "track-v2",
+            anakot_core::TrackKind::Video,
+            "MCP Live Scene",
+            5.0,
+            2.0,
+        ));
+        let commit_thread = std::thread::spawn(move || {
+            client
+                .call(anakot_mcp::bridge::LiveBridgeCommand::CommitManifest {
+                    manifest: next_m,
+                    toast: Some("Landed via MCP".into()),
+                    pulse_clip_ids: vec!["clip-mcp-live".into()],
+                    focus_time_sec: Some(5.0),
+                    focus_label: Some("MCP Live Scene".into()),
+                })
+                .unwrap()
+        });
+        for _ in 0..50 {
+            if state.poll_mcp_bridge() && state.manifest.clips.len() == orig_count + 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(commit_thread.join().unwrap()["committed"], true);
+        assert_eq!(state.manifest.clips.len(), orig_count + 1);
+        assert!(state.ai_pulse_clips.contains_key("clip-mcp-live"));
+        assert!((state.playhead_sec - 5.0).abs() < 0.01);
+        state.undo();
+        assert_eq!(state.manifest.clips.len(), orig_count);
+
+        // 3. Headless GPU UI test for MCP modal at 1440x900 and 960x600
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut idle = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle, 1440.0, 900.0, 1.0);
+        let mcp_btn = renderer
+            .hits
+            .rect_of("chat:mcp_connect")
+            .expect("AI panel header must expose MCP button");
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+
+        let mut click_mcp = InputState::new();
+        click_mcp.mouse_pos = [mcp_btn.x + 12.0, mcp_btn.y + 10.0];
+        click_mcp.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_mcp, 1440.0, 900.0, 1.0);
+        assert!(state.show_mcp_modal);
+        for key in [
+            "modal:mcp_card",
+            "modal:close_mcp",
+            "mcp:toggle_bridge",
+            "mcp:refresh",
+            "mcp:copy_cmd",
+            "mcp:done",
+            "mcp:copy:0",
+            "mcp:copy:1",
+            "mcp:copy:2",
+            "mcp:copy:3",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing MCP modal target `{key}`"
+            );
+        }
+
+        // Backdrop click-through guard prevents toggling playback underneath
+        let mut click_backdrop = InputState::new();
+        click_backdrop.mouse_pos = [play_r.x + 8.0, play_r.y + 8.0];
+        click_backdrop.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_backdrop,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.is_playing);
+        assert!(!state.show_mcp_modal);
+
+        // Compact 960x600 renders cleanly without panic
+        state.open_mcp_modal();
+        let small = ctx.create_offscreen_target(960, 600);
+        let mut small_r = StudioRenderer::new(&ctx, small.format);
+        let mut small_in = InputState::new();
+        small_r.render_frame(&ctx, &small.view, &mut state, &mut small_in, 960.0, 600.0, 1.0);
+        assert!(small_r.hits.rect_of("modal:mcp_card").is_some());
     }
 }

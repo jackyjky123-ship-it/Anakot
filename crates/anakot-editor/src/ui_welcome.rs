@@ -106,6 +106,31 @@ pub fn render_welcome(
     }
 
     let mut header_right = gear_rect.x - 8.0;
+    if win.w >= 760.0 {
+        let mcp_rect = UiRect::new(header_right - 74.0, gear_rect.y + 1.0, 74.0, 26.0);
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "welcome:mcp",
+            mcp_rect,
+            "MCP",
+            Some(Icon::Link),
+            if state.show_mcp_modal {
+                ButtonTone::Active
+            } else {
+                ButtonTone::Subtle
+            },
+            RADIUS_CONTROL,
+            20,
+        )
+        .clicked
+        {
+            state.open_mcp_modal();
+        }
+        header_right = mcp_rect.x - 8.0;
+    }
     if win.w >= 820.0 {
         let update_rect = UiRect::new(
             header_right - 156.0,

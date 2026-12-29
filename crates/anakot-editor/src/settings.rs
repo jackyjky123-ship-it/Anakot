@@ -22,6 +22,8 @@ pub struct AppSettings {
     pub magnet_snap: bool,
     /// Follow the AI co-editor playhead while it builds scenes.
     pub follow_ai: bool,
+    /// Enable the loopback MCP Live Bridge so external AI apps can connect.
+    pub mcp_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -32,6 +34,7 @@ impl Default for AppSettings {
             show_ruler: false,
             magnet_snap: true,
             follow_ai: true,
+            mcp_enabled: true,
         }
     }
 }
@@ -78,6 +81,7 @@ mod tests {
         assert!(d.auto_check_updates);
         assert!(d.magnet_snap);
         assert!(d.follow_ai);
+        assert!(d.mcp_enabled);
         assert!(!d.show_guides);
         assert!(!d.show_ruler);
     }
@@ -92,6 +96,7 @@ mod tests {
             show_ruler: true,
             magnet_snap: false,
             follow_ai: false,
+            mcp_enabled: false,
         };
         expected.save_to(&path).unwrap();
         assert_eq!(AppSettings::load_from(&path), expected);

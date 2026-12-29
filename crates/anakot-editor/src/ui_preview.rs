@@ -55,6 +55,8 @@ pub fn render_preview_chrome(
 
     // Object-selection drag interaction directly on the preview stage.
     handle_stage_object_selection(state, layout.preview_stage, hits, input);
+    // Ruler & Measure drag interaction when Ruler mode is active.
+    handle_stage_ruler_measure(state, layout.preview_stage, overlay, text, input);
 
     // Subtle elevation & crisp rim around the 16:9 stage viewport
     let stage = layout.preview_stage;
@@ -442,6 +444,34 @@ fn render_preview_rail(
     .clicked
     {
         state.show_guides = !state.show_guides;
+    }
+    y += btn_w + 6.0;
+
+    // 5. Ruler & Measure toggle (matches diagonal ruler icon in reference image 3)
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "preview:ruler",
+        UiRect::new(bx, y, btn_w, btn_w),
+        Icon::Ruler,
+        if state.show_ruler {
+            ButtonTone::AccentOutline
+        } else {
+            ButtonTone::Subtle
+        },
+        8,
+    )
+    .clicked
+    {
+        state.show_ruler = !state.show_ruler;
+        if !state.show_ruler {
+            state.ruler_measure = None;
+            state.show_toast("Ruler hidden");
+        } else {
+            state.select_object_mode = false;
+            state.show_toast("Ruler ON (R) — drag on preview to measure px & angle");
+        }
     }
     y += btn_w + 10.0;
 
@@ -1228,6 +1258,11 @@ pub fn render_preview_stage_overlay(
     // Select Object marquee / selected object highlight overlay
     render_stage_selection_overlay(state, stage, overlay, text);
 
+    // Optional interactive pixel Ruler & Measurement guides along top/left edges of stage
+    if state.show_ruler {
+        render_stage_ruler_overlay(state, stage, overlay, text);
+    }
+
     // Floating Follow-AI status / toast badge at top-center of stage
     if let Some((msg, alpha_rem)) = &state.toast {
         let a = (*alpha_rem).clamp(0.0, 1.0);
@@ -1250,6 +1285,234 @@ pub fn render_preview_stage_overlay(
     }
 
     overlay.pop_clip();
+}
+
+/// Interactive drag-to-measure ruler + live cursor coordinate ticks when Ruler mode is active.
+fn handle_stage_ruler_measure(
+    state: &mut EditorState,
+    stage: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    input: &InputState,
+) {
+    if !state.show_ruler || stage.w <= 20.0 || stage.h <= 20.0 {
+        return;
+    }
+
+    let inside_stage = stage.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if !state.select_object_mode
+        && input.mouse_pressed
+        && inside_stage
+        && state.active_drag.is_none()
+        && !state.welcome_active
+    {
+        let p = [
+            input.mouse_pos[0].clamp(stage.x, stage.x + stage.w),
+            input.mouse_pos[1].clamp(stage.y, stage.y + stage.h),
+        ];
+        state.active_drag = Some(ActiveDrag::MeasureRuler { origin: p });
+        state.ruler_measure = Some((p, p));
+    }
+
+    if let Some(ActiveDrag::MeasureRuler { origin }) = state.active_drag {
+        let cur = [
+            input.mouse_pos[0].clamp(stage.x, stage.x + stage.w),
+            input.mouse_pos[1].clamp(stage.y, stage.y + stage.h),
+        ];
+        state.ruler_measure = Some((origin, cur));
+        if input.mouse_released {
+            let dx = (cur[0] - origin[0]).abs();
+            let dy = (cur[1] - origin[1]).abs();
+            if dx < 3.0 && dy < 3.0 {
+                state.ruler_measure = None;
+            }
+            state.active_drag = None;
+        }
+    }
+
+    // Live crosshair cursor indicator inside stage
+    if inside_stage {
+        let ruler_h = 18.0;
+        let ruler_w = 34.0;
+        let proj_w = state.manifest.width.max(1) as f32;
+        let proj_h = state.manifest.height.max(1) as f32;
+        let mx = input.mouse_pos[0];
+        let my = input.mouse_pos[1];
+        let px_x = (((mx - stage.x) / stage.w) * proj_w).round() as i32;
+        let px_y = (((my - stage.y) / stage.h) * proj_h).round() as i32;
+
+        overlay.push_clip(stage);
+        let hair = theme::hex_alpha(0x89dceb, 0.35);
+        overlay.push_line([mx, stage.y + ruler_h], [mx, stage.y + stage.h], 1.0, hair);
+        overlay.push_line([stage.x + ruler_w, my], [stage.x + stage.w, my], 1.0, hair);
+
+        // Bright tick indicators on top & left rulers
+        overlay.push_line([mx, stage.y], [mx, stage.y + ruler_h], 1.5, ACCENT_LAVENDER);
+        overlay.push_line([stage.x, my], [stage.x + ruler_w, my], 1.5, ACCENT_LAVENDER);
+
+        // Live coordinate badge in top-right corner of stage
+        let coord_txt = format!("X: {px_x} px  ·  Y: {px_y} px");
+        let style = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+        let (tw, _) = text.measure_line(&coord_txt, style);
+        let bw = (tw + 14.0).min((stage.w - ruler_w - 16.0).max(80.0));
+        let badge = UiRect::new(stage.x + stage.w - bw - 8.0, stage.y + ruler_h + 8.0, bw, 20.0);
+        overlay.push_rounded_rect(
+            badge,
+            theme::hex_alpha(0x11111b, 0.88),
+            5.0,
+            theme::hex_alpha(0x89dceb, 0.65),
+            1.0,
+        );
+        text.draw_label(overlay, badge, &coord_txt, style);
+        overlay.pop_clip();
+    }
+}
+
+/// Crisp L-shaped top/left pixel ruler bars + optional active distance/angle measurement line.
+fn render_stage_ruler_overlay(
+    state: &EditorState,
+    stage: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+) {
+    let ruler_h = 18.0_f32;
+    let ruler_w = 34.0_f32;
+    let proj_w = state.manifest.width.max(1) as f32;
+    let proj_h = state.manifest.height.max(1) as f32;
+
+    let bg = theme::hex_alpha(0x11111b, 0.90);
+    let tick_major = theme::hex_alpha(0xcdd6f4, 0.68);
+    let tick_minor = theme::hex_alpha(0x7f849c, 0.45);
+    let border_col = theme::hex_alpha(0x45475a, 0.85);
+
+    // Top horizontal ruler bar
+    let top_bar = UiRect::new(stage.x + ruler_w, stage.y, (stage.w - ruler_w).max(1.0), ruler_h);
+    overlay.push_rect(top_bar, bg);
+    overlay.push_line(
+        [top_bar.x, top_bar.y + top_bar.h - 0.5],
+        [top_bar.x + top_bar.w, top_bar.y + top_bar.h - 0.5],
+        1.0,
+        border_col,
+    );
+
+    // Left vertical ruler bar
+    let left_bar = UiRect::new(stage.x, stage.y + ruler_h, ruler_w, (stage.h - ruler_h).max(1.0));
+    overlay.push_rect(left_bar, bg);
+    overlay.push_line(
+        [left_bar.x + left_bar.w - 0.5, left_bar.y],
+        [left_bar.x + left_bar.w - 0.5, left_bar.y + left_bar.h],
+        1.0,
+        border_col,
+    );
+
+    // Corner origin cell (`px`)
+    let corner = UiRect::new(stage.x, stage.y, ruler_w, ruler_h);
+    overlay.push_rect(corner, theme::hex_alpha(0x181825, 0.95));
+    overlay.push_line([corner.x, corner.y + corner.h - 0.5], [corner.x + corner.w, corner.y + corner.h - 0.5], 1.0, border_col);
+    overlay.push_line([corner.x + corner.w - 0.5, corner.y], [corner.x + corner.w - 0.5, corner.y + corner.h], 1.0, border_col);
+    text.draw_label(
+        overlay,
+        corner,
+        "px",
+        TextStyle::mono(9.0, theme::ACCENT_SKY).with_align(TextAlign::Center),
+    );
+
+    // Choose clean pixel tick spacing
+    let choose_step = |span_px: f32, screen_len: f32| -> f32 {
+        let px_per_unit = (screen_len / span_px.max(1.0)).max(0.01);
+        let raw = 60.0 / px_per_unit;
+        for step in [50.0, 100.0, 200.0, 250.0, 400.0, 500.0, 1000.0] {
+            if step >= raw {
+                return step;
+            }
+        }
+        1000.0
+    };
+
+    // Horizontal ticks
+    let step_x = choose_step(proj_w, stage.w);
+    let mut vx = 0.0_f32;
+    while vx <= proj_w + 0.5 {
+        let sx = stage.x + (vx / proj_w) * stage.w;
+        if sx >= top_bar.x - 1.0 && sx <= top_bar.x + top_bar.w + 1.0 {
+            overlay.push_line([sx, stage.y + ruler_h - 6.0], [sx, stage.y + ruler_h], 1.0, tick_major);
+            if sx + 32.0 <= top_bar.x + top_bar.w {
+                text.draw_label(
+                    overlay,
+                    UiRect::new(sx + 2.0, stage.y + 1.0, 38.0, 12.0),
+                    &format!("{}", vx.round() as i32),
+                    TextStyle::mono(8.5, TEXT_SECONDARY),
+                );
+            }
+        }
+        let mid_x = stage.x + ((vx + step_x * 0.5) / proj_w) * stage.w;
+        if mid_x >= top_bar.x && mid_x <= top_bar.x + top_bar.w {
+            overlay.push_line([mid_x, stage.y + ruler_h - 3.5], [mid_x, stage.y + ruler_h], 1.0, tick_minor);
+        }
+        vx += step_x;
+    }
+
+    // Vertical ticks
+    let step_y = choose_step(proj_h, stage.h);
+    let mut vy = 0.0_f32;
+    while vy <= proj_h + 0.5 {
+        let sy = stage.y + (vy / proj_h) * stage.h;
+        if sy >= left_bar.y - 1.0 && sy <= left_bar.y + left_bar.h + 1.0 {
+            overlay.push_line([stage.x + ruler_w - 6.0, sy], [stage.x + ruler_w, sy], 1.0, tick_major);
+            if sy + 12.0 <= left_bar.y + left_bar.h {
+                text.draw_label(
+                    overlay,
+                    UiRect::new(stage.x + 2.0, sy + 1.0, ruler_w - 8.0, 11.0),
+                    &format!("{}", vy.round() as i32),
+                    TextStyle::mono(8.0, TEXT_SECONDARY).with_align(TextAlign::Right),
+                );
+            }
+        }
+        let mid_y = stage.y + ((vy + step_y * 0.5) / proj_h) * stage.h;
+        if mid_y >= left_bar.y && mid_y <= left_bar.y + left_bar.h {
+            overlay.push_line([stage.x + ruler_w - 3.5, mid_y], [stage.x + ruler_w, mid_y], 1.0, tick_minor);
+        }
+        vy += step_y;
+    }
+
+    // Active drag measurement line (distance in px, ΔX, ΔY, and angle °)
+    if let Some((p0, p1)) = state.ruler_measure {
+        let dx_screen = p1[0] - p0[0];
+        let dy_screen = p1[1] - p0[1];
+        if dx_screen.hypot(dy_screen) > 4.0 {
+            let dx_px = (dx_screen / stage.w) * proj_w;
+            let dy_px = (dy_screen / stage.h) * proj_h;
+            let dist_px = dx_px.hypot(dy_px);
+            let angle_deg = (-dy_px).atan2(dx_px).to_degrees();
+
+            // Subtle orthogonal guide legs
+            let leg_col = theme::hex_alpha(0x89dceb, 0.35);
+            overlay.push_line(p0, [p1[0], p0[1]], 1.0, leg_col);
+            overlay.push_line([p1[0], p0[1]], p1, 1.0, leg_col);
+
+            // Primary bright measurement vector
+            overlay.push_line(p0, p1, 2.0, theme::ACCENT_SKY);
+            overlay.push_circle(p0[0], p0[1], 4.0, theme::ACCENT_SKY, theme::hex(0x11111b), 1.0);
+            overlay.push_circle(p1[0], p1[1], 4.0, ACCENT_LAVENDER, theme::hex(0x11111b), 1.0);
+
+            // Midpoint pill readout
+            let readout = format!(
+                "{:.0} px  (ΔX {:.0}, ΔY {:.0}, {:.1}°)",
+                dist_px, dx_px, dy_px, angle_deg
+            );
+            let style = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+            let (tw, _) = text.measure_line(&readout, style);
+            let pw = (tw + 14.0).clamp(110.0, (stage.w - 20.0).max(110.0));
+            let ph = 20.0;
+            let mx = ((p0[0] + p1[0]) * 0.5 - pw * 0.5)
+                .clamp(stage.x + ruler_w + 4.0, (stage.x + stage.w - pw - 4.0).max(stage.x + ruler_w + 4.0));
+            let my = ((p0[1] + p1[1]) * 0.5 - ph - 8.0)
+                .clamp(stage.y + ruler_h + 4.0, (stage.y + stage.h - ph - 4.0).max(stage.y + ruler_h + 4.0));
+            let pr = UiRect::new(mx, my, pw, ph);
+            overlay.push_rounded_rect(pr, theme::hex_alpha(0x11111b, 0.92), 6.0, theme::ACCENT_SKY, 1.0);
+            text.draw_label(overlay, pr, &readout, style);
+        }
+    }
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` hex color strings into normalized RGBA floats.

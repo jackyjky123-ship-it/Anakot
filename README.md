@@ -61,6 +61,15 @@ anakot --project /path/to/project
 
 ## Studio highlights
 
+- **After Effects-style timeline** — crisp cobalt/gold layer color coding, wider
+  track headers, quick-add Text/Shape/Effect/Image buttons (`T`/`S`/etc.), a
+  preview Ruler measurement tool (`R`), and expandable per-layer keyframe lanes
+  for visual and audio properties.
+- **Real-time audio engine** — background `ffmpeg` waveform extraction, linked
+  audio for video clips, multi-track mixing with mute/solo/volume/pan/fades, and
+  live stereo dB meters with PipeWire/PulseAudio/ALSA output.
+- **Inspector Visual tab** — Compositing/Transform/Transitions sections, numeric
+  pills, stopwatch keyframing, expression toggles, and modifier stack polish.
 - **Preview-stage Select Object tool (`O`)** — drag a region over any object on the
   preview stage to identify and select it. It highlights the object, adds a
   `Selected` chip to the AI chat, auto-fills the composer with an edit prompt, and

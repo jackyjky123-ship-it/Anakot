@@ -7,6 +7,7 @@
 //!   anakot --snapshot <out.png> [--width 1440] [--height 900] [--demo-ai-streaming]
 
 mod app;
+mod audio;
 mod branding;
 mod chat;
 mod renderer;
@@ -1782,5 +1783,143 @@ mod tests {
             "expected Error status for missing file, got {:?}",
             state.stage_media_status
         );
+    }
+
+    #[test]
+    fn after_effects_timeline_quick_add_ruler_and_visual_tab_polish() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.select_single_clip(Some("clip-scene-1".into()));
+
+        // Seed two keyframes on transform.opacity and expand track keyframes so sub-lane renders.
+        let mut next = state.manifest.clone();
+        let _ = anakot_core::toggle_property_keyframe(
+            &mut next,
+            "clip-scene-1",
+            "transform.opacity",
+            0.5,
+            0.25,
+            anakot_core::EasingType::EaseInOut,
+        );
+        let _ = anakot_core::toggle_property_keyframe(
+            &mut next,
+            "clip-scene-1",
+            "transform.opacity",
+            2.0,
+            1.0,
+            anakot_core::EasingType::EaseInOut,
+        );
+        state.commit_manifest(next);
+        state.show_keyframes = true;
+        state.expanded_tracks.insert("track-v2".into());
+
+        // Turn on Ruler & verify quick-add icons, Transform pills, clock icons, and `<>` buttons.
+        let mut inp = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+
+        for key in [
+            "preview:ruler",
+            "track:add_text:track-v2",
+            "track:add_shape:track-v2",
+            "track:add_effect:track-v2",
+            "track:add_image:track-v2",
+            "inspector:compositing_toggle",
+            "inspector:transform_toggle",
+            "inspector:transitions_toggle",
+            "inspector:scale_lock",
+            "inspector:pill:PosX",
+            "inspector:pill:PosY",
+            "inspector:pill:AnchorX",
+            "inspector:pill:ShearX",
+            "inspector:pill:Rotation",
+            "inspector:stopwatch:transform.opacity",
+            "inspector:expr_toggle:transform.opacity",
+            "inspector:stopwatch:transform.x",
+            "inspector:stopwatch:transform.originX",
+            "inspector:stopwatch:transform.scaleX",
+            "inspector:stopwatch:transform.shearX",
+            "inspector:stopwatch:transform.rotation",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing expected UI hit target `{key}`"
+            );
+        }
+
+        // Toggle Ruler via button & drag a measurement vector across preview stage.
+        let ruler_btn = renderer.hits.rect_of("preview:ruler").unwrap();
+        let mut click_ruler = InputState::new();
+        click_ruler.mouse_pos = [ruler_btn.x + 10.0, ruler_btn.y + 10.0];
+        click_ruler.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_ruler,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(state.show_ruler);
+
+        let stage = layout.preview_stage;
+        let mut m_press = InputState::new();
+        m_press.mouse_pos = [stage.x + stage.w * 0.25, stage.y + stage.h * 0.35];
+        m_press.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut m_press, 1440.0, 900.0, 1.0);
+        let mut m_drag = InputState::new();
+        m_drag.mouse_pos = [stage.x + stage.w * 0.68, stage.y + stage.h * 0.62];
+        m_drag.mouse_down = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut m_drag, 1440.0, 900.0, 1.0);
+        assert!(state.ruler_measure.is_some());
+
+        // Quick-add an Effect Layer and Text Layer directly from track header icons.
+        let fx_btn = renderer.hits.rect_of("track:add_effect:track-v2").unwrap();
+        let mut m_rel = InputState::new();
+        m_rel.mouse_pos = m_drag.mouse_pos;
+        m_rel.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut m_rel, 1440.0, 900.0, 1.0);
+
+        let clips_before = state.manifest.clips.len();
+        state.playhead_sec = 4.5;
+        let mut click_fx = InputState::new();
+        click_fx.mouse_pos = [fx_btn.x + 8.0, fx_btn.y + 8.0];
+        click_fx.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_fx, 1440.0, 900.0, 1.0);
+        assert_eq!(state.manifest.clips.len(), clips_before + 1);
+        let added_fx = state.primary_selected_clip().unwrap();
+        assert_eq!(added_fx.strip_type, Some(anakot_core::StripType::Effect));
+        assert!(!added_fx.visual_modifiers.is_empty());
+
+        let txt_btn = renderer.hits.rect_of("track:add_text:track-v2").unwrap();
+        state.playhead_sec = 6.0;
+        let mut click_txt = InputState::new();
+        click_txt.mouse_pos = [txt_btn.x + 8.0, txt_btn.y + 8.0];
+        click_txt.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_txt, 1440.0, 900.0, 1.0);
+        assert_eq!(state.manifest.clips.len(), clips_before + 2);
+        let added_txt = state.primary_selected_clip().unwrap();
+        assert_eq!(added_txt.strip_type, Some(anakot_core::StripType::Text));
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Text);
+
+        // Switch back to clip-scene-1 so the Visual tab + AE keyframe sub-lane + Ruler are all visible
+        // in our verification snapshot PNG!
+        state.select_single_clip(Some("clip-scene-1".into()));
+        state.playhead_sec = 1.25;
+        let mut hover_in = InputState::new();
+        hover_in.mouse_pos = [stage.x + stage.w * 0.52, stage.y + stage.h * 0.45];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut hover_in, 1440.0, 900.0, 1.0);
+
+        let snap_path = std::env::temp_dir().join("anakot-ui-verify.png");
+        if let Some(parent) = snap_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let rgba = ctx.readback_rgba8(&target).unwrap();
+        renderer::write_rgba8_png(&snap_path, 1440, 900, &rgba).unwrap();
     }
 }

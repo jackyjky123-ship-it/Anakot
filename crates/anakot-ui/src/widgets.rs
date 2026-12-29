@@ -149,7 +149,7 @@ pub fn draw_icon_button(
     if fill[3] > 0.0 || border[3] > 0.0 {
         ui.push_rounded_rect(rect, fill, RADIUS_CONTROL, border, if border[3] > 0.0 { 1.0 } else { 0.0 });
     }
-    let icon_pad = (rect.w.min(rect.h) * 0.24).clamp(4.0, 9.0);
+    let icon_pad = (rect.w.min(rect.h) * 0.19).clamp(2.5, 8.0);
     let icon_rect = UiRect::new(
         rect.x + icon_pad,
         rect.y + icon_pad,

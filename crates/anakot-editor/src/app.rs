@@ -173,6 +173,18 @@ impl AnakotApp {
                                 self.state.layout_cfg.fullscreen_preview =
                                     !self.state.layout_cfg.fullscreen_preview;
                             }
+                            "r" => {
+                                self.state.show_ruler = !self.state.show_ruler;
+                                if !self.state.show_ruler {
+                                    self.state.ruler_measure = None;
+                                    self.state.show_toast("Ruler hidden");
+                                } else {
+                                    self.state.select_object_mode = false;
+                                    self.state.show_toast(
+                                        "Ruler ON (R) — drag on preview to measure px & angle",
+                                    );
+                                }
+                            }
                             "k" if mods.shift => {
                                 self.state.show_keyframes = !self.state.show_keyframes;
                             }

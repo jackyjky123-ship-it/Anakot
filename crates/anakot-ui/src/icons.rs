@@ -63,6 +63,16 @@ pub enum Icon {
     Stopwatch,
     FolderPlus,
     Minus,
+    Ruler,
+    TextLayer,
+    Shapes,
+    Palette,
+    Image,
+    Cube,
+    CodeBrackets,
+    Caption,
+    Playback,
+    VisualLayer,
 }
 
 /// Draw `icon` centered inside `rect` using `color`.
@@ -496,39 +506,179 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
             ui.push_line([cx + r * 0.28, cy - r * 0.68], [cx + r * 0.28, cy - r * 0.45], stroke, color);
         }
         Icon::Stopwatch => {
-            // Crisp After Effects / Shrimply stopwatch: crown + top stem + side pusher + dial + hands
-            let dial_cy = cy + r * 0.14;
+            // Crystal-clear After Effects / Shrimply clock-stopwatch icon:
+            // thick round bezel, distinct crown button + stem, side pusher, bold hands.
+            let st = (s * 0.125).clamp(1.5, 2.5);
+            let dial_cy = cy + r * 0.16;
             let dial_r = r * 0.68;
-            // Top crown cap & stem
+            // Top flat crown button & stem
             ui.push_line(
-                [cx - r * 0.28, cy - r * 0.88],
-                [cx + r * 0.28, cy - r * 0.88],
-                stroke * 1.1,
+                [cx - r * 0.34, cy - r * 0.88],
+                [cx + r * 0.34, cy - r * 0.88],
+                st * 1.15,
                 color,
             );
             ui.push_line(
                 [cx, cy - r * 0.88],
                 [cx, dial_cy - dial_r],
-                stroke,
+                st,
                 color,
             );
-            // Diagonal side pusher button at upper-right
+            // Upper-right angled pusher button
             ui.push_line(
-                [cx + dial_r * 0.65, dial_cy - dial_r * 0.65],
-                [cx + dial_r * 0.92, dial_cy - dial_r * 0.92],
-                stroke,
+                [cx + dial_r * 0.64, dial_cy - dial_r * 0.64],
+                [cx + dial_r * 0.96, dial_cy - dial_r * 0.96],
+                st * 1.05,
                 color,
             );
-            // Circular clock bezel
-            ui.push_circle(cx, dial_cy, dial_r, [0.0; 4], color, stroke);
-            // Clock hands + center pivot
-            ui.push_circle(cx, dial_cy, (stroke * 0.65).max(1.0), color, [0.0; 4], 0.0);
-            ui.push_line([cx, dial_cy], [cx, dial_cy - dial_r * 0.56], stroke, color);
+            // Crisp circular clock face bezel
+            ui.push_circle(cx, dial_cy, dial_r, [0.0; 4], color, st);
+            // Center dot + high-contrast clock hands (12 o'clock and ~2 o'clock)
+            ui.push_circle(cx, dial_cy, (st * 0.65).max(1.2), color, [0.0; 4], 0.0);
+            ui.push_line([cx, dial_cy], [cx, dial_cy - dial_r * 0.54], st, color);
             ui.push_line(
                 [cx, dial_cy],
-                [cx + dial_r * 0.42, dial_cy + dial_r * 0.14],
-                stroke * 0.9,
+                [cx + dial_r * 0.42, dial_cy - dial_r * 0.18],
+                st * 0.95,
                 color,
+            );
+        }
+        Icon::Ruler => {
+            // Diagonal tilted ruler matching reference image 3 (with crisp edge ticks)
+            let ux = 0.707_106_77_f32;
+            let uy = -0.707_106_77_f32;
+            let nx = 0.707_106_77_f32;
+            let ny = 0.707_106_77_f32;
+            let hl = r * 0.88;
+            let hw = r * 0.34;
+            let pt = |u: f32, v: f32| [cx + ux * u + nx * v, cy + uy * u + ny * v];
+            let p0 = pt(-hl, -hw);
+            let p1 = pt(hl, -hw);
+            let p2 = pt(hl, hw);
+            let p3 = pt(-hl, hw);
+            ui.push_line(p0, p1, stroke * 1.05, color);
+            ui.push_line(p1, p2, stroke * 1.05, color);
+            ui.push_line(p2, p3, stroke * 1.05, color);
+            ui.push_line(p3, p0, stroke * 1.05, color);
+            // Crisp measurement ticks along the upper-left edge
+            for (idx, frac) in [-0.55_f32, -0.22, 0.11, 0.44].iter().enumerate() {
+                let u = hl * *frac;
+                let depth = if idx % 2 == 0 { hw * 0.95 } else { hw * 0.52 };
+                ui.push_line(pt(u, -hw), pt(u, -hw + depth), stroke * 0.9, color);
+            }
+        }
+        Icon::TextLayer => {
+            // Bold geometric capital 'A' matching track header & text clips in reference image 4
+            let top = [cx, cy - r * 0.78];
+            let bl = [cx - r * 0.62, cy + r * 0.78];
+            let br = [cx + r * 0.62, cy + r * 0.78];
+            ui.push_line(top, bl, stroke * 1.35, color);
+            ui.push_line(top, br, stroke * 1.35, color);
+            ui.push_line(
+                [cx - r * 0.38, cy + r * 0.24],
+                [cx + r * 0.38, cy + r * 0.24],
+                stroke * 1.25,
+                color,
+            );
+        }
+        Icon::Shapes => {
+            // Cluster of 3 geometric primitives (triangle, circle, square) matching reference image 4
+            // Top-left triangle
+            ui.push_line([cx - r * 0.45, cy - r * 0.72], [cx - r * 0.85, cy - r * 0.08], stroke, color);
+            ui.push_line([cx - r * 0.45, cy - r * 0.72], [cx - r * 0.05, cy - r * 0.08], stroke, color);
+            ui.push_line([cx - r * 0.85, cy - r * 0.08], [cx - r * 0.05, cy - r * 0.08], stroke, color);
+            // Bottom-left circle
+            ui.push_circle(cx - r * 0.32, cy + r * 0.44, r * 0.32, color, [0.0; 4], 0.0);
+            // Right square
+            ui.push_rounded_rect(
+                UiRect::new(cx + r * 0.14, cy - r * 0.36, r * 0.66, r * 0.66),
+                color,
+                1.0,
+                [0.0; 4],
+                0.0,
+            );
+        }
+        Icon::Palette => {
+            // Artist palette + brush stroke matching Effect Layer icon in reference image 4
+            ui.push_circle(cx, cy + r * 0.04, r * 0.76, [0.0; 4], color, stroke);
+            ui.push_circle(cx - r * 0.32, cy - r * 0.22, stroke * 0.72, color, [0.0; 4], 0.0);
+            ui.push_circle(cx + r * 0.12, cy - r * 0.34, stroke * 0.72, color, [0.0; 4], 0.0);
+            ui.push_circle(cx + r * 0.38, cy + r * 0.04, stroke * 0.72, color, [0.0; 4], 0.0);
+            ui.push_circle(cx - r * 0.22, cy + r * 0.34, stroke * 0.72, color, [0.0; 4], 0.0);
+            // Diagonal brush handle
+            ui.push_line(
+                [cx + r * 0.08, cy + r * 0.56],
+                [cx + r * 0.86, cy - r * 0.72],
+                stroke * 1.05,
+                color,
+            );
+        }
+        Icon::Image => {
+            // Framed landscape picture icon matching Image clip in reference image 4
+            let frame = UiRect::new(cx - r * 0.84, cy - r * 0.68, r * 1.68, r * 1.36);
+            ui.push_rounded_rect(frame, [0.0; 4], 2.0, color, stroke);
+            ui.push_circle(cx - r * 0.36, cy - r * 0.26, r * 0.16, color, [0.0; 4], 0.0);
+            ui.push_line([frame.x + 1.5, frame.y + frame.h - 2.0], [cx - r * 0.16, cy + r * 0.08], stroke, color);
+            ui.push_line([cx - r * 0.16, cy + r * 0.08], [cx + r * 0.22, cy + r * 0.38], stroke, color);
+            ui.push_line([cx + r * 0.22, cy + r * 0.38], [cx + r * 0.52, cy + r * 0.06], stroke, color);
+            ui.push_line([cx + r * 0.52, cy + r * 0.06], [frame.x + frame.w - 1.5, frame.y + frame.h - 2.0], stroke, color);
+        }
+        Icon::Cube => {
+            // Isometric 3D cube matching reference image 4
+            let top = [cx, cy - r * 0.82];
+            let tl = [cx - r * 0.72, cy - r * 0.42];
+            let tr = [cx + r * 0.72, cy - r * 0.42];
+            let mid = [cx, cy];
+            let bl = [cx - r * 0.72, cy + r * 0.42];
+            let br = [cx + r * 0.72, cy + r * 0.42];
+            let bot = [cx, cy + r * 0.82];
+            ui.push_line(top, tl, stroke, color);
+            ui.push_line(top, tr, stroke, color);
+            ui.push_line(tl, bl, stroke, color);
+            ui.push_line(tr, br, stroke, color);
+            ui.push_line(bl, bot, stroke, color);
+            ui.push_line(br, bot, stroke, color);
+            ui.push_line(tl, mid, stroke * 0.9, color);
+            ui.push_line(tr, mid, stroke * 0.9, color);
+            ui.push_line(mid, bot, stroke * 0.9, color);
+        }
+        Icon::CodeBrackets => {
+            // Crisp `< >` expression/keyframe graph toggle matching reference image 2
+            let d = r * 0.44;
+            ui.push_line([cx - r * 0.22, cy - d], [cx - r * 0.72, cy], stroke * 1.1, color);
+            ui.push_line([cx - r * 0.72, cy], [cx - r * 0.22, cy + d], stroke * 1.1, color);
+            ui.push_line([cx + r * 0.22, cy - d], [cx + r * 0.72, cy], stroke * 1.1, color);
+            ui.push_line([cx + r * 0.72, cy], [cx + r * 0.22, cy + d], stroke * 1.1, color);
+        }
+        Icon::Caption => {
+            // Rounded CC badge icon matching S0 track header in reference image 1
+            let box_r = UiRect::new(cx - r * 0.86, cy - r * 0.62, r * 1.72, r * 1.24);
+            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
+            // Left C
+            ui.push_line([cx - r * 0.14, cy - r * 0.28], [cx - r * 0.48, cy - r * 0.28], stroke, color);
+            ui.push_line([cx - r * 0.48, cy - r * 0.28], [cx - r * 0.48, cy + r * 0.28], stroke, color);
+            ui.push_line([cx - r * 0.48, cy + r * 0.28], [cx - r * 0.14, cy + r * 0.28], stroke, color);
+            // Right C
+            ui.push_line([cx + r * 0.48, cy - r * 0.28], [cx + r * 0.14, cy - r * 0.28], stroke, color);
+            ui.push_line([cx + r * 0.14, cy - r * 0.28], [cx + r * 0.14, cy + r * 0.28], stroke, color);
+            ui.push_line([cx + r * 0.14, cy + r * 0.28], [cx + r * 0.48, cy + r * 0.28], stroke, color);
+        }
+        Icon::Playback => {
+            // Speedometer / gauge arc + needle matching Playback tab icon in reference image 2
+            ui.push_circle(cx, cy + r * 0.1, r * 0.72, [0.0; 4], color, stroke);
+            ui.push_line([cx, cy + r * 0.1], [cx + r * 0.42, cy - r * 0.34], stroke * 1.05, color);
+            ui.push_circle(cx, cy + r * 0.1, stroke * 0.75, color, [0.0; 4], 0.0);
+        }
+        Icon::VisualLayer => {
+            // Framed visual split icon matching Visual tab icon in reference image 2
+            let box_r = UiRect::new(cx - r * 0.82, cy - r * 0.72, r * 1.64, r * 1.44);
+            ui.push_rounded_rect(box_r, [0.0; 4], 2.0, color, stroke);
+            ui.push_rounded_rect(
+                UiRect::new(box_r.x + 1.5, box_r.y + 1.5, box_r.w * 0.45, box_r.h - 3.0),
+                color,
+                1.0,
+                [0.0; 4],
+                0.0,
             );
         }
         Icon::FolderPlus => {

@@ -50,8 +50,12 @@ pub enum InspectorClipTab {
 pub enum InspectorFloatProp {
     PosX,
     PosY,
+    AnchorX,
+    AnchorY,
     ScaleX,
     ScaleY,
+    ShearX,
+    ShearY,
     Rotation,
     Opacity,
     Volume,
@@ -85,6 +89,8 @@ pub struct MediaBinItem {
     pub path: Option<String>,
     pub motion_scene: Option<String>,
     pub folder_id: Option<String>,
+    pub has_audio: bool,
+    pub waveform_peaks: Option<Vec<f32>>,
 }
 
 /// Preview-stage object currently selected with the Adobe-style Select Object tool.
@@ -157,6 +163,27 @@ pub enum ActiveDrag {
         clip_id: String,
         prop: InspectorFloatProp,
         initial_manifest: ProjectManifest,
+    },
+    InspectorScrubFloat {
+        clip_id: String,
+        prop: InspectorFloatProp,
+        start_mouse_x: f32,
+        initial_value: f32,
+        sensitivity: f32,
+        min: f32,
+        max: f32,
+        kf_path: Option<String>,
+        local_t: f64,
+        initial_manifest: ProjectManifest,
+    },
+    MoveKeyframe {
+        clip_id: String,
+        property_path: String,
+        keyframe_id: String,
+        initial_manifest: ProjectManifest,
+    },
+    MeasureRuler {
+        origin: [f32; 2],
     },
     InspectorVisualModParam {
         clip_id: String,
@@ -246,6 +273,8 @@ pub struct EditorState {
     pub frame_time_ms: f32,
     pub last_draw_primitives: usize,
     pub show_guides: bool,
+    pub show_ruler: bool,
+    pub ruler_measure: Option<([f32; 2], [f32; 2])>,
     pub time_sec: f32,
 
     // Follow-AI live preview state
@@ -286,6 +315,12 @@ pub struct EditorState {
     pub selected_track_id: Option<String>,
     pub track_solo_id: Option<String>,
     pub collapsed_modifiers: HashSet<String>,
+    pub expanded_tracks: HashSet<String>,
+    pub expanded_kf_props: HashSet<String>,
+    pub scale_locked: bool,
+    pub compositing_collapsed: bool,
+    pub transform_collapsed: bool,
+    pub transitions_collapsed: bool,
     pub modifier_clipboard: Option<ModifierClipboard>,
     pub show_add_modifier_menu: bool,
     pub add_modifier_is_audio: bool,
@@ -330,6 +365,7 @@ pub struct EditorState {
 
     // Audio stereo meter (left, right, left_peak, right_peak) in 0..=1
     pub stereo_meter: [f32; 4],
+    audio: crate::audio::AudioEngine,
 
     // Right AI Co-Editor & Phase 5 Self-Updater
     pub chat: ChatUiState,
@@ -411,6 +447,8 @@ impl EditorState {
                         path: None,
                         motion_scene: Some(mpath.to_string()),
                         folder_id: None,
+                        has_audio: false,
+                        waveform_peaks: None,
                     });
                 }
                 if welcome_scenes.len() < 3 {
@@ -422,6 +460,11 @@ impl EditorState {
                 }
             } else if let Some(spath) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty()) {
                 if seen_source.insert(spath.to_string()) {
+                    let has_audio = clip.kind == TrackKind::Audio
+                        || clip
+                            .waveform_peaks
+                            .as_ref()
+                            .is_some_and(|p| !p.is_empty());
                     media_bin.push(MediaBinItem {
                         name: clip.name.clone(),
                         kind: clip.kind,
@@ -429,6 +472,8 @@ impl EditorState {
                         path: Some(spath.to_string()),
                         motion_scene: None,
                         folder_id: None,
+                        has_audio,
+                        waveform_peaks: clip.waveform_peaks.clone(),
                     });
                 }
             } else if project_root.is_none() && clip.kind == TrackKind::Audio {
@@ -439,6 +484,8 @@ impl EditorState {
                     path: None,
                     motion_scene: None,
                     folder_id: None,
+                    has_audio: true,
+                    waveform_peaks: clip.waveform_peaks.clone(),
                 });
             }
         }
@@ -455,6 +502,8 @@ impl EditorState {
                     path: None,
                     motion_scene: Some(rel_path.clone()),
                     folder_id: None,
+                    has_audio: false,
+                    waveform_peaks: None,
                 });
             }
         }
@@ -481,6 +530,8 @@ impl EditorState {
             frame_time_ms: 16.6,
             last_draw_primitives: 0,
             show_guides: false,
+            show_ruler: false,
+            ruler_measure: None,
             time_sec: 0.0,
             follow_ai: true,
             follow_ai_paused_by_user: false,
@@ -511,6 +562,12 @@ impl EditorState {
             selected_track_id: None,
             track_solo_id: None,
             collapsed_modifiers: HashSet::new(),
+            expanded_tracks: HashSet::new(),
+            expanded_kf_props: HashSet::new(),
+            scale_locked: true,
+            compositing_collapsed: false,
+            transform_collapsed: false,
+            transitions_collapsed: false,
             modifier_clipboard: None,
             show_add_modifier_menu: false,
             add_modifier_is_audio: false,
@@ -553,6 +610,7 @@ impl EditorState {
             export_status: None,
             export_rx: None,
             stereo_meter: [0.34, 0.29, 0.56, 0.51],
+            audio: crate::audio::AudioEngine::new(),
             chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
             updater: UpdaterUiState::new(probe_providers, std::env::args().skip(1).collect()),
         }
@@ -565,7 +623,59 @@ impl EditorState {
         self.watcher = Some(watcher);
         self.watch_rx = Some(rx);
         self.project_root = Some(root.to_path_buf());
+        self.request_missing_waveforms();
         Ok(())
+    }
+
+    /// Queue background audio decode + waveform extraction for any clip on the
+    /// timeline with a `source_path` that doesn't yet have waveform peaks.
+    pub fn request_missing_waveforms(&mut self) {
+        let mut to_decode = Vec::new();
+        for clip in &self.manifest.clips {
+            if !matches!(clip.kind, TrackKind::Video | TrackKind::Audio)
+                || clip.motion_path().is_some()
+            {
+                continue;
+            }
+            let has_peaks = clip
+                .waveform_peaks
+                .as_ref()
+                .is_some_and(|p| !p.is_empty());
+            if has_peaks {
+                continue;
+            }
+            let Some(raw) = clip
+                .source_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let resolved = self.resolve_media_path(raw);
+            if resolved.is_file() && !is_image_path(&resolved) {
+                to_decode.push(resolved);
+            }
+        }
+        for path in to_decode {
+            self.audio.ensure_decoded(&path);
+        }
+    }
+
+    fn sync_audio_playback(&mut self) {
+        let root = self.project_root.clone();
+        let root_dir = self.manifest.root_dir.clone();
+        let clips = crate::audio::collect_audible_clips(
+            &self.manifest,
+            self.track_solo_id.as_deref(),
+            |raw| resolve_media_path_with(root.as_deref(), &root_dir, raw),
+        );
+        self.audio.sync_playback(
+            self.is_playing,
+            self.playhead_sec,
+            self.playback_speed,
+            clips,
+        );
     }
 
     /// Returns `true` when external filesystem watchers or background async jobs
@@ -576,6 +686,7 @@ impl EditorState {
             || self.updater.is_busy()
             || self.tts_rx.is_some()
             || self.export_rx.is_some()
+            || self.audio.has_pending_waveforms()
     }
 
     /// Poll only non-blocking background channels (ProjectWatcher, provider probe,
@@ -640,6 +751,42 @@ impl EditorState {
                     }
                 }
                 dirty = true;
+            }
+        }
+
+        let decoded_audio = self.audio.poll_waveforms();
+        if !decoded_audio.is_empty() {
+            let root = self.project_root.clone();
+            let root_dir = self.manifest.root_dir.clone();
+            for meta in decoded_audio {
+                if !meta.has_audio || meta.waveform_peaks.is_empty() {
+                    continue;
+                }
+                for clip in &mut self.manifest.clips {
+                    let Some(raw) = clip.source_path.as_deref().map(str::trim) else {
+                        continue;
+                    };
+                    if raw.is_empty() {
+                        continue;
+                    }
+                    let resolved = resolve_media_path_with(root.as_deref(), &root_dir, raw);
+                    if resolved == meta.path
+                        && clip.waveform_peaks.as_ref().is_none_or(|p| p.is_empty())
+                    {
+                        clip.waveform_peaks = Some(meta.waveform_peaks.clone());
+                        dirty = true;
+                    }
+                }
+                for item in &mut self.media_bin {
+                    if let Some(raw) = item.path.as_deref() {
+                        if resolve_media_path_with(root.as_deref(), &root_dir, raw) == meta.path {
+                            item.has_audio = true;
+                            if item.waveform_peaks.as_ref().is_none_or(|p| p.is_empty()) {
+                                item.waveform_peaks = Some(meta.waveform_peaks.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1011,56 +1158,31 @@ impl EditorState {
             animate = true;
         }
 
-        // Update stereo dB meter from audio clips at playhead.
+        // Sync real-time multi-track audio playback with playhead & clip state.
+        self.sync_audio_playback();
+
+        // Update stereo dB meter from real audio mixer peaks (or fallback).
         self.update_stereo_meter(dt);
 
         animate
     }
 
     fn update_stereo_meter(&mut self, dt: f32) {
-        let mut energy = 0.0_f32;
-        if self.is_playing {
-            let t = self.playhead_sec;
-            for clip in &self.manifest.clips {
-                if clip.kind != TrackKind::Audio || clip.muted == Some(true) {
-                    continue;
-                }
-                let track_muted = self
-                    .manifest
-                    .tracks
-                    .iter()
-                    .find(|tr| tr.id == clip.track_id)
-                    .is_some_and(|tr| tr.muted);
-                if track_muted {
-                    continue;
-                }
-                if t >= clip.timeline_start && t <= clip.timeline_end() {
-                    let frac = ((t - clip.timeline_start) / clip.duration.max(0.01)).clamp(0.0, 0.999);
-                    let sample = clip
-                        .waveform_peaks
-                        .as_ref()
-                        .and_then(|p| {
-                            if p.is_empty() {
-                                None
-                            } else {
-                                Some(p[(frac * p.len() as f64) as usize])
-                            }
-                        })
-                        .unwrap_or(0.45);
-                    energy = (energy + sample * clip.volume as f32).min(0.98);
-                }
+        let (target_l, target_r) = if self.is_playing {
+            let (real_l, real_r) = self.audio.current_stereo_peaks();
+            if real_l > 1e-4 || real_r > 1e-4 {
+                (real_l.clamp(0.0, 0.99), real_r.clamp(0.0, 0.99))
+            } else {
+                (
+                    self.stereo_meter[0] * (1.0 - (dt * 6.0).min(0.6)),
+                    self.stereo_meter[1] * (1.0 - (dt * 6.0).min(0.6)),
+                )
             }
-        }
-
-        let target_l = if self.is_playing {
-            (energy * (0.92 + 0.08 * (self.time_sec * 11.0).sin())).clamp(0.04, 0.98)
         } else {
-            self.stereo_meter[0] * (1.0 - (dt * 4.0).min(0.5))
-        };
-        let target_r = if self.is_playing {
-            (energy * (0.88 + 0.12 * (self.time_sec * 13.7 + 0.9).cos())).clamp(0.04, 0.98)
-        } else {
-            self.stereo_meter[1] * (1.0 - (dt * 4.0).min(0.5))
+            (
+                self.stereo_meter[0] * (1.0 - (dt * 4.0).min(0.5)),
+                self.stereo_meter[1] * (1.0 - (dt * 4.0).min(0.5)),
+            )
         };
 
         self.stereo_meter[0] = self.stereo_meter[0] * 0.65 + target_l * 0.35;
@@ -1074,27 +1196,7 @@ impl EditorState {
     /// Resolve a clip's `source_path` against `project_root`, `manifest.root_dir`,
     /// or the unsaved demo temp folder used by `import_media_file`.
     pub fn resolve_media_path(&self, raw: &str) -> PathBuf {
-        let p = Path::new(raw);
-        if p.is_absolute() {
-            return p.to_path_buf();
-        }
-        if let Some(root) = &self.project_root {
-            return root.join(p);
-        }
-        if !self.manifest.root_dir.trim().is_empty() {
-            let candidate = PathBuf::from(&self.manifest.root_dir).join(p);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-        let demo_candidate = std::env::temp_dir().join("anakot-demo").join(p);
-        if demo_candidate.is_file() {
-            return demo_candidate;
-        }
-        if !self.manifest.root_dir.trim().is_empty() {
-            return PathBuf::from(&self.manifest.root_dir).join(p);
-        }
-        p.to_path_buf()
+        resolve_media_path_with(self.project_root.as_deref(), &self.manifest.root_dir, raw)
     }
 
     fn compute_clip_transition(clip: &Clip, local_t: f64) -> Option<ActiveTransitionPreset> {
@@ -1347,6 +1449,234 @@ impl EditorState {
         self.show_toast(format!("Added track {track_name}"));
     }
 
+    /// Quick-add an After Effects-style Text layer clip on `track_id` at the playhead.
+    pub fn add_text_layer_on_track(&mut self, track_id: &str) {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if track.locked {
+            self.show_toast("Track is locked — unlock to add text");
+            return;
+        }
+        let kind = if track.kind == TrackKind::Audio {
+            TrackKind::Caption
+        } else {
+            track.kind
+        };
+        let mut next = self.manifest.clone();
+        let id = format!("clip-txt-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            id.clone(),
+            track_id.to_string(),
+            kind,
+            "Text Layer",
+            self.playhead_sec,
+            4.0,
+        );
+        clip.strip_type = Some(anakot_core::StripType::Text);
+        clip.text = Some(anakot_core::TextStripData {
+            text: "New Text Layer".to_string(),
+            size: 56.0,
+            color: "#ffffff".to_string(),
+            align: anakot_core::TextAlign::Center,
+            valign: Some(anakot_core::TextValign::Middle),
+            wrap_width: None,
+            outline: Some(anakot_core::TextOutline {
+                width: 2.0,
+                color: "#11111b".to_string(),
+            }),
+            shadow: Some(anakot_core::TextShadow {
+                dx: 0.0,
+                dy: 3.0,
+                blur: 8.0,
+                color: "#000000".to_string(),
+            }),
+            font_family: Some("Sans-Serif".to_string()),
+            bold: Some(true),
+            italic: Some(false),
+            box_enabled: Some(false),
+            box_color: None,
+            box_margin: None,
+        });
+        clip.intro_transition = Some(anakot_core::Transition {
+            kind: TransitionKind::Fade,
+            placement: TransitionPlacement::Intro,
+            duration: 0.35,
+            easing: EasingType::EaseOut,
+            preset: Some(TransitionPreset::Fade),
+            linked: false,
+        });
+        next.clips.push(clip);
+        self.commit_manifest(next);
+        self.select_single_clip(Some(id));
+        self.clip_tab = InspectorClipTab::Text;
+        self.show_toast("Added Text Layer at playhead");
+    }
+
+    /// Quick-add an After Effects-style Shape / Motion layer clip on `track_id` at the playhead.
+    pub fn add_shape_layer_on_track(&mut self, track_id: &str) {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if track.locked {
+            self.show_toast("Track is locked — unlock to add shape");
+            return;
+        }
+        let mut next = self.manifest.clone();
+        let id = format!("clip-shp-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            id.clone(),
+            track_id.to_string(),
+            TrackKind::Video,
+            "Shape Layer",
+            self.playhead_sec,
+            4.0,
+        );
+        clip.strip_type = Some(anakot_core::StripType::Motion);
+        clip.intro_transition = Some(anakot_core::Transition {
+            kind: TransitionKind::Fade,
+            placement: TransitionPlacement::Intro,
+            duration: 0.3,
+            easing: EasingType::EaseOut,
+            preset: Some(TransitionPreset::Fade),
+            linked: false,
+        });
+        next.clips.push(clip);
+        self.commit_manifest(next);
+        self.select_single_clip(Some(id));
+        self.clip_tab = InspectorClipTab::Effect;
+        self.show_toast("Added Shape Layer at playhead");
+    }
+
+    /// Quick-add an After Effects-style Effect / Adjustment layer clip on `track_id` at the playhead.
+    pub fn add_effect_layer_on_track(&mut self, track_id: &str) {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if track.locked {
+            self.show_toast("Track is locked — unlock to add effect layer");
+            return;
+        }
+        let mut next = self.manifest.clone();
+        let id = format!("clip-fx-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            id.clone(),
+            track_id.to_string(),
+            TrackKind::Video,
+            "Effect Layer",
+            self.playhead_sec,
+            4.0,
+        );
+        clip.strip_type = Some(anakot_core::StripType::Effect);
+        clip.effect = Some(anakot_core::StripEffect {
+            effect_type: anakot_core::EffectStripType::ColorMix,
+            power: Some(1.0),
+            angle: None,
+            transition: None,
+            blur: None,
+            speed: None,
+            input1: None,
+            input2: None,
+        });
+        clip.intro_transition = Some(anakot_core::Transition {
+            kind: TransitionKind::Fade,
+            placement: TransitionPlacement::Intro,
+            duration: 0.35,
+            easing: EasingType::EaseOut,
+            preset: Some(TransitionPreset::Fade),
+            linked: false,
+        });
+        next.clips.push(clip);
+        let _ = add_visual_modifier(
+            &mut next,
+            &id,
+            VisualModifierEffect::ColorCorrection {
+                exposure: 0.0,
+                brightness: 0.0,
+                contrast: 1.08,
+                saturation: 1.12,
+                temperature: 0.0,
+                tint: 0.0,
+                hue: 0.0,
+            },
+        );
+        self.commit_manifest(next);
+        self.select_single_clip(Some(id));
+        self.clip_tab = InspectorClipTab::Effect;
+        self.show_toast("Added Effect Layer — adjust in Visual tab");
+    }
+
+    /// Quick-add an Image layer clip directly onto `track_id` at the playhead from a chosen path.
+    pub fn add_image_layer_from_path(&mut self, track_id: &str, path: &Path) {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if track.locked {
+            self.show_toast("Track is locked — unlock to add image");
+            return;
+        }
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let Ok(meta) = import_media_files(&root, path, TrackKind::Video) else {
+            self.show_toast("Failed to import image");
+            return;
+        };
+        let mut next = self.manifest.clone();
+        let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            id.clone(),
+            track_id.to_string(),
+            TrackKind::Video,
+            meta.file_name.clone(),
+            self.playhead_sec,
+            meta.duration.max(4.0),
+        );
+        clip.strip_type = Some(anakot_core::StripType::Image);
+        clip.source_path = Some(meta.relative_path.clone());
+        next.clips.push(clip);
+        self.media_bin.push(MediaBinItem {
+            name: meta.file_name.clone(),
+            kind: TrackKind::Video,
+            duration: meta.duration.max(4.0),
+            path: Some(meta.relative_path),
+            motion_scene: None,
+            folder_id: self.active_media_folder_id.clone(),
+            has_audio: false,
+            waveform_peaks: None,
+        });
+        self.commit_manifest(next);
+        self.select_single_clip(Some(id));
+        self.show_toast(format!("Added Image Layer: {}", meta.file_name));
+    }
+
+    /// Toggle After Effects-style expandable keyframe property lanes beneath `track_id`.
+    pub fn toggle_track_keyframes_expanded(&mut self, track_id: &str) {
+        if !self.expanded_tracks.remove(track_id) {
+            self.expanded_tracks.insert(track_id.to_string());
+        }
+    }
+
+    /// Return `true` when `track_id` should display expanded keyframe sub-rows on the timeline.
+    pub fn is_track_keyframes_expanded(&self, track_id: &str) -> bool {
+        self.expanded_tracks.contains(track_id)
+            || (self.show_keyframes
+                && self.manifest.clips.iter().any(|c| {
+                    c.track_id == track_id
+                        && (c
+                            .keyframes
+                            .as_ref()
+                            .is_some_and(|m| m.values().any(|v| !v.is_empty()))
+                            || c.visual_modifiers
+                                .iter()
+                                .any(|m| m.keyframes.values().any(|v| !v.is_empty()))
+                            || c.audio_modifiers
+                                .iter()
+                                .any(|m| m.keyframes.values().any(|v| !v.is_empty())))
+                }))
+    }
+
     pub fn insert_media_bin_item(&mut self, item: &MediaBinItem) {
         let mut next = self.manifest.clone();
         let target_track = next
@@ -1356,6 +1686,14 @@ impl EditorState {
             .map(|t| t.id.clone())
             .unwrap_or_else(|| "track-v2".to_string());
         let id = format!("clip-{}", uuid::Uuid::new_v4().simple());
+        let has_video_audio = item.kind == TrackKind::Video
+            && (item.has_audio || item.waveform_peaks.as_ref().is_some_and(|p| !p.is_empty()));
+        let group_id = if has_video_audio {
+            Some(format!("grp-{}", uuid::Uuid::new_v4().simple()))
+        } else {
+            None
+        };
+
         let mut clip = Clip::new(
             id.clone(),
             target_track,
@@ -1366,8 +1704,54 @@ impl EditorState {
         );
         clip.source_path = item.path.clone();
         clip.motion_scene = item.motion_scene.clone();
+        clip.waveform_peaks = item.waveform_peaks.clone();
+        clip.connected_group_id = group_id.clone();
         next.clips.push(clip);
+
+        // Pair video clips that contain audio with a linked audio clip on A1 so
+        // the timeline immediately displays a full emerald waveform and lets
+        // users mute/adjust/fade the audio independently.
+        if has_video_audio {
+            let audio_track_id = if let Some(tid) = next
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Audio)
+                .min_by_key(|t| t.order)
+                .map(|t| t.id.clone())
+            {
+                tid
+            } else {
+                let order = next.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1;
+                let tid = "track-a1".to_string();
+                next.tracks.push(Track {
+                    id: tid.clone(),
+                    kind: TrackKind::Audio,
+                    name: "A1".to_string(),
+                    muted: false,
+                    hidden: false,
+                    locked: false,
+                    order,
+                    channel: Some(1),
+                });
+                tid
+            };
+            let audio_id = format!("clip-{}", uuid::Uuid::new_v4().simple());
+            let mut audio_clip = Clip::new(
+                audio_id,
+                audio_track_id,
+                TrackKind::Audio,
+                format!("{} (Audio)", item.name),
+                self.playhead_sec,
+                item.duration,
+            );
+            audio_clip.source_path = item.path.clone();
+            audio_clip.waveform_peaks = item.waveform_peaks.clone();
+            audio_clip.connected_group_id = group_id;
+            next.clips.push(audio_clip);
+        }
+
         self.commit_manifest(next);
+        self.request_missing_waveforms();
         self.select_single_clip(Some(id));
         self.show_toast(format!("Inserted {}", item.name));
     }
@@ -1486,6 +1870,8 @@ impl EditorState {
             path: Some(meta.relative_path),
             motion_scene: None,
             folder_id: self.active_media_folder_id.clone(),
+            has_audio: meta.has_audio,
+            waveform_peaks: meta.waveform_peaks,
         };
         self.media_bin.push(item.clone());
         self.insert_media_bin_item(&item);
@@ -1947,6 +2333,30 @@ pub fn clamp_trim_target_non_overlapping(
     }
 }
 
+fn resolve_media_path_with(project_root: Option<&Path>, manifest_root_dir: &str, raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if let Some(root) = project_root {
+        return root.join(p);
+    }
+    if !manifest_root_dir.trim().is_empty() {
+        let candidate = PathBuf::from(manifest_root_dir).join(p);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let demo_candidate = std::env::temp_dir().join("anakot-demo").join(p);
+    if demo_candidate.is_file() {
+        return demo_candidate;
+    }
+    if !manifest_root_dir.trim().is_empty() {
+        return PathBuf::from(manifest_root_dir).join(p);
+    }
+    p.to_path_buf()
+}
+
 fn media_kind_for_path(path: &Path) -> Option<TrackKind> {
     if !path.is_file() {
         return None;
@@ -2071,5 +2481,51 @@ mod tests {
             tmp.path().join("missing.mp4")
         ])
         .is_empty());
+    }
+
+    #[test]
+    fn inserting_video_with_audio_creates_linked_audio_clip_and_waveforms() {
+        let mut state = EditorState::new_demo(false);
+        state.manifest.clips.clear();
+        state.playhead_sec = 2.0;
+
+        let peaks = vec![0.25_f32, 0.8, 0.4, 0.9];
+        let item = MediaBinItem {
+            name: "sample.mp4".into(),
+            kind: TrackKind::Video,
+            duration: 5.0,
+            path: Some("assets/video/sample.mp4".into()),
+            motion_scene: None,
+            folder_id: None,
+            has_audio: true,
+            waveform_peaks: Some(peaks.clone()),
+        };
+
+        state.insert_media_bin_item(&item);
+        assert_eq!(state.manifest.clips.len(), 2, "expected video + linked audio clip");
+
+        let video = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.kind == TrackKind::Video)
+            .expect("video clip");
+        let audio = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.kind == TrackKind::Audio)
+            .expect("linked audio clip");
+
+        assert_eq!(video.timeline_start, 2.0);
+        assert_eq!(audio.timeline_start, 2.0);
+        assert_eq!(video.duration, 5.0);
+        assert_eq!(audio.duration, 5.0);
+        assert_eq!(video.source_path.as_deref(), Some("assets/video/sample.mp4"));
+        assert_eq!(audio.source_path.as_deref(), Some("assets/video/sample.mp4"));
+        assert!(video.connected_group_id.is_some());
+        assert_eq!(video.connected_group_id, audio.connected_group_id);
+        assert_eq!(video.waveform_peaks.as_deref(), Some(peaks.as_slice()));
+        assert_eq!(audio.waveform_peaks.as_deref(), Some(peaks.as_slice()));
     }
 }

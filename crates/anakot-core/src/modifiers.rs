@@ -3360,6 +3360,14 @@ pub fn evaluate_clip_property_at(clip: &Clip, property_path: &str, time_sec: f64
         }
         "transform.rotation" => Some(clip.transform.rotation),
         "transform.opacity" => Some(clip.transform.opacity),
+        "transform.originX" | "transform.anchorX" | "transform.origin_x" => {
+            Some(clip.transform.origin_x.unwrap_or(0.0))
+        }
+        "transform.originY" | "transform.anchorY" | "transform.origin_y" => {
+            Some(clip.transform.origin_y.unwrap_or(0.0))
+        }
+        "transform.shearX" | "transform.shear_x" => Some(clip.transform.shear_x.unwrap_or(0.0)),
+        "transform.shearY" | "transform.shear_y" => Some(clip.transform.shear_y.unwrap_or(0.0)),
         "volume" => Some(clip.volume),
         "pan" => Some(clip.pan.unwrap_or(0.0)),
         "fadeIn" | "fade_in" => Some(clip.fade_in.unwrap_or(0.0)),

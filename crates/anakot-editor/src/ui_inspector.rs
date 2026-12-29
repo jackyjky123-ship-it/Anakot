@@ -894,8 +894,8 @@ pub fn render_inspector(
                 "inspector:clip_tab",
                 UiRect::new(inner_x, top_y, inner_w, 30.0),
                 &[
-                    ("Text", Some(Icon::Sliders)),
-                    ("Effect", Some(Icon::Sparkles)),
+                    ("Text", Some(Icon::TextLayer)),
+                    ("Visual", Some(Icon::VisualLayer)),
                     ("Source", Some(Icon::Video)),
                 ],
                 active_idx,
@@ -922,8 +922,8 @@ pub fn render_inspector(
                 "inspector:clip_tab",
                 UiRect::new(inner_x, top_y, inner_w, 30.0),
                 &[
-                    ("Effect", Some(Icon::Sparkles)),
-                    ("Source", Some(Icon::Video)),
+                    ("Visual", Some(Icon::VisualLayer)),
+                    ("Playback", Some(Icon::Playback)),
                     ("Info", Some(Icon::Info)),
                 ],
                 active_idx,
@@ -2413,15 +2413,19 @@ fn render_video_clip_effect_tab(
 ) -> f32 {
     let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
 
-    // 1. Transform & Compositing Card
+    // 1. Collapsible Compositing Card (Opacity + Blend Mode — matches reference image 2!)
+    y = render_compositing_card(state, clip, local_t, x, y, w, scroll_view, ui, text, hits, input);
+    y += 10.0;
+
+    // 2. Collapsible Transform Card (Position, Anchor, Scale + Lock, Shear, Rotation Dial + Clear Clock Icons!)
     y = render_transform_card(state, clip, local_t, x, y, w, scroll_view, ui, text, hits, input);
     y += 10.0;
 
-    // 2. Transitions Card (29 presets + Easing + Linked toggle)
+    // 3. Collapsible Transitions Card (29 presets + Easing + Linked toggle)
     y = render_transitions_card(state, clip, x, y, w, scroll_view, ui, text, hits, input);
     y += 12.0;
 
-    // 3. Stackable Visual Modifier Stack
+    // 4. Stackable Visual Modifier Stack
     y = render_visual_modifier_stack(
         state,
         clip,
@@ -2438,6 +2442,250 @@ fn render_video_clip_effect_tab(
     y + 12.0
 }
 
+/// Collapsible `Compositing` card (Opacity scrub pill + slider + clear right-aligned clock icon + Blend Mode).
+#[allow(clippy::too_many_arguments)]
+fn render_compositing_card(
+    state: &mut EditorState,
+    clip: &Clip,
+    local_t: f64,
+    x: f32,
+    mut y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> f32 {
+    let card_top = y;
+    let collapsed = state.compositing_collapsed;
+    let eff_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+        .unwrap_or(clip.transform.opacity) as f32;
+    let op_kfs_active = property_keyframes(clip, "transform.opacity").is_some_and(|k| !k.is_empty());
+    let op_expanded = op_kfs_active || state.expanded_kf_props.contains("transform.opacity");
+
+    let card_h = if collapsed {
+        34.0
+    } else {
+        34.0 + 48.0 + if op_expanded { 24.0 } else { 0.0 } + 34.0 + 8.0
+    };
+    ui.push_rounded_rect(
+        UiRect::new(x, card_top, w, card_h),
+        BG_CARD,
+        RADIUS_CONTROL,
+        BORDER_SUBTLE,
+        1.0,
+    );
+
+    let ix = x + 10.0;
+    let iw = (w - 20.0).max(60.0);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
+    // Header: [v/>] Compositing    [Reset ↩]
+    let hdr_hit = UiRect::new(x + 4.0, card_top + 3.0, w - 38.0, 28.0);
+    hits.register("inspector:compositing_toggle", hdr_hit, 6);
+    draw_icon(
+        ui,
+        if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        UiRect::new(ix, card_top + 10.0, 14.0, 14.0),
+        TEXT_SECONDARY,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(ix + 18.0, card_top + 5.0, iw - 48.0, 24.0),
+        "Compositing",
+        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+    );
+    if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
+        state.compositing_collapsed = !state.compositing_collapsed;
+    }
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "inspector:reset_compositing",
+        UiRect::new(x + w - 30.0, card_top + 6.0, 22.0, 22.0),
+        Icon::Reset,
+        ButtonTone::Subtle,
+        6,
+    )
+    .clicked
+    {
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+            c.transform.opacity = 1.0;
+            c.blend_mode = Some(BlendMode::Normal);
+        }
+        state.commit_manifest(next);
+    }
+
+    if collapsed {
+        return card_top + card_h;
+    }
+
+    y += 34.0;
+    ui.push_line([x + 10.0, y - 2.0], [x + w - 10.0, y - 2.0], 1.0, BORDER_SUBTLE);
+    y += 4.0;
+
+    // Opacity Row: label | scrub pill `100 %` | clear clock icon | `<>`
+    let label_w = (iw * 0.28).clamp(52.0, 72.0);
+    let ctrl_w = 46.0; // clock (22) + gap (2) + <> (22)
+    let pill_w = (iw - label_w - ctrl_w - 6.0).max(58.0);
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, label_w, 26.0),
+        "Opacity",
+        TextStyle::ui(11.5, TEXT_SECONDARY),
+    );
+    draw_scrubbable_pill(
+        state,
+        clip,
+        local_t,
+        UiRect::new(ix + label_w, y, pill_w, 26.0),
+        scroll_view,
+        "",
+        &format!("{} %", (eff_op * 100.0).round() as i32),
+        InspectorFloatProp::Opacity,
+        Some("transform.opacity"),
+        eff_op,
+        0.0,
+        1.0,
+        0.005,
+        None,
+        ui,
+        text,
+        hits,
+        input,
+    );
+    draw_right_clock_and_expr(
+        state,
+        clip,
+        "transform.opacity",
+        local_t,
+        eff_op as f64,
+        ix + label_w + pill_w + 6.0,
+        y + 2.0,
+        scroll_view,
+        ui,
+        hits,
+        input,
+    );
+    y += 27.0;
+
+    // Crisp Opacity slider right beneath the pill (preserves `inspector:slider:Opacity`!)
+    let sl_r = UiRect::new(ix, y, iw, 16.0);
+    let dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorClipFloat { ref clip_id, prop: InspectorFloatProp::Opacity, .. })
+            if clip_id == &clip.id
+    );
+    let (started, ptr_t) = draw_slider(
+        ui,
+        hits,
+        input,
+        "inspector:slider:Opacity",
+        sl_r,
+        eff_op.clamp(0.0, 1.0),
+        dragging,
+        6,
+    );
+    if started && in_scroll {
+        state.active_drag = Some(ActiveDrag::InspectorClipFloat {
+            clip_id: clip.id.clone(),
+            prop: InspectorFloatProp::Opacity,
+            initial_manifest: state.manifest.clone(),
+        });
+        apply_clip_float_prop(
+            state,
+            &clip.id,
+            InspectorFloatProp::Opacity,
+            Some("transform.opacity"),
+            local_t,
+            ptr_t,
+        );
+    } else if dragging && input.mouse_down {
+        let t = ((input.mouse_pos[0] - sl_r.x) / sl_r.w.max(1.0)).clamp(0.0, 1.0);
+        apply_clip_float_prop(
+            state,
+            &clip.id,
+            InspectorFloatProp::Opacity,
+            Some("transform.opacity"),
+            local_t,
+            t,
+        );
+    }
+    y += 19.0;
+
+    if op_expanded {
+        y = draw_inline_keyframe_nav_bar(
+            state,
+            clip,
+            "transform.opacity",
+            local_t,
+            eff_op as f64,
+            ix,
+            y,
+            iw,
+            scroll_view,
+            ui,
+            text,
+            hits,
+            input,
+        );
+    }
+
+    // Blend Mode picker row
+    let blend = clip.blend_mode.unwrap_or(BlendMode::Normal);
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y + 3.0, label_w + 10.0, 26.0),
+        "Blend",
+        TextStyle::ui(11.5, TEXT_SECONDARY),
+    );
+    let blend_r = UiRect::new(ix + label_w, y + 3.0, (iw - label_w).max(70.0), 26.0);
+    hits.register("inspector:blend_mode_btn", blend_r, 6);
+    let bhov = in_scroll && blend_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    ui.push_rounded_rect(
+        blend_r,
+        if bhov || state.show_blend_menu {
+            BG_INPUT_HOVER
+        } else {
+            BG_INPUT
+        },
+        RADIUS_CONTROL - 1.0,
+        if state.show_blend_menu {
+            ACCENT_MAUVE
+        } else {
+            BORDER_SUBTLE
+        },
+        1.0,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(blend_r.x + 10.0, blend_r.y, blend_r.w - 28.0, blend_r.h),
+        blend.label(),
+        TextStyle::ui(11.5, TEXT_PRIMARY),
+    );
+    draw_icon(
+        ui,
+        Icon::ChevronDown,
+        UiRect::new(blend_r.x + blend_r.w - 20.0, blend_r.y + 7.0, 12.0, 12.0),
+        TEXT_SECONDARY,
+    );
+    if bhov && input.mouse_pressed {
+        state.show_blend_menu = !state.show_blend_menu;
+    }
+
+    card_top + card_h
+}
+
+/// Collapsible `Transform` card modeled directly after reference image 2:
+/// Position | Anchor | Scale (with Lock) | Shear | Rotation (with rotating arrow dial)
+/// Each row has rounded dark scrubbable pills + crystal-clear right-aligned clock icon + `<>` toggle!
 #[allow(clippy::too_many_arguments)]
 fn render_transform_card(
     state: &mut EditorState,
@@ -2453,8 +2701,48 @@ fn render_transform_card(
     input: &mut InputState,
 ) -> f32 {
     let card_top = y;
-    // Card background drawn cleanly via measured height (header + 6 sliders + blend row)
-    let card_h = 30.0 + 6.0 * 38.0 + 36.0;
+    let collapsed = state.transform_collapsed;
+
+    let eff_x = evaluate_clip_property_at(clip, "transform.x", local_t)
+        .unwrap_or(clip.transform.x) as f32;
+    let eff_y = evaluate_clip_property_at(clip, "transform.y", local_t)
+        .unwrap_or(clip.transform.y) as f32;
+    let eff_ax = evaluate_clip_property_at(clip, "transform.originX", local_t)
+        .unwrap_or(clip.transform.origin_x.unwrap_or(0.0)) as f32;
+    let eff_ay = evaluate_clip_property_at(clip, "transform.originY", local_t)
+        .unwrap_or(clip.transform.origin_y.unwrap_or(0.0)) as f32;
+    let eff_sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+        .unwrap_or(clip.transform.scale_x.unwrap_or(clip.transform.scale)) as f32;
+    let eff_sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+        .unwrap_or(clip.transform.scale_y.unwrap_or(clip.transform.scale)) as f32;
+    let eff_shx = evaluate_clip_property_at(clip, "transform.shearX", local_t)
+        .unwrap_or(clip.transform.shear_x.unwrap_or(0.0)) as f32;
+    let eff_shy = evaluate_clip_property_at(clip, "transform.shearY", local_t)
+        .unwrap_or(clip.transform.shear_y.unwrap_or(0.0)) as f32;
+    let eff_rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+        .unwrap_or(clip.transform.rotation) as f32;
+
+    let pos_exp = state.expanded_kf_props.contains("transform.x")
+        || property_keyframes(clip, "transform.x").is_some_and(|k| !k.is_empty());
+    let anc_exp = state.expanded_kf_props.contains("transform.originX")
+        || property_keyframes(clip, "transform.originX").is_some_and(|k| !k.is_empty());
+    let scl_exp = state.expanded_kf_props.contains("transform.scaleX")
+        || property_keyframes(clip, "transform.scaleX").is_some_and(|k| !k.is_empty());
+    let shr_exp = state.expanded_kf_props.contains("transform.shearX")
+        || property_keyframes(clip, "transform.shearX").is_some_and(|k| !k.is_empty());
+    let rot_exp = state.expanded_kf_props.contains("transform.rotation")
+        || property_keyframes(clip, "transform.rotation").is_some_and(|k| !k.is_empty());
+
+    let extra_h = (if pos_exp { 24.0 } else { 0.0 })
+        + (if anc_exp { 24.0 } else { 0.0 })
+        + (if scl_exp { 24.0 } else { 0.0 })
+        + (if shr_exp { 24.0 } else { 0.0 })
+        + (if rot_exp { 24.0 } else { 0.0 });
+    let card_h = if collapsed {
+        34.0
+    } else {
+        34.0 + 5.0 * 34.0 + extra_h + 10.0
+    };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
         BG_CARD,
@@ -2465,20 +2753,36 @@ fn render_transform_card(
 
     let ix = x + 10.0;
     let iw = (w - 20.0).max(60.0);
-    y += 6.0;
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
 
+    // Header: [v/>] Transform    [Reset ↩]
+    let hdr_hit = UiRect::new(x + 4.0, card_top + 3.0, w - 38.0, 28.0);
+    hits.register("inspector:transform_toggle", hdr_hit, 6);
+    draw_icon(
+        ui,
+        if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        UiRect::new(ix, card_top + 10.0, 14.0, 14.0),
+        TEXT_SECONDARY,
+    );
     text.draw_label(
         ui,
-        UiRect::new(ix, y, iw - 28.0, 20.0),
-        "Transform & Compositing",
-        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+        UiRect::new(ix + 18.0, card_top + 5.0, iw - 48.0, 24.0),
+        "Transform",
+        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
     );
+    if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
+        state.transform_collapsed = !state.transform_collapsed;
+    }
     if draw_icon_button(
         ui,
         hits,
         input,
         "inspector:reset_transform",
-        UiRect::new(x + w - 28.0, y - 1.0, 22.0, 22.0),
+        UiRect::new(x + w - 30.0, card_top + 6.0, 22.0, 22.0),
         Icon::Reset,
         ButtonTone::Subtle,
         6,
@@ -2492,145 +2796,486 @@ fn render_transform_card(
         }
         state.commit_manifest(next);
     }
-    y += 26.0;
 
-    let eff_x = evaluate_clip_property_at(clip, "transform.x", local_t)
-        .unwrap_or(clip.transform.x) as f32;
-    let eff_y = evaluate_clip_property_at(clip, "transform.y", local_t)
-        .unwrap_or(clip.transform.y) as f32;
-    let eff_sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
-        .unwrap_or(clip.transform.scale_x.unwrap_or(clip.transform.scale)) as f32;
-    let eff_sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
-        .unwrap_or(clip.transform.scale_y.unwrap_or(clip.transform.scale)) as f32;
-    let eff_rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
-        .unwrap_or(clip.transform.rotation) as f32;
-    let eff_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
-        .unwrap_or(clip.transform.opacity) as f32;
-
-    let rows: [(&str, InspectorFloatProp, &str, f32, f32, f32, String); 6] = [
-        (
-            "Position X",
-            InspectorFloatProp::PosX,
-            "transform.x",
-            eff_x,
-            -960.0,
-            960.0,
-            format!("{:.0}px", eff_x),
-        ),
-        (
-            "Position Y",
-            InspectorFloatProp::PosY,
-            "transform.y",
-            eff_y,
-            -540.0,
-            540.0,
-            format!("{:.0}px", eff_y),
-        ),
-        (
-            "Scale X",
-            InspectorFloatProp::ScaleX,
-            "transform.scaleX",
-            eff_sx,
-            0.1,
-            3.0,
-            format!("{:.2}x", eff_sx),
-        ),
-        (
-            "Scale Y",
-            InspectorFloatProp::ScaleY,
-            "transform.scaleY",
-            eff_sy,
-            0.1,
-            3.0,
-            format!("{:.2}x", eff_sy),
-        ),
-        (
-            "Rotation",
-            InspectorFloatProp::Rotation,
-            "transform.rotation",
-            eff_rot,
-            -180.0,
-            180.0,
-            format!("{:.1}°", eff_rot),
-        ),
-        (
-            "Opacity",
-            InspectorFloatProp::Opacity,
-            "transform.opacity",
-            eff_op,
-            0.0,
-            1.0,
-            format!("{}%", (eff_op * 100.0).round() as i32),
-        ),
-    ];
-
-    for (label, prop, kf_path, val, min, max, formatted) in rows {
-        y = draw_keyframeable_clip_slider(
-            state,
-            clip,
-            local_t,
-            ix,
-            y,
-            iw,
-            scroll_view,
-            label,
-            prop,
-            Some(kf_path),
-            val,
-            min,
-            max,
-            &formatted,
-            ui,
-            text,
-            hits,
-            input,
-        );
+    if collapsed {
+        return card_top + card_h;
     }
 
-    // Blend Mode picker row
-    let blend = clip.blend_mode.unwrap_or(BlendMode::Normal);
+    y += 34.0;
+    ui.push_line([x + 10.0, y - 2.0], [x + w - 10.0, y - 2.0], 1.0, BORDER_SUBTLE);
+    y += 6.0;
+
+    let label_w = (iw * 0.23).clamp(48.0, 62.0);
+    let right_ctrl_w = 46.0; // clear stopwatch (22) + gap (2) + <> (22)
+    let pills_x = ix + label_w;
+    let pills_avail = (iw - label_w - right_ctrl_w - 6.0).max(96.0);
+    let half_w = (pills_avail - 5.0) * 0.5;
+    let right_x = pills_x + pills_avail + 6.0;
+    let row_h = 26.0;
+
+    // 1. Position: [X 960 px] [Y 540 px] [⏱] [<>]
     text.draw_label(
         ui,
-        UiRect::new(ix, y + 2.0, 82.0, 24.0),
-        "Blend Mode",
+        UiRect::new(ix, y, label_w, row_h),
+        "Position",
         TextStyle::ui(11.0, TEXT_SECONDARY),
     );
-    let blend_r = UiRect::new(ix + 84.0, y + 2.0, (iw - 84.0).max(70.0), 24.0);
-    hits.register("inspector:blend_mode_btn", blend_r, 6);
-    let bhov = blend_r.contains(input.mouse_pos[0], input.mouse_pos[1])
-        && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    ui.push_rounded_rect(
-        blend_r,
-        if bhov || state.show_blend_menu {
-            BG_INPUT_HOVER
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x, y, half_w, row_h), scroll_view,
+        "X", &format!("{:.0} px", eff_x),
+        InspectorFloatProp::PosX, Some("transform.x"),
+        eff_x, -1920.0, 1920.0, 2.0, None, ui, text, hits, input,
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x + half_w + 5.0, y, half_w, row_h), scroll_view,
+        "Y", &format!("{:.0} px", eff_y),
+        InspectorFloatProp::PosY, Some("transform.y"),
+        eff_y, -1080.0, 1080.0, 2.0, None, ui, text, hits, input,
+    );
+    draw_right_clock_and_expr(state, clip, "transform.x", local_t, eff_x as f64, right_x, y + 2.0, scroll_view, ui, hits, input);
+    y += 34.0;
+    if pos_exp {
+        y = draw_inline_keyframe_nav_bar(state, clip, "transform.x", local_t, eff_x as f64, ix, y - 4.0, iw, scroll_view, ui, text, hits, input);
+    }
+
+    // 2. Anchor: [X 0 px] [Y 0 px] [⏱] [<>]
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, label_w, row_h),
+        "Anchor",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x, y, half_w, row_h), scroll_view,
+        "X", &format!("{:.0} px", eff_ax),
+        InspectorFloatProp::AnchorX, Some("transform.originX"),
+        eff_ax, -960.0, 960.0, 2.0, None, ui, text, hits, input,
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x + half_w + 5.0, y, half_w, row_h), scroll_view,
+        "Y", &format!("{:.0} px", eff_ay),
+        InspectorFloatProp::AnchorY, Some("transform.originY"),
+        eff_ay, -540.0, 540.0, 2.0, None, ui, text, hits, input,
+    );
+    draw_right_clock_and_expr(state, clip, "transform.originX", local_t, eff_ax as f64, right_x, y + 2.0, scroll_view, ui, hits, input);
+    y += 34.0;
+    if anc_exp {
+        y = draw_inline_keyframe_nav_bar(state, clip, "transform.originX", local_t, eff_ax as f64, ix, y - 4.0, iw, scroll_view, ui, text, hits, input);
+    }
+
+    // 3. Scale: [🔒] [X 1.00 x] [Y 1.00 x] [⏱] [<>]
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, label_w, row_h),
+        "Scale",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    let lock_w = 22.0;
+    let lock_r = UiRect::new(pills_x, y + 2.0, lock_w, 22.0);
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "inspector:scale_lock",
+        lock_r,
+        if state.scale_locked { Icon::Lock } else { Icon::Unlock },
+        if state.scale_locked {
+            ButtonTone::Active
         } else {
-            BG_INPUT
+            ButtonTone::Subtle
         },
-        6.0,
-        if state.show_blend_menu {
+        6,
+    )
+    .clicked
+    {
+        state.scale_locked = !state.scale_locked;
+    }
+    let scale_pills_x = pills_x + lock_w + 4.0;
+    let scale_half_w = ((pills_avail - lock_w - 9.0) * 0.5).max(46.0);
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(scale_pills_x, y, scale_half_w, row_h), scroll_view,
+        "X", &format!("{:.2}", eff_sx),
+        InspectorFloatProp::ScaleX, Some("transform.scaleX"),
+        eff_sx, 0.05, 5.0, 0.01, None, ui, text, hits, input,
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(scale_pills_x + scale_half_w + 5.0, y, scale_half_w, row_h), scroll_view,
+        "Y", &format!("{:.2}", eff_sy),
+        InspectorFloatProp::ScaleY, Some("transform.scaleY"),
+        eff_sy, 0.05, 5.0, 0.01, None, ui, text, hits, input,
+    );
+    draw_right_clock_and_expr(state, clip, "transform.scaleX", local_t, eff_sx as f64, right_x, y + 2.0, scroll_view, ui, hits, input);
+    y += 34.0;
+    if scl_exp {
+        y = draw_inline_keyframe_nav_bar(state, clip, "transform.scaleX", local_t, eff_sx as f64, ix, y - 4.0, iw, scroll_view, ui, text, hits, input);
+    }
+
+    // 4. Shear: [X 0.00] [Y 0.00] [⏱] [<>]
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, label_w, row_h),
+        "Shear",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x, y, half_w, row_h), scroll_view,
+        "X", &format!("{:.2}", eff_shx),
+        InspectorFloatProp::ShearX, Some("transform.shearX"),
+        eff_shx, -2.0, 2.0, 0.01, None, ui, text, hits, input,
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x + half_w + 5.0, y, half_w, row_h), scroll_view,
+        "Y", &format!("{:.2}", eff_shy),
+        InspectorFloatProp::ShearY, Some("transform.shearY"),
+        eff_shy, -2.0, 2.0, 0.01, None, ui, text, hits, input,
+    );
+    draw_right_clock_and_expr(state, clip, "transform.shearX", local_t, eff_shx as f64, right_x, y + 2.0, scroll_view, ui, hits, input);
+    y += 34.0;
+    if shr_exp {
+        y = draw_inline_keyframe_nav_bar(state, clip, "transform.shearX", local_t, eff_shx as f64, ix, y - 4.0, iw, scroll_view, ui, text, hits, input);
+    }
+
+    // 5. Rotation: [(↑)    0.0 °] [⏱] [<>] with live rotating dial indicator!
+    text.draw_label(
+        ui,
+        UiRect::new(ix, y, label_w, row_h),
+        "Rotation",
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    draw_scrubbable_pill(
+        state, clip, local_t,
+        UiRect::new(pills_x, y, pills_avail, row_h), scroll_view,
+        "", &format!("{:.1} °", eff_rot),
+        InspectorFloatProp::Rotation, Some("transform.rotation"),
+        eff_rot, -360.0, 360.0, 0.5, Some(eff_rot), ui, text, hits, input,
+    );
+    draw_right_clock_and_expr(state, clip, "transform.rotation", local_t, eff_rot as f64, right_x, y + 2.0, scroll_view, ui, hits, input);
+    y += 34.0;
+    if rot_exp {
+        let _ = draw_inline_keyframe_nav_bar(state, clip, "transform.rotation", local_t, eff_rot as f64, ix, y - 4.0, iw, scroll_view, ui, text, hits, input);
+    }
+
+    card_top + card_h
+}
+
+/// Draw a dark rounded scrubbable numeric pill (e.g. `X   960 px`, `1.00 x`, or `(↑) 0.0 °`).
+/// Drag horizontally anywhere on the pill to scrub the value live at 60fps!
+#[allow(clippy::too_many_arguments)]
+fn draw_scrubbable_pill(
+    state: &mut EditorState,
+    clip: &Clip,
+    local_t: f64,
+    rect: UiRect,
+    scroll_view: UiRect,
+    axis_prefix: &str,
+    formatted_val: &str,
+    prop: InspectorFloatProp,
+    kf_path: Option<&str>,
+    value: f32,
+    min: f32,
+    max: f32,
+    sensitivity: f32,
+    dial_angle_deg: Option<f32>,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) {
+    hits.register(format!("inspector:pill:{prop:?}"), rect, 6);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let hov = in_scroll && rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let dragging = matches!(
+        state.active_drag,
+        Some(ActiveDrag::InspectorScrubFloat { ref clip_id, prop: p, .. })
+            if clip_id == &clip.id && p == prop
+    );
+
+    ui.push_rounded_rect(
+        rect,
+        if dragging || hov { BG_INPUT_HOVER } else { BG_INPUT },
+        RADIUS_CONTROL - 1.0,
+        if dragging {
             ACCENT_MAUVE
+        } else if hov {
+            BORDER
         } else {
             BORDER_SUBTLE
         },
         1.0,
     );
-    text.draw_label(
-        ui,
-        UiRect::new(blend_r.x + 8.0, blend_r.y, blend_r.w - 24.0, blend_r.h),
-        blend.label(),
-        TextStyle::ui(11.0, TEXT_PRIMARY),
-    );
-    draw_icon(
-        ui,
-        Icon::ChevronDown,
-        UiRect::new(blend_r.x + blend_r.w - 18.0, blend_r.y + 6.0, 12.0, 12.0),
-        TEXT_SECONDARY,
-    );
-    if bhov && input.mouse_pressed {
-        state.show_blend_menu = !state.show_blend_menu;
+
+    let mut content_x = rect.x + 8.0;
+    if let Some(angle) = dial_angle_deg {
+        // Live rotating dial indicator (↑) matching Rotation pill in reference image 2
+        let dcx = rect.x + 14.0;
+        let dcy = rect.y + rect.h * 0.5;
+        let dr = 7.0;
+        ui.push_circle(dcx, dcy, dr, [0.0; 4], TEXT_SECONDARY, 1.25);
+        let rad = (angle - 90.0).to_radians();
+        let tip = [dcx + rad.cos() * (dr - 2.0), dcy + rad.sin() * (dr - 2.0)];
+        ui.push_line([dcx, dcy], tip, 1.4, if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY });
+        ui.push_circle(dcx, dcy, 1.4, ACCENT_MAUVE, [0.0; 4], 0.0);
+        content_x = rect.x + 26.0;
+    } else if !axis_prefix.is_empty() {
+        text.draw_label(
+            ui,
+            UiRect::new(rect.x + 7.0, rect.y, 12.0, rect.h),
+            axis_prefix,
+            TextStyle::ui_bold(10.5, TEXT_MUTED),
+        );
+        content_x = rect.x + 19.0;
     }
 
-    card_top + card_h
+    text.draw_label(
+        ui,
+        UiRect::new(content_x, rect.y, (rect.x + rect.w - content_x - 7.0).max(16.0), rect.h),
+        formatted_val,
+        TextStyle::mono(11.0, if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY })
+            .with_align(TextAlign::Right),
+    );
+
+    if hov && input.mouse_pressed && state.active_drag.is_none() {
+        state.active_drag = Some(ActiveDrag::InspectorScrubFloat {
+            clip_id: clip.id.clone(),
+            prop,
+            start_mouse_x: input.mouse_pos[0],
+            initial_value: value,
+            sensitivity,
+            min,
+            max,
+            kf_path: kf_path.map(str::to_string),
+            local_t,
+            initial_manifest: state.manifest.clone(),
+        });
+    } else if dragging && input.mouse_down {
+        if let Some(ActiveDrag::InspectorScrubFloat {
+            start_mouse_x,
+            initial_value,
+            sensitivity: sens,
+            min: lo,
+            max: hi,
+            ref kf_path,
+            local_t: lt,
+            ..
+        }) = state.active_drag.clone()
+        {
+            let dx = input.mouse_pos[0] - start_mouse_x;
+            let mult = if input.modifiers.shift { 0.2 } else { 1.0 };
+            let next_v = (initial_value + dx * sens * mult).clamp(lo, hi);
+            apply_clip_float_prop(state, &clip.id, prop, kf_path.as_deref(), lt, next_v);
+        }
+    }
+}
+
+/// Crystal-clear right-aligned Stopwatch clock icon + `<>` keyframe/expression toggle button
+/// matching reference image 2!
+#[allow(clippy::too_many_arguments)]
+fn draw_right_clock_and_expr(
+    state: &mut EditorState,
+    clip: &Clip,
+    path: &str,
+    local_t: f64,
+    current_value: f64,
+    x: f32,
+    y: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) {
+    let kfs = property_keyframes(clip, path).unwrap_or(&[]);
+    let track_active = !kfs.is_empty();
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
+    // 1. Clear bright Clock / Stopwatch icon (`22×22` button, `16×16` crisp icon)
+    let sw_r = UiRect::new(x, y, 22.0, 22.0);
+    hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
+    let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if track_active {
+        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 5.0, ACCENT_MAUVE, 1.2);
+    } else if sw_hov {
+        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 5.0, BORDER, 1.0);
+    }
+    draw_icon(
+        ui,
+        Icon::Stopwatch,
+        UiRect::new(sw_r.x + 3.0, sw_r.y + 3.0, 16.0, 16.0),
+        if track_active {
+            ACCENT_LAVENDER
+        } else if sw_hov {
+            theme::hex(0xffffff)
+        } else {
+            TEXT_PRIMARY
+        },
+    );
+    if sw_hov && input.mouse_pressed {
+        let mut next = state.manifest.clone();
+        if track_active {
+            disable_property_animation(&mut next, &clip.id, path, current_value);
+        } else {
+            let _ = toggle_property_keyframe(
+                &mut next,
+                &clip.id,
+                path,
+                local_t,
+                current_value,
+                EasingType::EaseInOut,
+            );
+            state.expanded_kf_props.insert(path.to_string());
+        }
+        state.commit_manifest(next);
+    }
+
+    // 2. `<>` toggle button next to stopwatch (matching reference image 2!)
+    let ex_r = UiRect::new(x + 24.0, y, 22.0, 22.0);
+    hits.register(format!("inspector:expr_toggle:{path}"), ex_r, 7);
+    let ex_hov = in_scroll && ex_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let ex_open = state.expanded_kf_props.contains(path);
+    if ex_open || ex_hov {
+        ui.push_rounded_rect(
+            ex_r,
+            if ex_open { BG_ACTIVE_CONTROL } else { BG_INPUT_HOVER },
+            5.0,
+            if ex_open { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            1.0,
+        );
+    }
+    draw_icon(
+        ui,
+        Icon::CodeBrackets,
+        UiRect::new(ex_r.x + 4.0, ex_r.y + 4.0, 14.0, 14.0),
+        if ex_open {
+            ACCENT_LAVENDER
+        } else if ex_hov {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    if ex_hov && input.mouse_pressed && !state.expanded_kf_props.remove(path) {
+        state.expanded_kf_props.insert(path.to_string());
+    }
+}
+
+/// Compact inline After Effects `< ◆ >` keyframe navigation bar shown when a property's
+/// Stopwatch is ON or `<>` is toggled open.
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_keyframe_nav_bar(
+    state: &mut EditorState,
+    clip: &Clip,
+    path: &str,
+    local_t: f64,
+    current_value: f64,
+    x: f32,
+    y: f32,
+    w: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) -> f32 {
+    const EPS_TIME: f64 = 0.005;
+    let kfs = property_keyframes(clip, path).unwrap_or(&[]);
+    let on_kf = has_keyframe_at(clip, path, local_t);
+    let prev_t = kfs.iter().rev().find(|k| k.time < local_t - EPS_TIME).map(|k| k.time);
+    let next_t = kfs.iter().find(|k| k.time > local_t + EPS_TIME).map(|k| k.time);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+
+    let bar = UiRect::new(x, y, w, 20.0);
+    ui.push_rounded_rect(bar, theme::hex(0x141420), 5.0, BORDER_SUBTLE, 1.0);
+
+    let info = if kfs.is_empty() {
+        "No keyframes yet — click ⏱".to_string()
+    } else {
+        format!("{} keyframe(s) · Ease In-Out", kfs.len())
+    };
+    text.draw_label(
+        ui,
+        UiRect::new(bar.x + 8.0, bar.y, (bar.w - 64.0).max(40.0), bar.h),
+        &info,
+        TextStyle::mono(9.5, TEXT_MUTED),
+    );
+
+    let mut cx = bar.x + bar.w - 50.0;
+    // `<` previous keyframe
+    let prev_r = UiRect::new(cx, bar.y + 2.0, 14.0, 16.0);
+    hits.register(format!("inspector:kf_prev:{path}"), prev_r, 7);
+    let prev_hov = in_scroll && prev_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    draw_icon(
+        ui,
+        Icon::ChevronLeft,
+        UiRect::new(prev_r.x + 2.0, prev_r.y + 3.0, 10.0, 10.0),
+        if prev_t.is_some() {
+            if prev_hov { ACCENT_LAVENDER } else { TEXT_PRIMARY }
+        } else {
+            theme::with_alpha(TEXT_MUTED, 0.35)
+        },
+    );
+    if prev_hov && input.mouse_pressed {
+        if let Some(pt) = prev_t {
+            state.playhead_sec = (clip.timeline_start + pt).max(0.0);
+        }
+    }
+    cx += 15.0;
+
+    // `◆` add/remove keyframe at current playhead
+    let dia_r = UiRect::new(cx, bar.y + 2.0, 16.0, 16.0);
+    draw_keyframe_diamond_btn(
+        ui,
+        hits,
+        input,
+        &format!("inspector:kf:{path}"),
+        dia_r,
+        scroll_view,
+        on_kf,
+        || {
+            let mut next = state.manifest.clone();
+            if toggle_property_keyframe(
+                &mut next,
+                &clip.id,
+                path,
+                local_t,
+                current_value,
+                EasingType::EaseInOut,
+            )
+            .is_ok()
+            {
+                state.commit_manifest(next);
+            }
+        },
+    );
+    cx += 17.0;
+
+    // `>` next keyframe
+    let next_r = UiRect::new(cx, bar.y + 2.0, 14.0, 16.0);
+    hits.register(format!("inspector:kf_next:{path}"), next_r, 7);
+    let next_hov = in_scroll && next_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    draw_icon(
+        ui,
+        Icon::ChevronRight,
+        UiRect::new(next_r.x + 2.0, next_r.y + 3.0, 10.0, 10.0),
+        if next_t.is_some() {
+            if next_hov { ACCENT_LAVENDER } else { TEXT_PRIMARY }
+        } else {
+            theme::with_alpha(TEXT_MUTED, 0.35)
+        },
+    );
+    if next_hov && input.mouse_pressed {
+        if let Some(nt) = next_t {
+            state.playhead_sec = (clip.timeline_start + nt).max(0.0);
+        }
+    }
+
+    y + 24.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2649,7 +3294,8 @@ fn render_transitions_card(
     let tr = ClipTransitions::from_clip(clip);
     let max_d = (clip.duration * 0.5).clamp(0.1, 4.0) as f32;
     let card_top = y;
-    let card_h = 186.0;
+    let collapsed = state.transitions_collapsed;
+    let card_h = if collapsed { 34.0 } else { 190.0 };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
         BG_CARD,
@@ -2660,21 +3306,36 @@ fn render_transitions_card(
 
     let ix = x + 10.0;
     let iw = (w - 20.0).max(60.0);
-    y += 6.0;
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
 
+    let hdr_hit = UiRect::new(x + 4.0, card_top + 3.0, w - 82.0, 28.0);
+    hits.register("inspector:transitions_toggle", hdr_hit, 6);
+    draw_icon(
+        ui,
+        if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        UiRect::new(ix, card_top + 10.0, 14.0, 14.0),
+        TEXT_SECONDARY,
+    );
     text.draw_label(
         ui,
-        UiRect::new(ix, y, iw - 74.0, 22.0),
+        UiRect::new(ix + 18.0, card_top + 5.0, iw - 92.0, 24.0),
         "Transitions",
-        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
     );
+    if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
+        state.transitions_collapsed = !state.transitions_collapsed;
+    }
     if draw_text_button(
         ui,
         text,
         hits,
         input,
         "inspector:trans_linked",
-        UiRect::new(x + w - 76.0, y, 66.0, 22.0),
+        UiRect::new(x + w - 76.0, card_top + 6.0, 66.0, 22.0),
         if tr.linked { "Linked" } else { "Link" },
         Some(Icon::Link),
         if tr.linked {
@@ -2693,7 +3354,12 @@ fn render_transitions_card(
         let _ = set_clip_transitions(&mut next, &clip.id, updated);
         state.commit_manifest(next);
     }
-    y += 28.0;
+    if collapsed {
+        return card_top + card_h;
+    }
+    y += 34.0;
+    ui.push_line([x + 10.0, y - 2.0], [x + w - 10.0, y - 2.0], 1.0, BORDER_SUBTLE);
+    y += 4.0;
 
     // Intro Row: Preset button + Easing button
     let half = (iw - 6.0) * 0.54;
@@ -2929,7 +3595,7 @@ fn render_visual_modifier_stack(
         let body_h = if collapsed {
             0.0
         } else {
-            estimate_specs_height(&specs)
+            estimate_specs_height(state, clip, &vmod.id, &specs)
         };
         let card_h = 32.0 + body_h;
         let card_r = UiRect::new(x, y, w, card_h);
@@ -3375,7 +4041,7 @@ fn render_audio_clip_effect_tab(
         let body_h = if collapsed {
             0.0
         } else {
-            estimate_specs_height(&specs)
+            estimate_specs_height(state, clip, &amod.id, &specs)
         };
         let card_h = 32.0 + body_h;
         ui.push_rounded_rect(
@@ -4239,39 +4905,43 @@ fn draw_keyframeable_clip_slider(
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> f32 {
-    let label_x = if let Some(path) = kf_path {
-        draw_stopwatch_keyframe_controls(
+    let right_ctrl_w = if kf_path.is_some() { 46.0 } else { 0.0 };
+    let val_w = 56.0;
+    let kf_expanded = kf_path.is_some_and(|p| {
+        property_keyframes(clip, p).is_some_and(|k| !k.is_empty())
+            || state.expanded_kf_props.contains(p)
+    });
+    text.draw_label(
+        ui,
+        UiRect::new(x, y, (w - val_w - right_ctrl_w - 8.0).max(32.0), 22.0),
+        label,
+        TextStyle::ui(11.0, TEXT_SECONDARY),
+    );
+    let val_pill = UiRect::new(x + w - right_ctrl_w - val_w - 4.0, y + 1.0, val_w, 20.0);
+    ui.push_rounded_rect(val_pill, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+    text.draw_label(
+        ui,
+        UiRect::new(val_pill.x + 4.0, val_pill.y, val_pill.w - 8.0, val_pill.h),
+        formatted,
+        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+    );
+    if let Some(path) = kf_path {
+        draw_right_clock_and_expr(
             state,
             clip,
             path,
             local_t,
             value as f64,
-            x,
+            x + w - right_ctrl_w,
             y,
             scroll_view,
             ui,
             hits,
             input,
-        )
-    } else {
-        x
-    };
+        );
+    }
 
-    let val_w = 58.0;
-    text.draw_label(
-        ui,
-        UiRect::new(label_x, y, (x + w - val_w - label_x).max(32.0), 18.0),
-        label,
-        TextStyle::ui(11.0, TEXT_SECONDARY),
-    );
-    text.draw_label(
-        ui,
-        UiRect::new(x + w - val_w, y, val_w, 18.0),
-        formatted,
-        TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
-    );
-
-    let sl_rect = UiRect::new(x, y + 18.0, w, 18.0);
+    let sl_rect = UiRect::new(x, y + 22.0, w, 16.0);
     let norm = ((value - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
     let dragging = matches!(
         state.active_drag,
@@ -4303,7 +4973,27 @@ fn draw_keyframeable_clip_slider(
         apply_clip_float_prop(state, &clip.id, prop, kf_path, local_t, next_v);
     }
 
-    y + 38.0
+    let mut next_y = y + 38.0;
+    if let Some(path) = kf_path {
+        if kf_expanded {
+            next_y = draw_inline_keyframe_nav_bar(
+                state,
+                clip,
+                path,
+                local_t,
+                value as f64,
+                x,
+                next_y,
+                w,
+                scroll_view,
+                ui,
+                text,
+                hits,
+                input,
+            );
+        }
+    }
+    next_y
 }
 
 enum DeferredModAction {
@@ -4369,11 +5059,31 @@ fn apply_clip_float_prop(
         match prop {
             InspectorFloatProp::PosX => c.transform.x = effective_val,
             InspectorFloatProp::PosY => c.transform.y = effective_val,
+            InspectorFloatProp::AnchorX => c.transform.origin_x = Some(effective_val),
+            InspectorFloatProp::AnchorY => c.transform.origin_y = Some(effective_val),
             InspectorFloatProp::ScaleX => {
+                let prev_x = c.transform.scale_x.unwrap_or(c.transform.scale).max(0.05);
+                let prev_y = c.transform.scale_y.unwrap_or(c.transform.scale);
                 c.transform.scale_x = Some(effective_val);
                 c.transform.scale = effective_val;
+                if state.scale_locked {
+                    let ratio = effective_val / prev_x;
+                    c.transform.scale_y = Some((prev_y * ratio).clamp(0.05, 5.0));
+                }
             }
-            InspectorFloatProp::ScaleY => c.transform.scale_y = Some(effective_val),
+            InspectorFloatProp::ScaleY => {
+                let prev_x = c.transform.scale_x.unwrap_or(c.transform.scale);
+                let prev_y = c.transform.scale_y.unwrap_or(c.transform.scale).max(0.05);
+                c.transform.scale_y = Some(effective_val);
+                if state.scale_locked {
+                    let ratio = effective_val / prev_y;
+                    let nx = (prev_x * ratio).clamp(0.05, 5.0);
+                    c.transform.scale_x = Some(nx);
+                    c.transform.scale = nx;
+                }
+            }
+            InspectorFloatProp::ShearX => c.transform.shear_x = Some(effective_val),
+            InspectorFloatProp::ShearY => c.transform.shear_y = Some(effective_val),
             InspectorFloatProp::Rotation => c.transform.rotation = effective_val,
             InspectorFloatProp::Opacity => {
                 effective_val = effective_val.clamp(0.0, 1.0);
@@ -4517,6 +5227,12 @@ fn disable_property_animation(
     match path {
         "transform.x" => c.transform.x = preserved_value,
         "transform.y" => c.transform.y = preserved_value,
+        "transform.originX" | "transform.anchorX" | "transform.origin_x" => {
+            c.transform.origin_x = Some(preserved_value);
+        }
+        "transform.originY" | "transform.anchorY" | "transform.origin_y" => {
+            c.transform.origin_y = Some(preserved_value);
+        }
         "transform.scale" => c.transform.scale = preserved_value,
         "transform.scaleX" | "transform.scale_x" => {
             c.transform.scale_x = Some(preserved_value);
@@ -4524,6 +5240,12 @@ fn disable_property_animation(
         }
         "transform.scaleY" | "transform.scale_y" => {
             c.transform.scale_y = Some(preserved_value);
+        }
+        "transform.shearX" | "transform.shear_x" => {
+            c.transform.shear_x = Some(preserved_value);
+        }
+        "transform.shearY" | "transform.shear_y" => {
+            c.transform.shear_y = Some(preserved_value);
         }
         "transform.rotation" => c.transform.rotation = preserved_value,
         "transform.opacity" => c.transform.opacity = preserved_value.clamp(0.0, 1.0),
@@ -4537,163 +5259,6 @@ fn disable_property_animation(
             c.keyframes = None;
         }
     }
-}
-
-/// After Effects / Shrimply Stopwatch (`⏱`) + `< ◆ >` keyframe navigation strip.
-/// Returns the X coordinate immediately after the controls where the property label starts.
-#[allow(clippy::too_many_arguments)]
-fn draw_stopwatch_keyframe_controls(
-    state: &mut EditorState,
-    clip: &Clip,
-    path: &str,
-    local_t: f64,
-    current_value: f64,
-    x: f32,
-    y: f32,
-    scroll_view: UiRect,
-    ui: &mut UiBatchRenderer,
-    hits: &mut HitMap,
-    input: &InputState,
-) -> f32 {
-    const EPS_TIME: f64 = 0.005;
-    let kfs = property_keyframes(clip, path).unwrap_or(&[]);
-    let track_active = !kfs.is_empty();
-    let on_kf = has_keyframe_at(clip, path, local_t);
-    let prev_t = kfs
-        .iter()
-        .rev()
-        .find(|k| k.time < local_t - EPS_TIME)
-        .map(|k| k.time);
-    let next_t = kfs
-        .iter()
-        .find(|k| k.time > local_t + EPS_TIME)
-        .map(|k| k.time);
-
-    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
-
-    // 1. Stopwatch toggle (`⏱`): OFF -> inserts initial keyframe; ON -> clears keyframes preserving value
-    let sw_r = UiRect::new(x, y, 17.0, 17.0);
-    hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
-    let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    if track_active {
-        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 4.0, ACCENT_MAUVE, 1.0);
-    } else if sw_hov {
-        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 4.0, BORDER, 1.0);
-    }
-    draw_icon(
-        ui,
-        Icon::Stopwatch,
-        UiRect::new(sw_r.x + 2.0, sw_r.y + 2.0, 13.0, 13.0),
-        if track_active {
-            ACCENT_LAVENDER
-        } else if sw_hov {
-            TEXT_PRIMARY
-        } else {
-            TEXT_MUTED
-        },
-    );
-    if sw_hov && input.mouse_pressed {
-        let mut next = state.manifest.clone();
-        if track_active {
-            disable_property_animation(&mut next, &clip.id, path, current_value);
-        } else {
-            let _ = toggle_property_keyframe(
-                &mut next,
-                &clip.id,
-                path,
-                local_t,
-                current_value,
-                EasingType::EaseInOut,
-            );
-        }
-        state.commit_manifest(next);
-    }
-
-    if !track_active {
-        return x + 21.0;
-    }
-
-    // 2. When Stopwatch is ON, show compact `< ◆ >` controls right beside the stopwatch!
-    let mut cx = x + 19.0;
-
-    // `<` jump to previous keyframe
-    let prev_r = UiRect::new(cx, y + 1.0, 12.0, 15.0);
-    hits.register(format!("inspector:kf_prev:{path}"), prev_r, 7);
-    let prev_hov = in_scroll && prev_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    draw_icon(
-        ui,
-        Icon::ChevronLeft,
-        UiRect::new(prev_r.x + 1.0, prev_r.y + 2.0, 10.0, 10.0),
-        if prev_t.is_some() {
-            if prev_hov {
-                ACCENT_LAVENDER
-            } else {
-                TEXT_PRIMARY
-            }
-        } else {
-            theme::with_alpha(TEXT_MUTED, 0.38)
-        },
-    );
-    if prev_hov && input.mouse_pressed {
-        if let Some(pt) = prev_t {
-            state.playhead_sec = (clip.timeline_start + pt).max(0.0);
-        }
-    }
-    cx += 12.0;
-
-    // `◆` toggle/add/remove keyframe at current playhead (lit mauve when on a keyframe)
-    let dia_r = UiRect::new(cx, y + 1.0, 14.0, 15.0);
-    draw_keyframe_diamond_btn(
-        ui,
-        hits,
-        input,
-        &format!("inspector:kf:{path}"),
-        dia_r,
-        scroll_view,
-        on_kf,
-        || {
-            let mut next = state.manifest.clone();
-            if toggle_property_keyframe(
-                &mut next,
-                &clip.id,
-                path,
-                local_t,
-                current_value,
-                EasingType::EaseInOut,
-            )
-            .is_ok()
-            {
-                state.commit_manifest(next);
-            }
-        },
-    );
-    cx += 14.0;
-
-    // `>` jump to next keyframe
-    let next_r = UiRect::new(cx, y + 1.0, 12.0, 15.0);
-    hits.register(format!("inspector:kf_next:{path}"), next_r, 7);
-    let next_hov = in_scroll && next_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    draw_icon(
-        ui,
-        Icon::ChevronRight,
-        UiRect::new(next_r.x + 1.0, next_r.y + 2.0, 10.0, 10.0),
-        if next_t.is_some() {
-            if next_hov {
-                ACCENT_LAVENDER
-            } else {
-                TEXT_PRIMARY
-            }
-        } else {
-            theme::with_alpha(TEXT_MUTED, 0.38)
-        },
-    );
-    if next_hov && input.mouse_pressed {
-        if let Some(nt) = next_t {
-            state.playhead_sec = (clip.timeline_start + nt).max(0.0);
-        }
-    }
-
-    cx + 15.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4733,11 +5298,16 @@ fn draw_keyframe_diamond_btn<F: FnOnce()>(
     }
 }
 
-fn estimate_specs_height(specs: &[ModifierParamSpec]) -> f32 {
+fn estimate_specs_height(state: &EditorState, clip: &Clip, mod_id: &str, specs: &[ModifierParamSpec]) -> f32 {
     let mut h = 8.0;
     for s in specs {
         h += match s.kind {
-            ModifierParamKind::Slider { .. } => 36.0,
+            ModifierParamKind::Slider { .. } => {
+                let kf_path = format!("modifier.{mod_id}.{}", s.key);
+                let expanded = state.expanded_kf_props.contains(&kf_path)
+                    || property_keyframes(clip, &kf_path).is_some_and(|k| !k.is_empty());
+                40.0 + if expanded { 24.0 } else { 0.0 }
+            }
             ModifierParamKind::Toggle => 26.0,
             ModifierParamKind::Color => 28.0,
             ModifierParamKind::Choice { .. } => 28.0,
@@ -4769,13 +5339,38 @@ fn render_modifier_param_control(
             let eff_val = evaluate_clip_property_at(clip, &kf_path, local_t)
                 .map(|v| v as f32)
                 .unwrap_or(spec.value);
-            let label_x = draw_stopwatch_keyframe_controls(
+            let kfs_active = property_keyframes(clip, &kf_path).is_some_and(|k| !k.is_empty());
+            let kf_expanded = kfs_active || state.expanded_kf_props.contains(&kf_path);
+
+            // Clean Image-2-inspired row header: [Label]   [Value Pill] [Clear Clock ⏱] [<>]
+            let right_ctrl_w = 46.0;
+            let val_w = 54.0;
+            text.draw_label(
+                ui,
+                UiRect::new(x, y, (w - val_w - right_ctrl_w - 8.0).max(32.0), 22.0),
+                spec.label,
+                TextStyle::ui(11.0, TEXT_SECONDARY),
+            );
+            let val_str = if spec.unit.is_empty() {
+                format!("{:.2}", eff_val)
+            } else {
+                format!("{:.1}{}", eff_val, spec.unit)
+            };
+            let val_pill = UiRect::new(x + w - right_ctrl_w - val_w - 4.0, y + 1.0, val_w, 20.0);
+            ui.push_rounded_rect(val_pill, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+            text.draw_label(
+                ui,
+                UiRect::new(val_pill.x + 4.0, val_pill.y, val_pill.w - 8.0, val_pill.h),
+                &val_str,
+                TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+            );
+            draw_right_clock_and_expr(
                 state,
                 clip,
                 &kf_path,
                 local_t,
                 eff_val as f64,
-                x,
+                x + w - right_ctrl_w,
                 y,
                 scroll_view,
                 ui,
@@ -4783,26 +5378,7 @@ fn render_modifier_param_control(
                 input,
             );
 
-            let val_w = 56.0;
-            text.draw_label(
-                ui,
-                UiRect::new(label_x, y, (x + w - val_w - label_x).max(32.0), 17.0),
-                spec.label,
-                TextStyle::ui(10.5, TEXT_SECONDARY),
-            );
-            let val_str = if spec.unit.is_empty() {
-                format!("{:.2}", eff_val)
-            } else {
-                format!("{:.1}{}", eff_val, spec.unit)
-            };
-            text.draw_label(
-                ui,
-                UiRect::new(x + w - val_w, y, val_w, 17.0),
-                &val_str,
-                TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Right),
-            );
-
-            let sl_rect = UiRect::new(x, y + 17.0, w, 17.0);
+            let sl_rect = UiRect::new(x, y + 22.0, w, 16.0);
             let norm = ((eff_val - min) / (max - min).max(1e-5)).clamp(0.0, 1.0);
             let dragging = if is_audio {
                 matches!(
@@ -4867,7 +5443,25 @@ fn render_modifier_param_control(
                     next_v,
                 );
             }
-            y + 36.0
+            let mut next_y = y + 40.0;
+            if kf_expanded {
+                next_y = draw_inline_keyframe_nav_bar(
+                    state,
+                    clip,
+                    &kf_path,
+                    local_t,
+                    eff_val as f64,
+                    x,
+                    next_y,
+                    w,
+                    scroll_view,
+                    ui,
+                    text,
+                    hits,
+                    input,
+                );
+            }
+            next_y
         }
         ModifierParamKind::Toggle => {
             let cur = matches!(spec.param_value, ModifierParamValue::Bool(true));

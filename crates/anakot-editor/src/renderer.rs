@@ -604,6 +604,8 @@ fn finalize_drag(state: &mut EditorState) {
         | ActiveDrag::TrimClip { initial_manifest, .. }
         | ActiveDrag::TransitionHandle { initial_manifest, .. }
         | ActiveDrag::InspectorClipFloat { initial_manifest, .. }
+        | ActiveDrag::InspectorScrubFloat { initial_manifest, .. }
+        | ActiveDrag::MoveKeyframe { initial_manifest, .. }
         | ActiveDrag::InspectorVisualModParam { initial_manifest, .. }
         | ActiveDrag::InspectorAudioModParam { initial_manifest, .. }
             if state.manifest != initial_manifest =>

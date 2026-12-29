@@ -626,6 +626,10 @@ pub struct ClipTransform {
     pub origin_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shear_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shear_y: Option<f64>,
 }
 
 impl Default for ClipTransform {
@@ -640,6 +644,8 @@ impl Default for ClipTransform {
             opacity: 1.0,
             origin_x: None,
             origin_y: None,
+            shear_x: None,
+            shear_y: None,
         }
     }
 }

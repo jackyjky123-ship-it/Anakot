@@ -476,7 +476,7 @@ impl ActiveStream {
             out_h,
             next_frame_pts: seek_t,
             child,
-            stdout: BufReader::with_capacity(frame_bytes.min(4 * 1024 * 1024).max(65_536), stdout),
+            stdout: BufReader::with_capacity(frame_bytes.clamp(65_536, 4 * 1024 * 1024), stdout),
         })
     }
 

@@ -28,9 +28,9 @@ impl Default for LayoutConfig {
             show_timeline: true,
             show_ai_panel: true,
             fullscreen_preview: false,
-            inspector_width: 288.0,
+            inspector_width: 316.0,
             ai_panel_width: 344.0,
-            timeline_height: 274.0,
+            timeline_height: 278.0,
         }
     }
 }
@@ -304,7 +304,7 @@ pub fn compute_studio_layout(
     ) = if let Some(tl) = timeline {
         let meter_w = STEREO_METER_WIDTH;
         let middle_w = (tl.w - meter_w).max(160.0);
-        let header_w = TRACK_HEADER_WIDTH.min((middle_w * 0.26).clamp(132.0, 172.0));
+        let header_w = TRACK_HEADER_WIDTH.min((middle_w * 0.28).clamp(160.0, TRACK_HEADER_WIDTH));
         let lanes_x = tl.x + header_w;
         let lanes_w = (middle_w - header_w).max(60.0);
         let action_h = TIMELINE_ACTION_BAR_HEIGHT;

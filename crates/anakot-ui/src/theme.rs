@@ -107,6 +107,22 @@ pub const TRACK_AUDIO_BORDER: [f32; 4] = hex(0xa6e3a1);
 pub const TRACK_CAPTION: [f32; 4] = hex(0x89dceb);
 pub const TRACK_CAPTION_FILL: [f32; 4] = hex(0x2f6773);
 
+/// After Effects / Shrimply-style warm golden subtitle/caption track (`S0`).
+pub const TRACK_CAPTION_GOLD: [f32; 4] = hex(0xf5c242);
+pub const TRACK_CAPTION_GOLD_FILL: [f32; 4] = hex(0xbb891d);
+pub const TRACK_CAPTION_GOLD_HOVER: [f32; 4] = hex(0xd19c26);
+pub const TRACK_CAPTION_GOLD_BORDER: [f32; 4] = hex(0xf9d56e);
+
+/// After Effects-style crisp cobalt blue layer clips (Video / Image / Text / Shape).
+pub const TRACK_AE_BLUE_FILL: [f32; 4] = hex(0x1f5bb8);
+pub const TRACK_AE_BLUE_HOVER: [f32; 4] = hex(0x286cd4);
+pub const TRACK_AE_BLUE_BORDER: [f32; 4] = hex(0x63a1f7);
+
+/// Distinct violet-blue adjustment / effect layer clips.
+pub const TRACK_EFFECT_FILL: [f32; 4] = hex(0x4b429c);
+pub const TRACK_EFFECT_HOVER: [f32; 4] = hex(0x5d53b8);
+pub const TRACK_EFFECT_BORDER: [f32; 4] = hex(0xa89cf7);
+
 /// Status semantics.
 pub const STATUS_OK: [f32; 4] = hex(0xa6e3a1);
 pub const STATUS_WARN: [f32; 4] = hex(0xf9e2af);
@@ -133,11 +149,12 @@ pub const PREVIEW_TOOL_RAIL_WIDTH: f32 = 42.0;
 pub const TIMELINE_TOOL_RAIL_WIDTH: f32 = 42.0;
 pub const TIMELINE_ACTION_BAR_HEIGHT: f32 = 26.0;
 pub const TIMELINE_HSCROLL_HEIGHT: f32 = 12.0;
-pub const TRACK_HEADER_WIDTH: f32 = 158.0;
+pub const TRACK_HEADER_WIDTH: f32 = 246.0;
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const STEREO_METER_WIDTH: f32 = 42.0;
-pub const TRACK_ROW_HEIGHT: f32 = 42.0;
-pub const TRACK_ROW_GAP: f32 = 4.0;
+pub const TRACK_ROW_HEIGHT: f32 = 40.0;
+pub const TRACK_KEYFRAME_SUBROW_HEIGHT: f32 = 22.0;
+pub const TRACK_ROW_GAP: f32 = 3.0;
 pub const SPLITTER_THICKNESS: f32 = 4.0;
 
 pub const RADIUS_CONTROL: f32 = 8.0;

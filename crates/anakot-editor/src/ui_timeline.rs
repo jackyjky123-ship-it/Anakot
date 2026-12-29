@@ -21,10 +21,11 @@ use anakot_gpu::{StereoMeterDraw, UiBatchRenderer, UiRect, WaveformDraw, Wavefor
 use anakot_ui::theme::{
     self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_FILL,
-    TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_HIGH, TRACK_CAPTION, TRACK_CAPTION_FILL, TRACK_OVERLAY,
-    TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL, TRACK_ROW_GAP, TRACK_ROW_HEIGHT, TRACK_VIDEO,
-    TRACK_VIDEO_BORDER, TRACK_VIDEO_FILL, TRACK_VIDEO_FILL_HOVER,
+    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AE_BLUE_BORDER, TRACK_AE_BLUE_FILL, TRACK_AE_BLUE_HOVER,
+    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_FILL, TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_HIGH,
+    TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER, TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER,
+    TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL, TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT,
+    TRACK_OVERLAY, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL, TRACK_ROW_GAP, TRACK_ROW_HEIGHT,
 };
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon, InputState,
@@ -132,14 +133,12 @@ pub fn render_timeline(
                 + (dx as f64 * 40.0) / state.pixels_per_sec.max(1.0))
             .clamp(0.0, max_sx);
         } else {
-            let total_rows_h =
-                state.manifest.tracks.len() as f32 * (TRACK_ROW_HEIGHT + TRACK_ROW_GAP) + 12.0;
+            let total_rows_h = compute_total_timeline_rows_height(state);
             let max_sy = (total_rows_h - tracks_rect.h).max(0.0);
             state.scroll_y_px = (state.scroll_y_px - input.wheel_delta[1] * 26.0).clamp(0.0, max_sy);
         }
     } else {
-        let total_rows_h =
-            state.manifest.tracks.len() as f32 * (TRACK_ROW_HEIGHT + TRACK_ROW_GAP) + 12.0;
+        let total_rows_h = compute_total_timeline_rows_height(state);
         let max_sy = (total_rows_h - tracks_rect.h).max(0.0);
         state.scroll_y_px = state.scroll_y_px.clamp(0.0, max_sy);
     }
@@ -469,172 +468,347 @@ fn render_tracks_and_clips(
     }
     ui.pop_clip();
 
-    // Build track row Y map + clean non-overlapping track headers
+    // Build track row Y map + clean non-overlapping After Effects-style track headers
+    // (including expandable keyframe property sub-rows right beneath each track!)
     let mut track_rects: Vec<(String, TrackKind, UiRect)> = Vec::with_capacity(tracks_sorted.len());
+    let mut kf_subrow_layout: Vec<(KeyframeTrackRow, UiRect)> = Vec::new();
     let mut toggle_track_vis: Option<(String, TrackKind)> = None;
     let mut toggle_track_lock: Option<String> = None;
+    let mut toggle_track_expand: Option<String> = None;
     let mut add_track_kind: Option<TrackKind> = None;
+    let mut quick_add_action: Option<(QuickAddKind, String)> = None;
     let mut clicked_track_select: Option<String> = None;
+    let mut jump_kf_time: Option<(String, f64)> = None;
 
     let pointer_in_headers = headers_rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let mut cursor_y = tracks_rect.y + 4.0 - state.scroll_y_px;
     ui.push_clip(headers_rect);
-    for (idx, tr) in tracks_sorted.iter().enumerate() {
-        let row_y = tracks_rect.y + 4.0 + idx as f32 * (TRACK_ROW_HEIGHT + TRACK_ROW_GAP)
-            - state.scroll_y_px;
+    for tr in &tracks_sorted {
+        let row_y = cursor_y;
         let lane_r = UiRect::new(tracks_rect.x, row_y, tracks_rect.w, TRACK_ROW_HEIGHT);
         track_rects.push((tr.id.clone(), tr.kind, lane_r));
+        cursor_y += TRACK_ROW_HEIGHT + TRACK_ROW_GAP;
+
+        let subrows = collect_track_keyframe_rows(state, &tr.id);
+        let has_kfs = !subrows.is_empty();
+        let is_expanded = has_kfs && state.is_track_keyframes_expanded(&tr.id);
 
         let hdr_r = UiRect::new(headers_rect.x, row_y, headers_rect.w - 1.0, TRACK_ROW_HEIGHT);
-        if hdr_r.y + hdr_r.h < headers_rect.y || hdr_r.y > headers_rect.y + headers_rect.h {
-            continue;
-        }
-        let accent = match tr.kind {
-            TrackKind::Video => TRACK_VIDEO,
-            TrackKind::Audio => TRACK_AUDIO,
-            TrackKind::Caption => TRACK_CAPTION,
-            TrackKind::Comment => TRACK_OVERLAY,
-        };
+        let hdr_visible = hdr_r.y + hdr_r.h >= headers_rect.y && hdr_r.y <= headers_rect.y + headers_rect.h;
+        if hdr_visible {
+            let accent = match tr.kind {
+                TrackKind::Video => TRACK_AE_BLUE_BORDER,
+                TrackKind::Audio => TRACK_AUDIO,
+                TrackKind::Caption => TRACK_CAPTION_GOLD_BORDER,
+                TrackKind::Comment => TRACK_OVERLAY,
+            };
 
-        let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
-        let hdr_bg = if is_selected_track {
-            theme::hex(0x313244)
-        } else if tr.locked {
-            theme::hex(0x11111b)
-        } else {
-            theme::hex(0x181825)
-        };
-        ui.push_rect(hdr_r, hdr_bg);
-        ui.push_rect(
-            UiRect::new(
-                hdr_r.x,
-                hdr_r.y + 2.0,
-                if is_selected_track { 4.0 } else { 3.0 },
-                hdr_r.h - 4.0,
-            ),
-            if is_selected_track {
-                ACCENT_LAVENDER
+            let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
+            let hdr_bg = if is_selected_track {
+                theme::hex(0x313244)
+            } else if tr.locked {
+                theme::hex(0x11111b)
             } else {
-                accent
-            },
-        );
-        ui.push_line(
-            [hdr_r.x, hdr_r.y + hdr_r.h],
-            [hdr_r.x + hdr_r.w, hdr_r.y + hdr_r.h],
-            1.0,
-            BORDER_SUBTLE,
-        );
-
-        // Right-aligned non-overlapping icon trio: [Vis/Mute] [Lock] [+]
-        let icon_s = 22.0;
-        let icon_gap = 4.0;
-        let iy = hdr_r.y + (hdr_r.h - icon_s) * 0.5;
-        let trio_w = icon_s * 3.0 + icon_gap * 2.0;
-        let trio_x = (hdr_r.x + hdr_r.w - trio_w - 6.0).max(hdr_r.x + 42.0);
-
-        // Track name cell strictly bounded left of `trio_x` (zero overlap!)
-        let name_hit = UiRect::new(
-            hdr_r.x + 5.0,
-            hdr_r.y,
-            (trio_x - (hdr_r.x + 7.0)).max(24.0),
-            hdr_r.h,
-        );
-        hits.register(format!("track:select:{}", tr.id), name_hit.intersect(headers_rect), 10);
-        if pointer_in_headers
-            && name_hit.contains(input.mouse_pos[0], input.mouse_pos[1])
-            && input.mouse_pressed
-        {
-            clicked_track_select = Some(tr.id.clone());
-        }
-        text.draw_label(
-            ui,
-            UiRect::new(name_hit.x + 4.0, name_hit.y, (name_hit.w - 6.0).max(16.0), name_hit.h),
-            &tr.name,
-            TextStyle::mono(
-                11.5,
+                theme::hex(0x181825)
+            };
+            ui.push_rect(hdr_r, hdr_bg);
+            ui.push_rect(
+                UiRect::new(
+                    hdr_r.x,
+                    hdr_r.y + 2.0,
+                    if is_selected_track { 4.0 } else { 3.0 },
+                    hdr_r.h - 4.0,
+                ),
                 if is_selected_track {
-                    TEXT_PRIMARY
-                } else if tr.locked {
-                    TEXT_MUTED
+                    ACCENT_LAVENDER
                 } else {
                     accent
                 },
-            ),
-        );
+            );
+            ui.push_line(
+                [hdr_r.x, hdr_r.y + hdr_r.h],
+                [hdr_r.x + hdr_r.w, hdr_r.y + hdr_r.h],
+                1.0,
+                BORDER_SUBTLE,
+            );
 
-        let vis_icon = match tr.kind {
-            TrackKind::Audio => {
-                if tr.muted {
-                    Icon::VolumeMute
+            // Non-overlapping horizontal icon strip matching reference image 4:
+            // [Name] [Vis/Mute] [Lock] [+] | [A] [Shapes] [Effect] [Image]
+            let show_quick_add = tr.kind != TrackKind::Audio && hdr_r.w >= 210.0;
+            let icon_s = if show_quick_add { 21.0 } else { 22.0 };
+            let icon_gap = if show_quick_add { 2.0 } else { 4.0 };
+            let iy = hdr_r.y + (hdr_r.h - icon_s) * 0.5;
+            let core_w = icon_s * 3.0 + icon_gap * 2.0;
+            let quick_w = if show_quick_add {
+                4.0 * icon_s + 3.0 * icon_gap + 5.0
+            } else {
+                0.0
+            };
+            let right_edge = hdr_r.x + hdr_r.w - 5.0;
+            let trio_x = (right_edge - quick_w - core_w).max(hdr_r.x + 36.0);
+
+            // Track name cell strictly bounded left of `trio_x` (zero overlap!)
+            let name_hit = UiRect::new(
+                hdr_r.x + 4.0,
+                hdr_r.y,
+                (trio_x - (hdr_r.x + 6.0)).max(24.0),
+                hdr_r.h,
+            );
+            hits.register(
+                format!("track:select:{}", tr.id),
+                name_hit.intersect(headers_rect),
+                10,
+            );
+            if pointer_in_headers
+                && name_hit.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && input.mouse_pressed
+            {
+                if has_kfs && input.mouse_pos[0] >= name_hit.x + name_hit.w - 14.0 {
+                    toggle_track_expand = Some(tr.id.clone());
                 } else {
-                    Icon::Volume
+                    clicked_track_select = Some(tr.id.clone());
                 }
             }
-            _ => {
-                if tr.hidden {
-                    Icon::EyeOff
+            text.draw_label(
+                ui,
+                UiRect::new(
+                    name_hit.x + 4.0,
+                    name_hit.y,
+                    (name_hit.w - if has_kfs { 14.0 } else { 4.0 }).max(16.0),
+                    name_hit.h,
+                ),
+                &tr.name,
+                TextStyle::mono(
+                    11.0,
+                    if is_selected_track {
+                        TEXT_PRIMARY
+                    } else if tr.locked {
+                        TEXT_MUTED
+                    } else {
+                        accent
+                    },
+                ),
+            );
+            if has_kfs {
+                let chev_r = UiRect::new(
+                    name_hit.x + name_hit.w - 13.0,
+                    hdr_r.y + (hdr_r.h - 10.0) * 0.5,
+                    10.0,
+                    10.0,
+                );
+                draw_icon(
+                    ui,
+                    if is_expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    chev_r,
+                    ACCENT_LAVENDER,
+                );
+            }
+
+            let vis_icon = match tr.kind {
+                TrackKind::Audio => {
+                    if tr.muted {
+                        Icon::VolumeMute
+                    } else {
+                        Icon::Volume
+                    }
+                }
+                TrackKind::Caption => {
+                    if tr.hidden {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Caption
+                    }
+                }
+                _ => {
+                    if tr.hidden {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Eye
+                    }
+                }
+            };
+
+            let vis_r = UiRect::new(trio_x, iy, icon_s, icon_s);
+            let vis_resp = draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("track:vis:{}", tr.id),
+                vis_r,
+                vis_icon,
+                if tr.hidden || tr.muted {
+                    ButtonTone::Subtle
                 } else {
-                    Icon::Eye
+                    ButtonTone::Filled
+                },
+                10,
+            );
+            if pointer_in_headers && vis_resp.clicked {
+                toggle_track_vis = Some((tr.id.clone(), tr.kind));
+            }
+
+            let lock_r = UiRect::new(trio_x + icon_s + icon_gap, iy, icon_s, icon_s);
+            let lock_resp = draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("track:lock:{}", tr.id),
+                lock_r,
+                if tr.locked { Icon::Lock } else { Icon::Unlock },
+                if tr.locked {
+                    ButtonTone::AccentOutline
+                } else {
+                    ButtonTone::Subtle
+                },
+                10,
+            );
+            if pointer_in_headers && lock_resp.clicked {
+                toggle_track_lock = Some(tr.id.clone());
+            }
+
+            let add_r = UiRect::new(trio_x + (icon_s + icon_gap) * 2.0, iy, icon_s, icon_s);
+            let add_resp = draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("track:add:{}", tr.id),
+                add_r,
+                Icon::Plus,
+                ButtonTone::Subtle,
+                10,
+            );
+            if pointer_in_headers && add_resp.clicked {
+                add_track_kind = Some(tr.kind);
+            }
+
+            // Quick-add After Effects layer icons: [A Text] [Shapes] [Effect Palette] [Image]
+            if show_quick_add {
+                let mut qx = add_r.x + add_r.w + 4.0;
+                ui.push_line([qx - 2.0, iy + 3.0], [qx - 2.0, iy + icon_s - 3.0], 1.0, BORDER_SUBTLE);
+                for (qkind, qicon, qid_prefix) in [
+                    (QuickAddKind::Text, Icon::TextLayer, "track:add_text"),
+                    (QuickAddKind::Shape, Icon::Shapes, "track:add_shape"),
+                    (QuickAddKind::Effect, Icon::Palette, "track:add_effect"),
+                    (QuickAddKind::Image, Icon::Image, "track:add_image"),
+                ] {
+                    let qr = UiRect::new(qx, iy, icon_s, icon_s);
+                    let resp = draw_icon_button(
+                        ui,
+                        hits,
+                        input,
+                        &format!("{qid_prefix}:{}", tr.id),
+                        qr,
+                        qicon,
+                        ButtonTone::Subtle,
+                        10,
+                    );
+                    if pointer_in_headers && resp.clicked {
+                        quick_add_action = Some((qkind, tr.id.clone()));
+                    }
+                    qx += icon_s + icon_gap;
                 }
             }
-        };
-
-        let vis_r = UiRect::new(trio_x, iy, icon_s, icon_s);
-        let vis_resp = draw_icon_button(
-            ui,
-            hits,
-            input,
-            &format!("track:vis:{}", tr.id),
-            vis_r,
-            vis_icon,
-            if tr.hidden || tr.muted {
-                ButtonTone::Subtle
-            } else {
-                ButtonTone::Filled
-            },
-            10,
-        );
-        if pointer_in_headers && vis_resp.clicked {
-            toggle_track_vis = Some((tr.id.clone(), tr.kind));
         }
 
-        let lock_r = UiRect::new(trio_x + icon_s + icon_gap, iy, icon_s, icon_s);
-        let lock_resp = draw_icon_button(
-            ui,
-            hits,
-            input,
-            &format!("track:lock:{}", tr.id),
-            lock_r,
-            if tr.locked { Icon::Lock } else { Icon::Unlock },
-            if tr.locked {
-                ButtonTone::AccentOutline
-            } else {
-                ButtonTone::Subtle
-            },
-            10,
-        );
-        if pointer_in_headers && lock_resp.clicked {
-            toggle_track_lock = Some(tr.id.clone());
-        }
-
-        let add_r = UiRect::new(trio_x + (icon_s + icon_gap) * 2.0, iy, icon_s, icon_s);
-        let add_resp = draw_icon_button(
-            ui,
-            hits,
-            input,
-            &format!("track:add:{}", tr.id),
-            add_r,
-            Icon::Plus,
-            ButtonTone::Subtle,
-            10,
-        );
-        if pointer_in_headers && add_resp.clicked {
-            add_track_kind = Some(tr.kind);
+        // Expanded After Effects keyframe property sub-rows right underneath this track
+        if is_expanded {
+            for srow in subrows {
+                let sub_y = cursor_y;
+                let sub_lane_r =
+                    UiRect::new(tracks_rect.x, sub_y, tracks_rect.w, TRACK_KEYFRAME_SUBROW_HEIGHT);
+                let sub_hdr_r = UiRect::new(
+                    headers_rect.x,
+                    sub_y,
+                    headers_rect.w - 1.0,
+                    TRACK_KEYFRAME_SUBROW_HEIGHT,
+                );
+                if sub_hdr_r.y + sub_hdr_r.h >= headers_rect.y
+                    && sub_hdr_r.y <= headers_rect.y + headers_rect.h
+                {
+                    ui.push_rect(sub_hdr_r, theme::hex(0x141420));
+                    ui.push_line(
+                        [sub_hdr_r.x, sub_hdr_r.y + sub_hdr_r.h],
+                        [sub_hdr_r.x + sub_hdr_r.w, sub_hdr_r.y + sub_hdr_r.h],
+                        1.0,
+                        BORDER_SUBTLE,
+                    );
+                    // Clear mini stopwatch icon beside property name
+                    draw_icon(
+                        ui,
+                        Icon::Stopwatch,
+                        UiRect::new(sub_hdr_r.x + 14.0, sub_hdr_r.y + 5.0, 12.0, 12.0),
+                        ACCENT_LAVENDER,
+                    );
+                    text.draw_label(
+                        ui,
+                        UiRect::new(
+                            sub_hdr_r.x + 30.0,
+                            sub_hdr_r.y,
+                            (sub_hdr_r.w - 58.0).max(40.0),
+                            sub_hdr_r.h,
+                        ),
+                        &srow.label,
+                        TextStyle::ui(10.0, TEXT_SECONDARY),
+                    );
+                    // Jump-to-first-keyframe diamond chip
+                    let chip_r = UiRect::new(sub_hdr_r.x + sub_hdr_r.w - 22.0, sub_hdr_r.y + 3.0, 16.0, 16.0);
+                    hits.register(
+                        format!("timeline:kf_row_jump:{}:{}", srow.clip_id, srow.property_path),
+                        chip_r,
+                        10,
+                    );
+                    let hov = pointer_in_headers && chip_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+                    draw_ae_diamond(
+                        ui,
+                        chip_r.x + chip_r.w * 0.5,
+                        chip_r.y + chip_r.h * 0.5,
+                        4.0,
+                        if hov { ACCENT_LAVENDER } else { ACCENT_MAUVE },
+                        TEXT_PRIMARY,
+                        0.8,
+                    );
+                    if hov && input.mouse_pressed {
+                        if let Some(first_kf) = srow.keyframes.first() {
+                            jump_kf_time = Some((srow.clip_id.clone(), srow.clip_start + first_kf.time));
+                        }
+                    }
+                }
+                kf_subrow_layout.push((srow, sub_lane_r));
+                cursor_y += TRACK_KEYFRAME_SUBROW_HEIGHT;
+            }
         }
     }
     ui.pop_clip();
 
     if let Some(tid) = clicked_track_select {
         state.select_track(Some(tid));
+    }
+    if let Some(tid) = toggle_track_expand {
+        state.toggle_track_keyframes_expanded(&tid);
+    }
+    if let Some((cid, target_t)) = jump_kf_time {
+        state.select_single_clip(Some(cid));
+        state.user_scrub_to(target_t.max(0.0));
+    }
+    if let Some((qkind, tid)) = quick_add_action {
+        match qkind {
+            QuickAddKind::Text => state.add_text_layer_on_track(&tid),
+            QuickAddKind::Shape => state.add_shape_layer_on_track(&tid),
+            QuickAddKind::Effect => state.add_effect_layer_on_track(&tid),
+            QuickAddKind::Image => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Add Image Layer")
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+                    .pick_file()
+                {
+                    state.add_image_layer_from_path(&tid, &path);
+                }
+            }
+        }
     }
     if let Some((tid, kind)) = toggle_track_vis {
         let mut next = state.manifest.clone();
@@ -731,17 +905,24 @@ fn render_tracks_and_clips(
 
         let (base_fill, hover_fill, base_border) = match clip.kind {
             TrackKind::Audio => (TRACK_AUDIO_FILL, TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_BORDER),
-            TrackKind::Caption => (TRACK_CAPTION_FILL, TRACK_CAPTION_FILL, TRACK_CAPTION),
+            TrackKind::Caption => (
+                TRACK_CAPTION_GOLD_FILL,
+                TRACK_CAPTION_GOLD_HOVER,
+                TRACK_CAPTION_GOLD_BORDER,
+            ),
             TrackKind::Comment => (TRACK_OVERLAY_FILL, TRACK_OVERLAY_FILL, TRACK_OVERLAY_BORDER),
-            TrackKind::Video => {
-                if clip.strip_type == Some(StripType::Color)
-                    || clip.strip_type == Some(StripType::Effect)
-                {
-                    (TRACK_OVERLAY_FILL, TRACK_OVERLAY_FILL, TRACK_OVERLAY_BORDER)
-                } else {
-                    (TRACK_VIDEO_FILL, TRACK_VIDEO_FILL_HOVER, TRACK_VIDEO_BORDER)
-                }
-            }
+            TrackKind::Video => match clip.strip_type {
+                Some(StripType::Effect | StripType::Adjustment | StripType::Color) => (
+                    TRACK_EFFECT_FILL,
+                    TRACK_EFFECT_HOVER,
+                    TRACK_EFFECT_BORDER,
+                ),
+                _ => (
+                    TRACK_AE_BLUE_FILL,
+                    TRACK_AE_BLUE_HOVER,
+                    TRACK_AE_BLUE_BORDER,
+                ),
+            },
         };
 
         let ai_pulse = state.ai_pulse_clips.get(&clip.id).copied().unwrap_or(0.0);
@@ -804,23 +985,91 @@ fn render_tracks_and_clips(
                     });
                 }
             }
+        } else if clip.kind == TrackKind::Video {
+            // Also show embedded audio waveform along the bottom of video clips
+            // (covers both newly imported and previously opened unlinked video clips).
+            if let Some(peaks) = &clip.waveform_peaks {
+                if !peaks.is_empty() && clip_r.h >= 24.0 {
+                    let wf_h = ((clip_r.h - 16.0) * 0.72).clamp(8.0, 22.0);
+                    let wf_y = clip_r.y + clip_r.h - wf_h - 2.0;
+                    let wf_r = UiRect::new(clip_r.x + 2.0, wf_y, (clip_r.w - 4.0).max(2.0), wf_h);
+                    ui.push_rounded_rect_radii(
+                        UiRect::new(clip_r.x + 1.0, wf_y - 1.0, (clip_r.w - 2.0).max(2.0), wf_h + 2.0),
+                        theme::hex_alpha(0x11111b, 0.42),
+                        [0.0, 0.0, RADIUS_CLIP - 1.0, RADIUS_CLIP - 1.0],
+                        [0.0; 4],
+                        0.0,
+                    );
+                    wf.push_waveform(&WaveformDraw {
+                        rect: wf_r,
+                        clip_rect: Some(tracks_rect.intersect(clip_r)),
+                        peaks,
+                        color_low: theme::with_alpha(TRACK_AUDIO, 0.85),
+                        color_high: theme::with_alpha(TRACK_AUDIO_HIGH, 0.90),
+                    });
+                }
+            }
         }
 
+        // Translucent diagonal Fade-In / Transition Ramp Triangles drawn UNDERNEATH icon & label
+        // so the crisp white clip type icon & title pop cleanly (matching reference image 4!)
+        let intro_dur = clip
+            .intro_transition
+            .as_ref()
+            .map(|t| t.duration)
+            .or(clip.fade_in)
+            .unwrap_or(0.0);
+        if intro_dur > 0.02 {
+            let iw = ((intro_dur * pps) as f32).clamp(12.0, clip_r.w * 0.55);
+            draw_transition_ramp_triangle(ui, clip_r, iw, true);
+        }
+        let outro_dur = clip
+            .outro_transition
+            .as_ref()
+            .map(|t| t.duration)
+            .or(clip.fade_out)
+            .unwrap_or(0.0);
+        if outro_dur > 0.02 {
+            let ow = ((outro_dur * pps) as f32).clamp(12.0, clip_r.w * 0.55);
+            draw_transition_ramp_triangle(ui, clip_r, ow, false);
+        }
+
+        // Crisp After Effects clip type icon (Video, Image, A Text, Palette Effect, Shapes, Folder)
+        let type_icon = clip_type_icon(clip);
+        let icon_pad = if clip.kind == TrackKind::Audio {
+            0.0
+        } else if clip_r.w >= 22.0 {
+            let ic_size = 13.5;
+            let ix = clip_r.x + if is_locked { 18.0 } else { 7.0 };
+            let iy = clip_r.y + (clip_r.h - ic_size) * 0.5;
+            if clip_r.y + clip_r.h > tracks_rect.y && clip_r.y < tracks_rect.y + tracks_rect.h {
+                draw_icon(
+                    ui,
+                    type_icon,
+                    UiRect::new(ix, iy, ic_size, ic_size),
+                    if is_locked { TEXT_SECONDARY } else { theme::hex_alpha(0xffffff, 0.96) },
+                );
+            }
+            ic_size + 5.0
+        } else {
+            0.0
+        };
+
         // Clip title label (with small lock badge when track/clip is locked)
-        if clip_r.w >= 32.0 {
-            let lock_pad = if is_locked { 16.0 } else { 0.0 };
+        if clip_r.w >= 38.0 {
+            let lock_pad = if is_locked { 14.0 } else { 0.0 };
             let lbl_r = UiRect::new(
-                clip_r.x + 8.0 + lock_pad,
-                clip_r.y + 1.0,
-                (clip_r.w - 16.0 - lock_pad).max(4.0),
-                15.0,
+                clip_r.x + 8.0 + lock_pad + icon_pad,
+                clip_r.y + if clip.kind == TrackKind::Audio { 1.0 } else { 3.0 },
+                (clip_r.w - 16.0 - lock_pad - icon_pad).max(4.0),
+                if clip.kind == TrackKind::Audio { 15.0 } else { (clip_r.h - 6.0).min(18.0) },
             )
             .intersect(tracks_rect);
             if is_locked && clip_r.w >= 24.0 {
                 draw_icon(
                     ui,
                     Icon::Lock,
-                    UiRect::new(clip_r.x + 6.0, clip_r.y + 3.0, 11.0, 11.0),
+                    UiRect::new(clip_r.x + 5.0, clip_r.y + 3.0, 11.0, 11.0),
                     TEXT_MUTED,
                 );
             }
@@ -829,29 +1078,18 @@ fn render_tracks_and_clips(
                     ui,
                     lbl_r,
                     &clip.name,
-                    TextStyle::ui_bold(10.5, if is_locked { TEXT_SECONDARY } else { TEXT_PRIMARY }),
+                    TextStyle::ui_bold(
+                        10.5,
+                        if is_locked {
+                            TEXT_SECONDARY
+                        } else if clip.kind == TrackKind::Caption {
+                            theme::hex(0x11111b)
+                        } else {
+                            TEXT_PRIMARY
+                        },
+                    ),
                 );
             }
-        }
-
-        // Intro / Outro transition visual ramps
-        if let Some(intro) = &clip.intro_transition {
-            let iw = ((intro.duration * pps) as f32).clamp(10.0, clip_r.w * 0.5);
-            overlay.push_line(
-                [clip_r.x + 1.0, clip_r.y + clip_r.h - 2.0],
-                [clip_r.x + iw, clip_r.y + 2.0],
-                1.5,
-                theme::hex_alpha(0xffffff, 0.72),
-            );
-        }
-        if let Some(outro) = &clip.outro_transition {
-            let ow = ((outro.duration * pps) as f32).clamp(10.0, clip_r.w * 0.5);
-            overlay.push_line(
-                [clip_r.x + clip_r.w - ow, clip_r.y + 2.0],
-                [clip_r.x + clip_r.w - 1.0, clip_r.y + clip_r.h - 2.0],
-                1.5,
-                theme::hex_alpha(0xffffff, 0.72),
-            );
         }
 
         // Safe corner transition handles: ONLY shown & interactive when clip_r.w >= 44px!
@@ -902,15 +1140,54 @@ fn render_tracks_and_clips(
             }
         }
 
-        // Keyframe diamonds on clip when Keyframes mode is ON
-        if state.show_keyframes {
+        // True rotated After Effects diamond keyframes along bottom edge of clip bar
+        let has_any_kfs = clip
+            .keyframes
+            .as_ref()
+            .is_some_and(|m| m.values().any(|v| !v.is_empty()))
+            || clip
+                .visual_modifiers
+                .iter()
+                .any(|m| m.keyframes.values().any(|v| !v.is_empty()))
+            || clip
+                .audio_modifiers
+                .iter()
+                .any(|m| m.keyframes.values().any(|v| !v.is_empty()));
+        if state.show_keyframes || (selected && has_any_kfs) {
             if let Some(kfs) = &clip.keyframes {
                 for list in kfs.values() {
                     for kf in list {
                         let kx = clip_r.x + (kf.time * pps) as f32;
-                        let ky = clip_r.y + clip_r.h - 8.0;
+                        let ky = clip_r.y + clip_r.h - 7.0;
                         if kx >= clip_r.x + 3.0 && kx <= clip_r.x + clip_r.w - 3.0 {
-                            overlay.push_circle(kx, ky, 3.2, TRACK_OVERLAY, [0.0; 4], 0.0);
+                            draw_ae_diamond(
+                                overlay,
+                                kx,
+                                ky,
+                                4.0,
+                                TRACK_CAPTION_GOLD_BORDER,
+                                theme::hex(0x11111b),
+                                0.9,
+                            );
+                        }
+                    }
+                }
+            }
+            for vm in &clip.visual_modifiers {
+                for list in vm.keyframes.values() {
+                    for kf in list {
+                        let kx = clip_r.x + (kf.time * pps) as f32;
+                        let ky = clip_r.y + clip_r.h - 7.0;
+                        if kx >= clip_r.x + 3.0 && kx <= clip_r.x + clip_r.w - 3.0 {
+                            draw_ae_diamond(
+                                overlay,
+                                kx,
+                                ky,
+                                4.0,
+                                ACCENT_LAVENDER,
+                                theme::hex(0x11111b),
+                                0.9,
+                            );
                         }
                     }
                 }
@@ -920,10 +1197,78 @@ fn render_tracks_and_clips(
         visible_clip_entries.push((clip.clone(), clip_r, is_locked));
     }
 
+    // After Effects-style expandable keyframe property sub-lanes & draggable diamonds!
+    let mut clicked_kf_diamond = false;
+    for (srow, sub_r) in &kf_subrow_layout {
+        if sub_r.y + sub_r.h < tracks_rect.y || sub_r.y > tracks_rect.y + tracks_rect.h {
+            continue;
+        }
+        ui.push_rect(*sub_r, theme::hex_alpha(0x12121d, 0.95));
+        ui.push_line(
+            [sub_r.x, sub_r.y + sub_r.h],
+            [sub_r.x + sub_r.w, sub_r.y + sub_r.h],
+            1.0,
+            BORDER_SUBTLE,
+        );
+        // Span bar showing the parent clip's duration inside the sub-lane
+        let cx0 = tracks_rect.x + ((srow.clip_start - state.scroll_x_sec) * pps) as f32;
+        let cw = (srow.clip_duration * pps) as f32;
+        let span_r = UiRect::new(cx0, sub_r.y + 3.0, cw.max(6.0), sub_r.h - 6.0);
+        ui.push_rounded_rect(
+            span_r,
+            theme::hex_alpha(0xcba6f7, 0.09),
+            3.0,
+            theme::hex_alpha(0xcba6f7, 0.25),
+            1.0,
+        );
+
+        let mid_y = sub_r.y + sub_r.h * 0.5;
+        for kf in &srow.keyframes {
+            let kx = tracks_rect.x + ((srow.clip_start + kf.time - state.scroll_x_sec) * pps) as f32;
+            if kx < tracks_rect.x - 10.0 || kx > tracks_rect.x + tracks_rect.w + 10.0 {
+                continue;
+            }
+            let hit_r = UiRect::new(kx - 7.0, mid_y - 7.0, 14.0, 14.0);
+            hits.register(
+                format!("timeline:kf:{}:{}:{}", srow.clip_id, srow.property_path, kf.id),
+                hit_r.intersect(tracks_rect),
+                20,
+            );
+            let hov = pointer_in_tracks && hit_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            let on_playhead = (state.playhead_sec - (srow.clip_start + kf.time)).abs() < 0.04;
+            draw_ae_diamond(
+                overlay,
+                kx,
+                mid_y,
+                if hov || on_playhead { 5.4 } else { 4.4 },
+                if on_playhead {
+                    TRACK_CAPTION_GOLD_BORDER
+                } else if hov {
+                    ACCENT_LAVENDER
+                } else {
+                    ACCENT_MAUVE
+                },
+                theme::hex(0x11111b),
+                1.0,
+            );
+            if hov && input.mouse_pressed && state.active_drag.is_none() {
+                clicked_kf_diamond = true;
+                state.select_single_clip(Some(srow.clip_id.clone()));
+                state.user_scrub_to((srow.clip_start + kf.time).max(0.0));
+                state.active_drag = Some(ActiveDrag::MoveKeyframe {
+                    clip_id: srow.clip_id.clone(),
+                    property_path: srow.property_path.clone(),
+                    keyframe_id: kf.id.clone(),
+                    initial_manifest: state.manifest.clone(),
+                });
+            }
+        }
+    }
+
     // Resolve clip click in REVERSE order so topmost / selected clip ALWAYS wins hit-testing!
-    let mut clicked_any_clip = false;
+    let mut clicked_any_clip = clicked_kf_diamond;
     let mut split_request: Option<(String, f64)> = None;
-    if pointer_in_tracks && input.mouse_pressed && state.active_drag.is_none() {
+    if !clicked_kf_diamond && pointer_in_tracks && input.mouse_pressed && state.active_drag.is_none() {
         let mx = input.mouse_pos[0];
         let my = input.mouse_pos[1];
         if let Some((clip, clip_r, is_locked)) = visible_clip_entries
@@ -1112,6 +1457,44 @@ fn render_tracks_and_clips(
                         .map(|(id, _, _)| id.clone())
                         .collect();
                     state.apply_marquee_select(t0.max(0.0), t1.max(0.0), &hit_tracks);
+                }
+                ActiveDrag::MoveKeyframe {
+                    clip_id,
+                    property_path,
+                    keyframe_id,
+                    initial_manifest,
+                } => {
+                    let raw_t = state.scroll_x_sec + ((input.mouse_pos[0] - tracks_rect.x) as f64 / pps);
+                    let mut next = initial_manifest.clone();
+                    if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+                        let local_t = (raw_t - c.timeline_start).clamp(0.0, c.duration);
+                        if let Some(rest) = property_path.strip_prefix("modifier.") {
+                            if let Some((mid, pkey)) = rest.split_once('.') {
+                                if let Some(vm) = c.visual_modifiers.iter_mut().find(|m| m.id == mid) {
+                                    if let Some(list) = vm.keyframes.get_mut(pkey) {
+                                        if let Some(kf) = list.iter_mut().find(|k| k.id == keyframe_id) {
+                                            kf.time = local_t;
+                                        }
+                                        list.sort_by(|a, b| a.time.total_cmp(&b.time));
+                                    }
+                                } else if let Some(am) = c.audio_modifiers.iter_mut().find(|m| m.id == mid) {
+                                    if let Some(list) = am.keyframes.get_mut(pkey) {
+                                        if let Some(kf) = list.iter_mut().find(|k| k.id == keyframe_id) {
+                                            kf.time = local_t;
+                                        }
+                                        list.sort_by(|a, b| a.time.total_cmp(&b.time));
+                                    }
+                                }
+                            }
+                        } else if let Some(list) = c.keyframes.as_mut().and_then(|m| m.get_mut(&property_path)) {
+                            if let Some(kf) = list.iter_mut().find(|k| k.id == keyframe_id) {
+                                kf.time = local_t;
+                            }
+                            list.sort_by(|a, b| a.time.total_cmp(&b.time));
+                        }
+                        state.playhead_sec = (c.timeline_start + local_t).max(0.0);
+                    }
+                    state.manifest = next;
                 }
                 _ => {}
             }
@@ -1357,5 +1740,193 @@ fn format_ruler_label(sec: f64) -> String {
         let mins = (sec / 60.0).floor() as u64;
         let rem = (sec % 60.0).floor() as u64;
         format!("{mins}:{rem:02}")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum QuickAddKind {
+    Text,
+    Shape,
+    Effect,
+    Image,
+}
+
+#[derive(Debug, Clone)]
+struct KeyframeTrackRow {
+    clip_id: String,
+    clip_start: f64,
+    clip_duration: f64,
+    property_path: String,
+    label: String,
+    keyframes: Vec<anakot_core::Keyframe>,
+}
+
+fn collect_track_keyframe_rows(state: &EditorState, track_id: &str) -> Vec<KeyframeTrackRow> {
+    let mut rows = Vec::new();
+    for clip in &state.manifest.clips {
+        if clip.track_id != track_id {
+            continue;
+        }
+        if let Some(kfs) = &clip.keyframes {
+            for (path, list) in kfs {
+                if !list.is_empty() {
+                    rows.push(KeyframeTrackRow {
+                        clip_id: clip.id.clone(),
+                        clip_start: clip.timeline_start,
+                        clip_duration: clip.duration,
+                        property_path: path.clone(),
+                        label: friendly_kf_label(path),
+                        keyframes: list.clone(),
+                    });
+                }
+            }
+        }
+        for vm in &clip.visual_modifiers {
+            for (pkey, list) in &vm.keyframes {
+                if !list.is_empty() {
+                    rows.push(KeyframeTrackRow {
+                        clip_id: clip.id.clone(),
+                        clip_start: clip.timeline_start,
+                        clip_duration: clip.duration,
+                        property_path: format!("modifier.{}.{pkey}", vm.id),
+                        label: format!("{} · {}", vm.effect.label(), pkey),
+                        keyframes: list.clone(),
+                    });
+                }
+            }
+        }
+        for am in &clip.audio_modifiers {
+            for (pkey, list) in &am.keyframes {
+                if !list.is_empty() {
+                    rows.push(KeyframeTrackRow {
+                        clip_id: clip.id.clone(),
+                        clip_start: clip.timeline_start,
+                        clip_duration: clip.duration,
+                        property_path: format!("modifier.{}.{pkey}", am.id),
+                        label: format!("{} · {}", am.effect.label(), pkey),
+                        keyframes: list.clone(),
+                    });
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn compute_total_timeline_rows_height(state: &EditorState) -> f32 {
+    let mut h = 12.0_f32;
+    for tr in &state.manifest.tracks {
+        h += TRACK_ROW_HEIGHT + TRACK_ROW_GAP;
+        if state.is_track_keyframes_expanded(&tr.id) {
+            let sub_count = collect_track_keyframe_rows(state, &tr.id).len();
+            h += sub_count as f32 * TRACK_KEYFRAME_SUBROW_HEIGHT;
+        }
+    }
+    h
+}
+
+fn friendly_kf_label(path: &str) -> String {
+    match path {
+        "transform.x" => "Position X".to_string(),
+        "transform.y" => "Position Y".to_string(),
+        "transform.originX" | "transform.anchorX" => "Anchor X".to_string(),
+        "transform.originY" | "transform.anchorY" => "Anchor Y".to_string(),
+        "transform.scale" | "transform.scaleX" => "Scale X".to_string(),
+        "transform.scaleY" => "Scale Y".to_string(),
+        "transform.shearX" => "Shear X".to_string(),
+        "transform.shearY" => "Shear Y".to_string(),
+        "transform.rotation" => "Rotation".to_string(),
+        "transform.opacity" => "Opacity".to_string(),
+        "volume" => "Volume".to_string(),
+        "pan" => "Pan".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn clip_type_icon(clip: &anakot_core::Clip) -> Icon {
+    match clip.kind {
+        TrackKind::Audio => Icon::Volume,
+        TrackKind::Caption => Icon::TextLayer,
+        TrackKind::Comment => Icon::Info,
+        TrackKind::Video => match clip.strip_type {
+            Some(StripType::Text) => Icon::TextLayer,
+            Some(StripType::Image) => Icon::Image,
+            Some(StripType::Effect | StripType::Adjustment | StripType::Color) => Icon::Palette,
+            Some(StripType::Motion) => Icon::Shapes,
+            Some(StripType::Meta) => Icon::Folder,
+            _ => Icon::Video,
+        },
+    }
+}
+
+/// Crisp rotated diamond keyframe (`◆`) matching After Effects.
+fn draw_ae_diamond(
+    ui: &mut UiBatchRenderer,
+    cx: f32,
+    cy: f32,
+    half: f32,
+    fill: [f32; 4],
+    border: [f32; 4],
+    stroke: f32,
+) {
+    // Stacked horizontal fill slices for a razor-sharp filled diamond
+    let steps = (half * 2.0).ceil().max(4.0) as i32;
+    for i in 0..=steps {
+        let t = (i as f32 / steps as f32) * 2.0 - 1.0; // -1..1
+        let span = half * (1.0 - t.abs());
+        let y = cy + t * half;
+        if span > 0.25 {
+            ui.push_line([cx - span, y], [cx + span, y], 1.35, fill);
+        }
+    }
+    if stroke > 0.1 {
+        let top = [cx, cy - half];
+        let right = [cx + half, cy];
+        let bottom = [cx, cy + half];
+        let left = [cx - half, cy];
+        ui.push_line(top, right, stroke, border);
+        ui.push_line(right, bottom, stroke, border);
+        ui.push_line(bottom, left, stroke, border);
+        ui.push_line(left, top, stroke, border);
+    }
+}
+
+/// Translucent diagonal fade/transition ramp triangle anchored at the top-left (intro)
+/// or top-right (outro) corner of a clip, matching reference image 4.
+fn draw_transition_ramp_triangle(
+    overlay: &mut UiBatchRenderer,
+    clip_r: UiRect,
+    ramp_w: f32,
+    is_intro: bool,
+) {
+    let x0 = if is_intro {
+        clip_r.x + 1.0
+    } else {
+        clip_r.x + clip_r.w - ramp_w - 1.0
+    };
+    let y0 = clip_r.y + 1.0;
+    let h = (clip_r.h - 2.0).max(4.0);
+    let slices = (h / 1.5).ceil().clamp(4.0, 28.0) as i32;
+    let fill_col = theme::hex_alpha(0xcbe2ff, 0.24);
+    for i in 0..slices {
+        let frac = i as f32 / slices as f32; // 0 (top) -> 1 (bottom)
+        let y = y0 + frac * h;
+        let span = ramp_w * (1.0 - frac);
+        if span > 0.5 {
+            if is_intro {
+                overlay.push_line([x0, y], [x0 + span, y], 1.8, fill_col);
+            } else {
+                overlay.push_line([x0 + ramp_w - span, y], [x0 + ramp_w, y], 1.8, fill_col);
+            }
+        }
+    }
+    // Crisp bright diagonal hypotenuse & corner highlight
+    let edge_col = theme::hex_alpha(0xffffff, 0.65);
+    if is_intro {
+        overlay.push_line([x0, y0 + h], [x0 + ramp_w, y0], 1.35, edge_col);
+        overlay.push_line([x0, y0], [x0 + ramp_w, y0], 1.0, theme::hex_alpha(0xffffff, 0.45));
+    } else {
+        overlay.push_line([x0, y0], [x0 + ramp_w, y0 + h], 1.35, edge_col);
+        overlay.push_line([x0, y0], [x0 + ramp_w, y0], 1.0, theme::hex_alpha(0xffffff, 0.45));
     }
 }

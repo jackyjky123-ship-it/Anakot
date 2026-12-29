@@ -9,22 +9,23 @@
 //! 4. Always-unlocked Hybrid Composer (never disabled while AI is working).
 
 use crate::chat::{format_mm_ss, ChatEntry, LandedSceneChip};
-use crate::state::EditorState;
+use crate::state::{EditorState, FileDialogTarget};
 use anakot_agents::{display_name, PROVIDER_ORDER};
+use anakot_core::ChatImageAttachment;
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
     self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_CARD,
     BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_FOCUS, BORDER_SUBTLE,
-    RADIUS_CARD, RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, TEXT_MUTED,
-    TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_CAPTION,
+    RADIUS_CARD, RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN,
+    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_CAPTION,
 };
 use anakot_ui::{
     draw_badge, draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon,
-    InputState, TextRenderer, TextStyle,
+    InputState, KeyAction, TextRenderer, TextStyle,
 };
 
-/// Compute the exact Provider and Model selector button rects from the AI panel rect.
-pub fn dropdown_trigger_rects(rect: UiRect) -> (UiRect, UiRect, f32) {
+/// Compute the exact Provider, Model, and Thinking selector button rects from the AI panel rect.
+pub fn dropdown_trigger_rects(rect: UiRect) -> (UiRect, UiRect, UiRect, f32) {
     let pad = 10.0;
     let ix = rect.x + pad;
     let iw = (rect.w - pad * 2.0).max(120.0);
@@ -32,10 +33,13 @@ pub fn dropdown_trigger_rects(rect: UiRect) -> (UiRect, UiRect, f32) {
     let prov_w = (iw * 0.44).clamp(90.0, 145.0);
     let prov_r = UiRect::new(ix, sel_y, prov_w, 26.0);
     let model_r = UiRect::new(ix + prov_w + 6.0, sel_y, (iw - prov_w - 6.0).max(80.0), 26.0);
-    (prov_r, model_r, iw)
+    let row2_y = sel_y + 31.0;
+    let think_w = (iw * 0.50).clamp(108.0, 168.0);
+    let think_r = UiRect::new(ix, row2_y, think_w, 24.0);
+    (prov_r, model_r, think_r, iw)
 }
 
-/// Render and handle floating Provider / Model dropdown popovers on `overlay`
+/// Render and handle floating Provider / Model / Thinking dropdown popovers on `overlay`
 /// BEFORE underlying studio panels handle pointer input (preventing click-through
 /// and dismissing cleanly on outside clicks). Returns `true` if a pointer press was consumed.
 pub fn render_chat_dropdown_popovers(
@@ -46,10 +50,13 @@ pub fn render_chat_dropdown_popovers(
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> bool {
-    if !state.chat.show_provider_menu && !state.chat.show_model_menu {
+    if !state.chat.show_provider_menu
+        && !state.chat.show_model_menu
+        && !state.chat.show_thinking_menu
+    {
         return false;
     }
-    let (prov_r, model_r, iw) = dropdown_trigger_rects(rect);
+    let (prov_r, model_r, think_r, iw) = dropdown_trigger_rects(rect);
     let mut consumed = false;
 
     if state.chat.show_provider_menu {
@@ -82,17 +89,21 @@ pub fn render_chat_dropdown_popovers(
                     0.0,
                 );
             }
-            let avail = state
-                .chat
-                .providers
-                .iter()
-                .find(|p| p.id == pid)
-                .is_some_and(|p| p.available);
+            let pinfo = state.chat.providers.iter().find(|p| p.id == pid);
+            let avail = pinfo.is_some_and(|p| p.available);
+            let auth = pinfo.and_then(|p| p.authenticated);
+            let dot_col = if !avail {
+                TEXT_MUTED
+            } else if auth == Some(false) {
+                STATUS_WARN
+            } else {
+                STATUS_OK
+            };
             overlay.push_circle(
                 opt.x + 10.0,
                 opt.y + opt.h * 0.5,
                 3.0,
-                if avail { STATUS_OK } else { TEXT_MUTED },
+                dot_col,
                 [0.0; 4],
                 0.0,
             );
@@ -109,29 +120,52 @@ pub fn render_chat_dropdown_popovers(
         }
 
         if input.mouse_pressed && !consumed {
-            // Clicking outside (or re-clicking the provider toggle) dismisses the dropdown.
             state.chat.show_provider_menu = false;
-            if !model_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+            if !model_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && !think_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            {
                 consumed = true;
             }
         }
     } else if state.chat.show_model_menu && !state.chat.models.is_empty() {
-        let count = state.chat.models.len().min(6);
-        let menu_h = count as f32 * 28.0 + 8.0;
-        let menu_r = UiRect::new(model_r.x, model_r.y + model_r.h + 4.0, model_r.w, menu_h);
+        let total = state.chat.models.len();
+        let max_vis = 10usize;
+        let vis_count = total.min(max_vis);
+        let max_scroll = total.saturating_sub(max_vis);
+        state.chat.model_menu_scroll = state.chat.model_menu_scroll.min(max_scroll);
+
+        let menu_w = model_r.w.max(196.0).min(iw);
+        let menu_x = (model_r.x + model_r.w - menu_w).max(rect.x + 10.0);
+        let menu_h = vis_count as f32 * 28.0 + 8.0;
+        let menu_r = UiRect::new(menu_x, model_r.y + model_r.h + 4.0, menu_w, menu_h);
+
+        if menu_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            && input.wheel_delta[1].abs() > 0.01
+            && max_scroll > 0
+        {
+            if input.wheel_delta[1] < 0.0 {
+                state.chat.model_menu_scroll = (state.chat.model_menu_scroll + 1).min(max_scroll);
+            } else {
+                state.chat.model_menu_scroll = state.chat.model_menu_scroll.saturating_sub(1);
+            }
+        }
+
         overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
         overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+
+        let start = state.chat.model_menu_scroll;
         let models_clone = state.chat.models.clone();
-        for (idx, m) in models_clone.iter().take(count).enumerate() {
+        for (row_idx, m) in models_clone.iter().skip(start).take(vis_count).enumerate() {
+            let real_idx = start + row_idx;
             let opt = UiRect::new(
                 menu_r.x + 4.0,
-                menu_r.y + 4.0 + idx as f32 * 28.0,
+                menu_r.y + 4.0 + row_idx as f32 * 28.0,
                 menu_r.w - 8.0,
                 26.0,
             );
-            hits.register(format!("chat:model_opt:{idx}"), opt, 50);
+            hits.register(format!("chat:model_opt:{real_idx}"), opt, 50);
             let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            let cur = state.chat.selected_model_idx == idx;
+            let cur = state.chat.selected_model_idx == real_idx;
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
@@ -148,15 +182,71 @@ pub fn render_chat_dropdown_popovers(
                 TextStyle::ui(11.5, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
             );
             if hov && input.mouse_pressed {
-                state.chat.selected_model_idx = idx;
-                state.chat.show_model_menu = false;
+                state.chat.select_model(real_idx);
                 consumed = true;
             }
         }
 
         if input.mouse_pressed && !consumed {
             state.chat.show_model_menu = false;
-            if !prov_r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+            if !prov_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && !think_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            {
+                consumed = true;
+            }
+        }
+    } else if state.chat.show_thinking_menu && !state.chat.thinking_levels.is_empty() {
+        let levels = state.chat.thinking_levels.clone();
+        let menu_w = think_r.w.max(190.0).min(iw);
+        let menu_h = levels.len() as f32 * 30.0 + 8.0;
+        let menu_r = UiRect::new(think_r.x, think_r.y + think_r.h + 4.0, menu_w, menu_h);
+        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+
+        for (idx, lvl) in levels.iter().enumerate() {
+            let opt = UiRect::new(
+                menu_r.x + 4.0,
+                menu_r.y + 4.0 + idx as f32 * 30.0,
+                menu_r.w - 8.0,
+                28.0,
+            );
+            hits.register(format!("chat:thinking_opt:{idx}"), opt, 50);
+            let hov = opt.contains(input.mouse_pos[0], input.mouse_pos[1]);
+            let cur = state.chat.selected_thinking_idx == idx;
+            if hov || cur {
+                overlay.push_rounded_rect(
+                    opt,
+                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
+                    6.0,
+                    [0.0; 4],
+                    0.0,
+                );
+            }
+            text.draw_label(
+                overlay,
+                UiRect::new(opt.x + 8.0, opt.y + 1.0, opt.w - 16.0, 15.0),
+                &lvl.label,
+                TextStyle::ui_bold(11.0, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
+            );
+            if let Some(hint) = &lvl.hint {
+                text.draw_label(
+                    overlay,
+                    UiRect::new(opt.x + 8.0, opt.y + 15.0, opt.w - 16.0, 12.0),
+                    hint,
+                    TextStyle::ui(9.0, TEXT_MUTED),
+                );
+            }
+            if hov && input.mouse_pressed {
+                state.chat.select_thinking_level(idx);
+                consumed = true;
+            }
+        }
+
+        if input.mouse_pressed && !consumed {
+            state.chat.show_thinking_menu = false;
+            if !prov_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && !model_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+            {
                 consumed = true;
             }
         }
@@ -219,10 +309,7 @@ pub fn render_ai_panel(
         }
     }
 
-    let sel_y = hdr_y + 28.0;
-    let prov_w = (iw * 0.44).clamp(90.0, 145.0);
-    let prov_r = UiRect::new(ix, sel_y, prov_w, 26.0);
-    let model_r = UiRect::new(ix + prov_w + 6.0, sel_y, (iw - prov_w - 6.0).max(80.0), 26.0);
+    let (prov_r, model_r, think_r, _) = dropdown_trigger_rects(rect);
 
     // Provider selector pill
     hits.register("chat:provider_btn", prov_r, 10);
@@ -242,17 +329,21 @@ pub fn render_ai_panel(
         },
         1.0,
     );
-    let prov_avail = state
-        .chat
-        .providers
-        .iter()
-        .find(|p| p.id == state.chat.selected_provider)
-        .is_some_and(|p| p.available);
+    let sel_prov_info = state.chat.selected_provider_info().cloned();
+    let prov_avail = sel_prov_info.as_ref().is_some_and(|p| p.available);
+    let prov_auth = sel_prov_info.as_ref().and_then(|p| p.authenticated);
+    let prov_dot_col = if !prov_avail {
+        TEXT_MUTED
+    } else if prov_auth == Some(false) {
+        STATUS_WARN
+    } else {
+        STATUS_OK
+    };
     ui.push_circle(
         prov_r.x + 10.0,
         prov_r.y + prov_r.h * 0.5,
         3.2,
-        if prov_avail { STATUS_OK } else { TEXT_MUTED },
+        prov_dot_col,
         [0.0; 4],
         0.0,
     );
@@ -271,6 +362,7 @@ pub fn render_ai_panel(
     if prov_hov && input.mouse_pressed {
         state.chat.show_provider_menu = !state.chat.show_provider_menu;
         state.chat.show_model_menu = false;
+        state.chat.show_thinking_menu = false;
     }
 
     // Model selector pill
@@ -291,7 +383,11 @@ pub fn render_ai_panel(
         },
         1.0,
     );
-    let model_label = state.chat.selected_model_label();
+    let model_label = if state.chat.models_loading {
+        format!("{}…", state.chat.selected_model_label())
+    } else {
+        state.chat.selected_model_label()
+    };
     text.draw_label(
         ui,
         UiRect::new(model_r.x + 9.0, model_r.y, model_r.w - 25.0, model_r.h),
@@ -307,13 +403,217 @@ pub fn render_ai_panel(
     if mod_hov && input.mouse_pressed {
         state.chat.show_model_menu = !state.chat.show_model_menu;
         state.chat.show_provider_menu = false;
+        state.chat.show_thinking_menu = false;
     }
 
-    let top_divider_y = sel_y + 34.0;
+    // Row 2: Per-Provider Thinking Level selector + Login/Logout controls
+    hits.register("chat:thinking_btn", think_r, 10);
+    let think_hov = think_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    ui.push_rounded_rect(
+        think_r,
+        if think_hov || state.chat.show_thinking_menu {
+            BG_INPUT_HOVER
+        } else {
+            BG_INPUT
+        },
+        RADIUS_CONTROL,
+        if state.chat.show_thinking_menu {
+            ACCENT_MAUVE
+        } else {
+            BORDER_SUBTLE
+        },
+        1.0,
+    );
+    draw_icon(
+        ui,
+        Icon::Sparkles,
+        UiRect::new(think_r.x + 7.0, think_r.y + 6.0, 11.5, 11.5),
+        ACCENT_LAVENDER,
+    );
+    let think_label = format!("Think: {}", state.chat.selected_thinking_label());
+    text.draw_label(
+        ui,
+        UiRect::new(think_r.x + 21.0, think_r.y, (think_r.w - 37.0).max(30.0), think_r.h),
+        &think_label,
+        TextStyle::ui(10.5, TEXT_PRIMARY),
+    );
+    draw_icon(
+        ui,
+        Icon::ChevronDown,
+        UiRect::new(think_r.x + think_r.w - 16.0, think_r.y + 6.0, 11.0, 11.0),
+        TEXT_SECONDARY,
+    );
+    if think_hov && input.mouse_pressed {
+        state.chat.show_thinking_menu = !state.chat.show_thinking_menu;
+        state.chat.show_provider_menu = false;
+        state.chat.show_model_menu = false;
+    }
+
+    // Right side of Row 2: Login / Logout button according to provider auth state
+    let auth_area_x = think_r.x + think_r.w + 6.0;
+    let auth_area_w = (ix + iw - auth_area_x).max(40.0);
+    if state.chat.auth_action_busy {
+        draw_badge(
+            ui,
+            text,
+            UiRect::new(auth_area_x, think_r.y + 1.0, auth_area_w, 22.0),
+            "Working…",
+            BG_ELEVATED,
+            ACCENT_MAUVE,
+            ACCENT_LAVENDER,
+        );
+    } else if !prov_avail {
+        draw_badge(
+            ui,
+            text,
+            UiRect::new(auth_area_x, think_r.y + 1.0, auth_area_w, 22.0),
+            "CLI Missing",
+            BG_ELEVATED,
+            BORDER_SUBTLE,
+            TEXT_MUTED,
+        );
+    } else if prov_auth == Some(false) {
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:auth_login",
+            UiRect::new(auth_area_x, think_r.y, auth_area_w, 24.0),
+            "Login",
+            None,
+            ButtonTone::Accent,
+            RADIUS_CONTROL,
+            10,
+        )
+        .clicked
+        {
+            state.chat.trigger_login();
+        }
+    } else if prov_auth == Some(true) {
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:auth_logout",
+            UiRect::new(auth_area_x, think_r.y, auth_area_w, 24.0),
+            "Logout",
+            None,
+            ButtonTone::Filled,
+            RADIUS_CONTROL,
+            10,
+        )
+        .clicked
+        {
+            state.chat.trigger_logout();
+        }
+    } else {
+        // Auth status unknown/probing: offer both compact Login and Logout controls
+        let half = ((auth_area_w - 4.0) * 0.5).max(34.0);
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:auth_login",
+            UiRect::new(auth_area_x, think_r.y, half, 24.0),
+            "Login",
+            None,
+            ButtonTone::AccentOutline,
+            RADIUS_CONTROL,
+            10,
+        )
+        .clicked
+        {
+            state.chat.trigger_login();
+        }
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:auth_logout",
+            UiRect::new(auth_area_x + half + 4.0, think_r.y, (auth_area_w - half - 4.0).max(34.0), 24.0),
+            "Logout",
+            None,
+            ButtonTone::Subtle,
+            RADIUS_CONTROL,
+            10,
+        )
+        .clicked
+        {
+            state.chat.trigger_logout();
+        }
+    }
+
+    let mut top_divider_y = think_r.y + think_r.h + 8.0;
     ui.push_line([rect.x, top_divider_y], [rect.x + rect.w, top_divider_y], 1.0, BORDER_SUBTLE);
 
+    // Clear Login-Required banner inside chat when selected provider is not logged in!
+    if prov_avail && prov_auth == Some(false) {
+        let banner_h = 62.0;
+        let banner = UiRect::new(ix, top_divider_y + 6.0, iw, banner_h);
+        ui.push_rounded_rect(
+            banner,
+            theme::hex_alpha(0xf9e2af, 0.11),
+            RADIUS_CARD,
+            STATUS_WARN,
+            1.0,
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(banner.x + 10.0, banner.y + 6.0, banner.w - 20.0, 16.0),
+            &format!("Not logged in to {}", display_name(state.chat.selected_provider)),
+            TextStyle::ui_bold(11.0, STATUS_WARN),
+        );
+        text.draw_label(
+            ui,
+            UiRect::new(banner.x + 10.0, banner.y + 21.0, banner.w - 20.0, 14.0),
+            "Please login to start chatting with this provider.",
+            TextStyle::ui(10.0, TEXT_SECONDARY),
+        );
+        let login_btn_w = ((banner.w - 26.0) * 0.62).max(70.0);
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:banner_login",
+            UiRect::new(banner.x + 10.0, banner.y + 37.0, login_btn_w, 20.0),
+            &format!("Login to {}", display_name(state.chat.selected_provider)),
+            None,
+            ButtonTone::Accent,
+            5.0,
+            10,
+        )
+        .clicked
+        {
+            state.chat.trigger_login();
+        }
+        let recheck_x = banner.x + 10.0 + login_btn_w + 6.0;
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:banner_recheck",
+            UiRect::new(recheck_x, banner.y + 37.0, (banner.x + banner.w - 10.0 - recheck_x).max(46.0), 20.0),
+            "Recheck",
+            None,
+            ButtonTone::Filled,
+            5.0,
+            10,
+        )
+        .clicked
+        {
+            state.chat.refresh_providers_async();
+        }
+        top_divider_y = banner.y + banner.h + 4.0;
+    }
+
     // -----------------------------------------------------------------------
-    // 2. Bottom Area: Queued Follow-ups strip + Always-Unlocked Composer
+    // 2. Bottom Area: Queued Follow-ups + Pending Images + Always-Unlocked Composer
     // -----------------------------------------------------------------------
     let queued = state.chat.queued_prompts();
     let queue_h = if queued.is_empty() {
@@ -321,13 +621,18 @@ pub fn render_ai_panel(
     } else {
         22.0 + (queued.len().min(3) as f32) * 32.0 + 8.0
     };
-    let composer_h = 68.0;
+    let pending_img_h = if state.chat.pending_images.is_empty() {
+        0.0
+    } else {
+        52.0
+    };
+    let composer_h = 74.0;
     let selected_chip_h = if state.stage_selected_object.is_some() {
         28.0
     } else {
         0.0
     };
-    let bottom_h = queue_h + selected_chip_h + composer_h + 14.0;
+    let bottom_h = queue_h + selected_chip_h + pending_img_h + composer_h + 14.0;
     let transcript_top = top_divider_y + 6.0;
     let transcript_bottom = (rect.y + rect.h - bottom_h).max(transcript_top + 40.0);
     let transcript_rect = UiRect::new(
@@ -350,6 +655,7 @@ pub fn render_ai_panel(
     // -----------------------------------------------------------------------
     let mut jump_request: Option<(f64, String)> = None;
     let mut toggle_code_preview = false;
+    let mut copy_image_req: Option<ChatImageAttachment> = None;
 
     ui.push_clip(transcript_rect);
     let mut cursor_y = transcript_rect.y - state.chat.scroll_y;
@@ -358,9 +664,14 @@ pub fn render_ai_panel(
     let messages_snapshot = state.chat.messages.clone();
     for (msg_idx, entry) in messages_snapshot.iter().enumerate() {
         match entry {
-            ChatEntry::User { text: body, timestamp } => {
+            ChatEntry::User { text: body, images, timestamp } => {
                 let text_h = text.measure_wrapped_height(body, iw - 22.0, TextStyle::ui(12.0, TEXT_PRIMARY));
-                let card_h = text_h + 24.0;
+                let imgs_h = if images.is_empty() {
+                    0.0
+                } else {
+                    images.len().min(4) as f32 * 22.0 + 4.0
+                };
+                let card_h = text_h + imgs_h + 24.0;
                 let card = UiRect::new(ix + 14.0, cursor_y, iw - 14.0, card_h);
                 if card.y + card.h >= transcript_rect.y + 2.0 && card.y <= transcript_rect.y + transcript_rect.h - 2.0 {
                     ui.push_rounded_rect(card, BG_ELEVATED, RADIUS_CARD, BORDER, 1.0);
@@ -378,6 +689,43 @@ pub fn render_ai_panel(
                         .intersect(transcript_rect);
                     if body_r.h > 2.0 {
                         text.draw_wrapped(ui, body_r, body, TextStyle::ui(12.0, TEXT_PRIMARY));
+                    }
+                    let mut iy = card.y + 22.0 + text_h;
+                    for (ii, img) in images.iter().take(4).enumerate() {
+                        let chip_r = UiRect::new(card.x + 10.0, iy, card.w - 20.0, 19.0);
+                        if chip_r.y + chip_r.h >= transcript_rect.y
+                            && chip_r.y <= transcript_rect.y + transcript_rect.h
+                        {
+                            ui.push_rounded_rect(chip_r, BG_CARD, 5.0, BORDER_SUBTLE, 1.0);
+                            draw_icon(
+                                ui,
+                                Icon::Image,
+                                UiRect::new(chip_r.x + 5.0, chip_r.y + 4.0, 11.0, 11.0),
+                                ACCENT_LAVENDER,
+                            );
+                            text.draw_label(
+                                ui,
+                                UiRect::new(chip_r.x + 20.0, chip_r.y, (chip_r.w - 44.0).max(20.0), chip_r.h),
+                                &img.file_name,
+                                TextStyle::ui(10.0, TEXT_SECONDARY),
+                            );
+                            let copy_r = UiRect::new(chip_r.x + chip_r.w - 20.0, chip_r.y + 1.0, 18.0, 17.0);
+                            if draw_icon_button(
+                                ui,
+                                hits,
+                                input,
+                                &format!("chat:msg{msg_idx}:copy_img:{ii}"),
+                                copy_r,
+                                Icon::Copy,
+                                ButtonTone::Subtle,
+                                12,
+                            )
+                            .clicked
+                            {
+                                copy_image_req = Some(img.clone());
+                            }
+                        }
+                        iy += 22.0;
                     }
                 }
                 cursor_y += card_h + card_gap;
@@ -722,6 +1070,12 @@ pub fn render_ai_panel(
     if let Some((t, label)) = jump_request {
         state.jump_to_scene_chip(t, &label);
     }
+    if let Some(att) = copy_image_req {
+        match state.chat.copy_attachment_to_clipboard(&att) {
+            Ok(name) => state.show_toast(format!("Copied image: {name}")),
+            Err(err) => state.show_toast(err),
+        }
+    }
 
     // -----------------------------------------------------------------------
     // 4. Queued Follow-ups strip (visible when prompts are queued mid-run)
@@ -837,8 +1191,95 @@ pub fn render_ai_panel(
         by += selected_chip_h;
     }
 
+    // Pending attached / pasted image thumbnails strip above composer
+    if !state.chat.pending_images.is_empty() {
+        let strip_r = UiRect::new(ix, by, iw, 46.0);
+        ui.push_rounded_rect(strip_r, BG_ELEVATED, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+        let pending_snap = state.chat.pending_images.clone();
+        let mut remove_idx: Option<usize> = None;
+        let mut copy_pending: Option<ChatImageAttachment> = None;
+        let chip_gap = 6.0;
+        let max_chips = pending_snap.len().min(4);
+        let chip_w = ((strip_r.w - 10.0 - chip_gap * (max_chips.saturating_sub(1) as f32))
+            / max_chips.max(1) as f32)
+            .clamp(58.0, 148.0);
+        for (idx, item) in pending_snap.iter().take(4).enumerate() {
+            let cx = strip_r.x + 5.0 + idx as f32 * (chip_w + chip_gap);
+            let cr = UiRect::new(cx, strip_r.y + 4.0, chip_w, 38.0);
+            ui.push_rounded_rect(cr, BG_CARD, 6.0, BORDER, 1.0);
+
+            let thumb_r = UiRect::new(cr.x + 4.0, cr.y + 4.0, 30.0, 30.0);
+            let thumb_uv = item.thumb_rgba.as_ref().and_then(|rgba| {
+                text.register_rgba_image(&item.thumb_key, item.thumb_w, item.thumb_h, rgba)
+            });
+            if let Some(uv) = thumb_uv {
+                ui.push_textured_quad(thumb_r, uv, [1.0, 1.0, 1.0, 1.0], 4.0);
+            } else {
+                ui.push_rounded_rect(thumb_r, BG_INPUT, 4.0, BORDER_SUBTLE, 1.0);
+                draw_icon(
+                    ui,
+                    Icon::Image,
+                    UiRect::new(thumb_r.x + 7.0, thumb_r.y + 7.0, 16.0, 16.0),
+                    ACCENT_LAVENDER,
+                );
+            }
+
+            let rm_r = UiRect::new(cr.x + cr.w - 18.0, cr.y + 2.0, 16.0, 16.0);
+            if draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("chat:remove_img:{idx}"),
+                rm_r,
+                Icon::Close,
+                ButtonTone::Subtle,
+                14,
+            )
+            .clicked
+            {
+                remove_idx = Some(idx);
+            }
+
+            let cp_r = UiRect::new(cr.x + cr.w - 18.0, cr.y + 20.0, 16.0, 16.0);
+            if draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("chat:copy_pending_img:{idx}"),
+                cp_r,
+                Icon::Copy,
+                ButtonTone::Subtle,
+                14,
+            )
+            .clicked
+            {
+                copy_pending = Some(item.attachment.clone());
+            }
+
+            let name_w = (cr.w - 58.0).max(12.0);
+            if name_w >= 18.0 {
+                text.draw_label(
+                    ui,
+                    UiRect::new(cr.x + 38.0, cr.y + 4.0, name_w, 30.0),
+                    &item.attachment.file_name,
+                    TextStyle::ui(9.5, TEXT_SECONDARY),
+                );
+            }
+        }
+        if let Some(idx) = remove_idx {
+            state.chat.remove_pending_image(idx);
+        }
+        if let Some(att) = copy_pending {
+            match state.chat.copy_attachment_to_clipboard(&att) {
+                Ok(name) => state.show_toast(format!("Copied image: {name}")),
+                Err(err) => state.show_toast(err),
+            }
+        }
+        by += pending_img_h;
+    }
+
     // -----------------------------------------------------------------------
-    // 5. Always-Unlocked Hybrid Composer
+    // 5. Always-Unlocked Hybrid Composer (with Ctrl+V Image Paste & Attach)
     // -----------------------------------------------------------------------
     let comp_r = UiRect::new(ix, by, iw, composer_h);
     hits.register("chat:composer", comp_r, 10);
@@ -847,6 +1288,33 @@ pub fn render_ai_panel(
         input.focus("chat:composer");
     }
     let comp_focused = input.is_focused("chat:composer");
+
+    // Intercept Ctrl+V when composer is focused: if clipboard contains an image,
+    // paste & attach it directly instead of silently ignoring!
+    if comp_focused && input.modifiers.primary() {
+        let paste_pos = input.keys_pressed.iter().position(|k| {
+            matches!(k, KeyAction::Character(ch) if ch.eq_ignore_ascii_case("v"))
+        });
+        if let Some(pos) = paste_pos {
+            let root = state.project_root.clone().unwrap_or_else(|| {
+                anakot_project::workspace::resolve_project_workspace(&state.manifest.root_dir)
+            });
+            match state.chat.paste_clipboard_image(&root) {
+                Ok(Some(name)) => {
+                    input.keys_pressed.remove(pos);
+                    state.show_toast(format!("Pasted image: {name}"));
+                }
+                Ok(None) => {
+                    // Clipboard holds text -> let TextEditState handle normal text paste.
+                }
+                Err(err) => {
+                    input.keys_pressed.remove(pos);
+                    state.show_toast(err);
+                }
+            }
+        }
+    }
+
     let comp_res = if comp_focused {
         state.chat.composer.handle_keys(input)
     } else {
@@ -862,14 +1330,23 @@ pub fn render_ai_panel(
         1.0,
     );
 
-    let send_r = UiRect::new(comp_r.x + comp_r.w - 38.0, comp_r.y + comp_r.h - 36.0, 30.0, 28.0);
-    let text_area = UiRect::new(comp_r.x + 10.0, comp_r.y + 8.0, (comp_r.w - 54.0).max(40.0), comp_r.h - 16.0);
+    let send_r = UiRect::new(comp_r.x + comp_r.w - 36.0, comp_r.y + comp_r.h - 32.0, 28.0, 26.0);
+    let paste_img_r = UiRect::new(send_r.x - 30.0, send_r.y, 26.0, 26.0);
+    let attach_img_r = UiRect::new(paste_img_r.x - 30.0, send_r.y, 26.0, 26.0);
+    let text_area = UiRect::new(
+        comp_r.x + 10.0,
+        comp_r.y + 8.0,
+        (comp_r.w - 20.0).max(40.0),
+        (comp_r.h - 40.0).max(20.0),
+    );
     let comp_style = TextStyle::ui(12.0, TEXT_PRIMARY);
     if state.chat.composer.text.is_empty() {
         let placeholder = if state.chat.is_working() {
             "Type \"status?\" or queue next edit…"
+        } else if !state.chat.pending_images.is_empty() {
+            "Add a note about the image(s) or press Enter…"
         } else {
-            "Describe scenes, animations, or edits…"
+            "Describe edits or paste image (Ctrl+V)…"
         };
         text.draw_wrapped(ui, text_area, placeholder, TextStyle::ui(12.0, TEXT_MUTED));
     } else {
@@ -895,6 +1372,55 @@ pub fn render_ai_panel(
             1.5,
             ACCENT_LAVENDER,
         );
+    }
+
+    // Subtle hint on bottom-left of composer
+    text.draw_label(
+        ui,
+        UiRect::new(comp_r.x + 10.0, send_r.y, (attach_img_r.x - comp_r.x - 14.0).max(20.0), 26.0),
+        if state.chat.pending_images.is_empty() {
+            "Ctrl+V image"
+        } else {
+            "Image attached"
+        },
+        TextStyle::ui(9.5, TEXT_MUTED),
+    );
+
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "chat:attach_image",
+        attach_img_r,
+        Icon::Image,
+        ButtonTone::Subtle,
+        12,
+    )
+    .clicked
+    {
+        state.open_file_dialog(FileDialogTarget::AttachChatImage);
+    }
+
+    if draw_icon_button(
+        ui,
+        hits,
+        input,
+        "chat:paste_image",
+        paste_img_r,
+        Icon::Paste,
+        ButtonTone::Subtle,
+        12,
+    )
+    .clicked
+    {
+        let root = state.project_root.clone().unwrap_or_else(|| {
+            anakot_project::workspace::resolve_project_workspace(&state.manifest.root_dir)
+        });
+        match state.chat.paste_clipboard_image(&root) {
+            Ok(Some(name)) => state.show_toast(format!("Pasted image: {name}")),
+            Ok(None) => state.show_toast("No image found in clipboard"),
+            Err(err) => state.show_toast(err),
+        }
     }
 
     let send_clicked = draw_icon_button(

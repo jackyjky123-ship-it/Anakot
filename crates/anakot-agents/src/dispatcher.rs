@@ -1362,10 +1362,31 @@ where
     })?;
 
     let prompt = skill::build_agent_prompt_for_request(&request, &run_id);
-    let args = providers::build_prompt_args_with_model(
+    let attached_files: Vec<String> = request
+        .images
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|img| {
+            let abs = img.absolute_path.trim();
+            if !abs.is_empty() && Path::new(abs).is_file() {
+                Some(abs.to_string())
+            } else {
+                let rel = project_root.join(img.relative_path.trim());
+                if rel.is_file() {
+                    Some(rel.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            }
+        })
+        .collect();
+    let args = providers::build_prompt_args_with_options(
         request.provider_id,
         &prompt,
         request.model.as_deref(),
+        request.thinking_level.as_deref(),
+        &attached_files,
     );
     let cli_bin = std::env::current_exe()
         .map_err(|err| format!("Failed to locate anakot executable: {err}"))?;
@@ -1378,6 +1399,14 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if request.provider_id == AiProviderId::Claude
+        && request
+            .thinking_level
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case("off") || l.eq_ignore_ascii_case("none"))
+    {
+        command.env("MAX_THINKING_TOKENS", "0");
+    }
     configure_agent_environment(&mut command, &cli_bin, &run_id, has_secrets_file_key);
     pty_manager::configure_new_process_group(&mut command);
 

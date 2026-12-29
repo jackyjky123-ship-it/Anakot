@@ -134,6 +134,21 @@ pub fn extract_waveform_peaks_default(path: impl AsRef<Path>) -> Result<Vec<f32>
     extract_waveform_peaks(path, WAVEFORM_BUCKETS)
 }
 
+/// Adaptive high-resolution waveform extraction scaled to clip duration
+/// (~48 buckets/sec, clamped to `[200, 4096]`) so long clips keep crisp detail
+/// when zoomed in on the timeline.
+pub fn extract_waveform_peaks_for_duration(
+    path: impl AsRef<Path>,
+    duration_sec: f64,
+) -> Result<Vec<f32>, MediaError> {
+    let buckets = if duration_sec.is_finite() && duration_sec > 0.0 {
+        ((duration_sec * 48.0).round() as usize).clamp(WAVEFORM_BUCKETS, 4096)
+    } else {
+        WAVEFORM_BUCKETS
+    };
+    extract_waveform_peaks(path, buckets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

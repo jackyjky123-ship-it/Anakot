@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-agents"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "anakot-project",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-editor"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-agents",
  "anakot-core",
@@ -77,6 +77,8 @@ dependencies = [
  "anakot-tts",
  "anakot-ui",
  "anakot-updater",
+ "arboard",
+ "base64 0.22.1",
  "chrono",
  "dirs",
  "png 0.17.16",
@@ -87,12 +89,13 @@ dependencies = [
  "tokio",
  "uuid",
  "wgpu",
+ "which",
  "winit",
 ]
 
 [[package]]
 name = "anakot-export"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "anakot-gpu",
@@ -103,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-gpu"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "anakot-slang-build",
@@ -115,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-media"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "serde_json",
@@ -127,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-project"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "anakot-tts",
@@ -146,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-slang-build"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.24",
@@ -154,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-tts"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-core",
  "base64 0.22.1",
@@ -171,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-ui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anakot-gpu",
  "arboard",
@@ -182,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "anakot-updater"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "dirs",

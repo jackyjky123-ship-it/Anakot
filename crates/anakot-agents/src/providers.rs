@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use anakot_core::{AiModelInfo, AiProviderId, AiProviderInfo};
+use anakot_core::{AiModelInfo, AiProviderId, AiProviderInfo, AiThinkingLevelInfo};
 
 use super::pty_manager;
 
@@ -19,8 +19,8 @@ pub const PROVIDER_ORDER: [AiProviderId; 4] = [
 ];
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
-const AUTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-const MODEL_LIST_TIMEOUT: Duration = Duration::from_millis(20_000);
+const AUTH_PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_millis(8_000);
 const MAX_PIPE_BYTES: usize = 64 * 1024;
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
@@ -103,48 +103,113 @@ pub fn build_prompt_args_with_model(
     prompt: &str,
     model: Option<&str>,
 ) -> Vec<String> {
-    let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) else {
-        return build_prompt_args(id, prompt);
-    };
-    let model = model.to_string();
+    build_prompt_args_with_options(id, prompt, model, None, &[])
+}
+
+/// Build provider-specific CLI arguments including optional model, per-provider
+/// thinking / reasoning effort level, and attached image/file paths.
+pub fn build_prompt_args_with_options(
+    id: AiProviderId,
+    prompt: &str,
+    model: Option<&str>,
+    thinking_level: Option<&str>,
+    files: &[String],
+) -> Vec<String> {
+    let model = model
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let thinking = thinking_level
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase());
+
     match id {
-        AiProviderId::Claude => vec![
-            "-p".to_string(),
-            prompt.to_string(),
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--verbose".to_string(),
-            "--permission-mode".to_string(),
-            "acceptEdits".to_string(),
-            "--model".to_string(),
-            model,
-        ],
-        AiProviderId::Agy => vec![
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--mode".to_string(),
-            "auto".to_string(),
-            "--model".to_string(),
-            model,
-            format!("--print={prompt}"),
-        ],
-        AiProviderId::OpenCode => vec![
-            "run".to_string(),
-            "--standalone".to_string(),
-            "--format".to_string(),
-            "json".to_string(),
-            "--auto".to_string(),
-            "--model".to_string(),
-            model,
-            prompt.to_string(),
-        ],
-        AiProviderId::Codex => vec![
-            "exec".to_string(),
-            "--json".to_string(),
-            "--model".to_string(),
-            model,
-            prompt.to_string(),
-        ],
+        AiProviderId::Claude => {
+            let mut args = vec![
+                "-p".to_string(),
+                prompt.to_string(),
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+                "--verbose".to_string(),
+                "--permission-mode".to_string(),
+                "acceptEdits".to_string(),
+            ];
+            if let Some(m) = model {
+                args.push("--model".to_string());
+                args.push(m);
+            }
+            if let Some(level) = thinking.as_deref() {
+                if matches!(level, "low" | "medium" | "high" | "max") {
+                    args.push("--effort".to_string());
+                    args.push(level.to_string());
+                }
+            }
+            args
+        }
+        AiProviderId::Agy => {
+            let mut args = vec![
+                "--output-format".to_string(),
+                "stream-json".to_string(),
+                "--mode".to_string(),
+                "auto".to_string(),
+            ];
+            if let Some(m) = model {
+                args.push("--model".to_string());
+                args.push(m);
+            }
+            if let Some(level) = thinking.as_deref() {
+                let mapped = if level == "off" { "none" } else { level };
+                if matches!(mapped, "none" | "low" | "medium" | "high" | "xhigh" | "max") {
+                    args.push("--effort".to_string());
+                    args.push(mapped.to_string());
+                }
+            }
+            args.push(format!("--print={prompt}"));
+            args
+        }
+        AiProviderId::OpenCode => {
+            let mut args = vec![
+                "run".to_string(),
+                "--standalone".to_string(),
+                "--format".to_string(),
+                "json".to_string(),
+                "--auto".to_string(),
+            ];
+            if let Some(level) = thinking.as_deref() {
+                if !matches!(level, "off" | "none") {
+                    args.push("--thinking".to_string());
+                }
+            }
+            if let Some(m) = model {
+                args.push("--model".to_string());
+                args.push(m);
+            }
+            for file in files {
+                let trimmed = file.trim();
+                if !trimmed.is_empty() {
+                    args.push("--file".to_string());
+                    args.push(trimmed.to_string());
+                }
+            }
+            args.push(prompt.to_string());
+            args
+        }
+        AiProviderId::Codex => {
+            let mut args = vec!["exec".to_string(), "--json".to_string()];
+            if let Some(m) = model {
+                args.push("--model".to_string());
+                args.push(m);
+            }
+            if let Some(level) = thinking.as_deref() {
+                if matches!(level, "low" | "medium" | "high" | "xhigh") {
+                    args.push("-c".to_string());
+                    args.push(format!("model_reasoning_effort=\"{level}\""));
+                }
+            }
+            args.push(prompt.to_string());
+            args
+        }
     }
 }
 
@@ -156,9 +221,13 @@ pub fn build_login_args(id: AiProviderId, target: Option<&str>) -> Vec<String> {
     match id {
         AiProviderId::Claude => vec!["auth".to_string(), "login".to_string()],
         AiProviderId::Codex => vec!["login".to_string()],
-        AiProviderId::Agy => vec!["login".to_string(), "--no-browser".to_string()],
+        AiProviderId::Agy => vec!["login".to_string()],
         AiProviderId::OpenCode => {
-            let mut args = vec!["auth".to_string(), "login".to_string()];
+            let mut args = vec![
+                "auth".to_string(),
+                "login".to_string(),
+                "--standalone".to_string(),
+            ];
             if let Some(target) = target.map(str::trim).filter(|value| {
                 !value.is_empty()
                     && value
@@ -169,6 +238,65 @@ pub fn build_login_args(id: AiProviderId, target: Option<&str>) -> Vec<String> {
             }
             args
         }
+    }
+}
+
+pub fn build_logout_args(id: AiProviderId) -> Vec<String> {
+    match id {
+        AiProviderId::Claude => vec!["auth".to_string(), "logout".to_string()],
+        AiProviderId::Codex => vec!["logout".to_string()],
+        AiProviderId::Agy => vec!["logout".to_string()],
+        AiProviderId::OpenCode => vec![
+            "auth".to_string(),
+            "logout".to_string(),
+            "--standalone".to_string(),
+        ],
+    }
+}
+
+/// Provider- and model-specific thinking / reasoning effort levels.
+pub fn thinking_levels_for(id: AiProviderId, model_id: Option<&str>) -> Vec<AiThinkingLevelInfo> {
+    let lvl = |id: &str, label: &str, hint: &str, recommended: bool| AiThinkingLevelInfo {
+        id: id.to_string(),
+        label: label.to_string(),
+        hint: Some(hint.to_string()),
+        recommended,
+    };
+    let model_lower = model_id.unwrap_or("").to_ascii_lowercase();
+    match id {
+        AiProviderId::Claude => {
+            let mut levels = vec![
+                lvl("off", "Off", "Direct response without extended thinking", false),
+                lvl("low", "Low", "Light reasoning for quick edits", false),
+                lvl("medium", "Medium", "Balanced reasoning & speed", true),
+                lvl("high", "High", "Deep multi-scene planning", false),
+            ];
+            if !model_lower.contains("haiku") {
+                levels.push(lvl("max", "Max", "Maximum Claude reasoning budget", false));
+            }
+            levels
+        }
+        AiProviderId::Codex => vec![
+            lvl("low", "Low", "Fast Codex reasoning effort", false),
+            lvl("medium", "Medium", "Balanced Codex reasoning", true),
+            lvl("high", "High", "Deep Codex code & timeline planning", false),
+            lvl("xhigh", "XHigh", "Maximum Codex reasoning effort", false),
+        ],
+        AiProviderId::Agy => vec![
+            lvl("none", "None", "No extra reasoning budget", false),
+            lvl("low", "Low", "Quick edits & light reasoning", false),
+            lvl("medium", "Medium", "Balanced Antigravity reasoning", false),
+            lvl("high", "High", "Deep Antigravity reasoning", true),
+            lvl("xhigh", "XHigh", "Extended Antigravity reasoning", false),
+            lvl("max", "Max", "Maximum Antigravity effort", false),
+        ],
+        AiProviderId::OpenCode => vec![
+            lvl("off", "Off", "Standard OpenCode response", false),
+            lvl("low", "Low", "Show light OpenCode thinking", false),
+            lvl("medium", "Medium", "Balanced OpenCode thinking", true),
+            lvl("high", "High", "Detailed OpenCode reasoning", false),
+            lvl("max", "Max", "Maximum OpenCode thinking", false),
+        ],
     }
 }
 
@@ -205,12 +333,35 @@ fn static_models(id: AiProviderId) -> Vec<AiModelInfo> {
         ],
         AiProviderId::OpenCode => vec![
             model(
-                "anthropic/claude-sonnet-4-5",
-                "Claude Sonnet 4.5",
-                "Anthropic via OpenCode",
+                "opencode/big-pickle",
+                "big-pickle",
+                "OpenCode built-in model",
                 true,
             ),
-            model("openai/gpt-5", "GPT-5", "OpenAI via OpenCode", false),
+            model(
+                "opencode/deepseek-v4.1-flash-free",
+                "deepseek-v4.1-flash-free",
+                "OpenCode free model",
+                false,
+            ),
+            model(
+                "opencode/mimo-v2.6-flash-free",
+                "mimo-v2.6-flash-free",
+                "OpenCode free model",
+                false,
+            ),
+            model(
+                "opencode/nemotron-3.5-super-vl-free",
+                "nemotron-3.5-super-vl-free",
+                "OpenCode vision model",
+                false,
+            ),
+            model(
+                "opencode/subq-savant-1.4-free",
+                "subq-savant-1.4-free",
+                "OpenCode free model",
+                false,
+            ),
         ],
     }
 }
@@ -363,6 +514,19 @@ pub fn clear_model_cache() {
     lock_cache(model_cache()).clear();
 }
 
+/// Instant non-blocking lookup returning cached models if warm, otherwise static
+/// defaults (never spawns a subprocess on the UI thread).
+pub fn cached_or_static_models(
+    id: AiProviderId,
+    custom_binary_path: Option<&str>,
+) -> Vec<AiModelInfo> {
+    let key = model_cache_key(id, custom_binary_path);
+    if let Some(models) = lock_cache(model_cache()).get(&key, Instant::now()) {
+        return models;
+    }
+    static_models(id)
+}
+
 pub fn list_models(id: AiProviderId, custom_binary_path: Option<&str>) -> Vec<AiModelInfo> {
     list_models_with_refresh(id, custom_binary_path, false)
 }
@@ -384,10 +548,12 @@ pub fn list_models_with_refresh(
                 .filter(|o| o.success)
                 .map(|o| parse_agy_models(&o.stdout))
                 .unwrap_or_default(),
-            AiProviderId::OpenCode => run_probe(&binary, &["models"], MODEL_LIST_TIMEOUT)
-                .filter(|o| o.success)
-                .map(|o| parse_opencode_models(&o.stdout))
-                .unwrap_or_default(),
+            AiProviderId::OpenCode => {
+                run_probe(&binary, &["models", "--standalone"], MODEL_LIST_TIMEOUT)
+                    .filter(|o| o.success)
+                    .map(|o| parse_opencode_models(&o.stdout))
+                    .unwrap_or_default()
+            }
             AiProviderId::Claude | AiProviderId::Codex => Vec::new(),
         },
         Err(_) => Vec::new(),
@@ -412,6 +578,47 @@ fn resolve_custom_path(custom: &str) -> Option<PathBuf> {
     which::which(trimmed).ok()
 }
 
+fn home_local_bin(name: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let p = PathBuf::from(home).join(".local").join("bin").join(name);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// Resolve the headless OpenCode CLI binary, avoiding the GUI desktop wrapper
+/// (`/usr/bin/opencode` -> `opencode-rune`) when `/usr/share/opencode/opencode-cli`
+/// or `opencode-cli` is installed.
+fn resolve_opencode_cli() -> Option<PathBuf> {
+    if let Ok(path) = which::which("opencode-cli") {
+        return Some(path);
+    }
+    if let Some(p) = home_local_bin("opencode-cli") {
+        return Some(p);
+    }
+    let bundled_cli = PathBuf::from("/usr/share/opencode/opencode-cli");
+    if let Ok(path) = which::which("opencode") {
+        // On Linux desktop installs, `/usr/bin/opencode` is `opencode-rune` (GUI app),
+        // while the real headless CLI lives at `/usr/share/opencode/opencode-cli`.
+        if bundled_cli.is_file() && path == Path::new("/usr/bin/opencode") {
+            return Some(bundled_cli);
+        }
+        return Some(path);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let user_oc = PathBuf::from(home).join(".opencode").join("bin").join("opencode");
+        if user_oc.is_file() {
+            return Some(user_oc);
+        }
+    }
+    if bundled_cli.is_file() {
+        return Some(bundled_cli);
+    }
+    None
+}
+
 pub fn resolve_binary(id: AiProviderId, custom_binary_path: Option<&str>) -> Result<PathBuf, String> {
     if let Some(custom) = custom_binary_path.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(path) = resolve_custom_path(custom) {
@@ -425,14 +632,22 @@ pub fn resolve_binary(id: AiProviderId, custom_binary_path: Option<&str>) -> Res
         ));
     }
 
-    which::which(binary_name(id)).map_err(|_| {
-        format!(
-            "{} CLI (`{}`) was not found on PATH. {}",
-            display_name(id),
-            binary_name(id),
-            install_hint(id)
-        )
-    })
+    if id == AiProviderId::OpenCode {
+        if let Some(path) = resolve_opencode_cli() {
+            return Ok(path);
+        }
+    } else if let Ok(path) = which::which(binary_name(id)) {
+        return Ok(path);
+    } else if let Some(local) = home_local_bin(binary_name(id)) {
+        return Ok(local);
+    }
+
+    Err(format!(
+        "{} CLI (`{}`) was not found on PATH. {}",
+        display_name(id),
+        binary_name(id),
+        install_hint(id)
+    ))
 }
 
 pub fn detect_providers(custom_paths: Option<&HashMap<String, String>>) -> Vec<AiProviderInfo> {
@@ -499,7 +714,7 @@ fn detect_provider(
             }
         }
     } else {
-        which::which(binary_name(id)).ok()
+        resolve_binary(id, None).ok()
     };
 
     let version = resolved.as_deref().and_then(probe_version);
@@ -645,12 +860,207 @@ fn probe_authentication(id: AiProviderId, path: &Path) -> (Option<bool>, Option<
                 Some(true) => (Some(true), None),
                 Some(false) => (
                     Some(false),
-                    Some("Claude Code is installed but not logged in.".to_string()),
+                    Some("Claude Code is not logged in. Click Login to sign in.".to_string()),
                 ),
                 None => (None, None),
             }
         }
-        AiProviderId::Codex | AiProviderId::Agy | AiProviderId::OpenCode => (None, None),
+        AiProviderId::Agy => {
+            let Some(output) = run_probe(path, &["login", "--status"], AUTH_PROBE_TIMEOUT) else {
+                return (None, None);
+            };
+            if output.success {
+                (Some(true), None)
+            } else {
+                (
+                    Some(false),
+                    Some("Antigravity is not logged in. Click Login to sign in.".to_string()),
+                )
+            }
+        }
+        AiProviderId::OpenCode => {
+            let Some(output) =
+                run_probe(path, &["auth", "list", "--standalone"], AUTH_PROBE_TIMEOUT)
+            else {
+                return (None, None);
+            };
+            let combined = format!("{} {}", output.stdout, output.stderr).to_ascii_lowercase();
+            if combined.contains("no authenticated") || output.stdout.trim().is_empty() {
+                (
+                    Some(false),
+                    Some("OpenCode is not logged in. Click Login to connect an account.".to_string()),
+                )
+            } else if output.success {
+                (Some(true), None)
+            } else {
+                (
+                    Some(false),
+                    Some("OpenCode is not logged in. Click Login to connect an account.".to_string()),
+                )
+            }
+        }
+        AiProviderId::Codex => {
+            if let Some(output) = run_probe(path, &["login", "status"], AUTH_PROBE_TIMEOUT) {
+                if output.success {
+                    return (Some(true), None);
+                }
+                let combined = format!("{} {}", output.stdout, output.stderr).to_ascii_lowercase();
+                if combined.contains("not logged") || combined.contains("logged out") {
+                    return (
+                        Some(false),
+                        Some("Codex is not logged in. Click Login to sign in.".to_string()),
+                    );
+                }
+            }
+            if std::env::var("OPENAI_API_KEY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false)
+            {
+                return (Some(true), None);
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                let auth_file = PathBuf::from(home).join(".codex").join("auth.json");
+                if auth_file.is_file() {
+                    return (Some(true), None);
+                }
+            }
+            (
+                Some(false),
+                Some("Codex is not logged in. Click Login to sign in.".to_string()),
+            )
+        }
+    }
+}
+
+/// Find a desktop terminal emulator on Linux for interactive CLI auth flows.
+fn find_terminal_emulator() -> Option<(PathBuf, Vec<&'static str>)> {
+    let candidates: [(&str, &[&str]); 8] = [
+        ("x-terminal-emulator", &["-e"]),
+        ("kitty", &["--"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("alacritty", &["-e"]),
+        ("xfce4-terminal", &["-x"]),
+        ("wezterm", &["start", "--"]),
+        ("xterm", &["-e"]),
+    ];
+    for (bin, args) in candidates {
+        if let Ok(path) = which::which(bin) {
+            return Some((path, args.to_vec()));
+        }
+        if let Some(local) = home_local_bin(bin) {
+            return Some((local, args.to_vec()));
+        }
+    }
+    None
+}
+
+/// Execute provider login (called on a background thread; never blocks UI).
+/// For browser-based CLIs (`Agy`) runs directly; for interactive terminal logins
+/// (`OpenCode`, `Claude`, `Codex`) opens a desktop terminal window when available.
+pub fn run_provider_login(
+    id: AiProviderId,
+    custom_binary_path: Option<&str>,
+) -> Result<String, String> {
+    let binary = resolve_binary(id, custom_binary_path)?;
+    let args = build_login_args(id, None);
+
+    if id != AiProviderId::Agy {
+        if let Some((term, term_args)) = find_terminal_emulator() {
+            let status = Command::new(&term)
+                .args(&term_args)
+                .arg(&binary)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|e| format!("Failed to launch terminal for {} login: {e}", display_name(id)))?;
+            if status.success() {
+                return Ok(format!("{} login flow finished.", display_name(id)));
+            }
+            return Err(format!(
+                "{} login exited with status {status}.",
+                display_name(id)
+            ));
+        }
+    }
+
+    let output = run_probe(
+        &binary,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        Duration::from_secs(120),
+    )
+    .ok_or_else(|| format!("{} login timed out or could not start.", display_name(id)))?;
+
+    let detail = if !output.stdout.trim().is_empty() {
+        output.stdout.trim().to_string()
+    } else {
+        output.stderr.trim().to_string()
+    };
+
+    if output.success {
+        Ok(if detail.is_empty() {
+            format!("Signed in to {}.", display_name(id))
+        } else {
+            detail
+        })
+    } else {
+        Err(if detail.is_empty() {
+            format!("{} login did not complete.", display_name(id))
+        } else {
+            detail
+        })
+    }
+}
+
+/// Execute provider logout (called on a background thread; never blocks UI).
+pub fn run_provider_logout(
+    id: AiProviderId,
+    custom_binary_path: Option<&str>,
+) -> Result<String, String> {
+    let binary = resolve_binary(id, custom_binary_path)?;
+    let args = build_logout_args(id);
+    let output = run_probe(
+        &binary,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        Duration::from_secs(10),
+    )
+    .ok_or_else(|| format!("{} logout timed out.", display_name(id)))?;
+
+    let detail = if !output.stdout.trim().is_empty() {
+        output.stdout.trim().to_string()
+    } else {
+        output.stderr.trim().to_string()
+    };
+
+    // For OpenCode interactive multi-account logout, fall back to a terminal if CLI asks for input.
+    if !output.success && id == AiProviderId::OpenCode {
+        if let Some((term, term_args)) = find_terminal_emulator() {
+            let status = Command::new(&term)
+                .args(&term_args)
+                .arg(&binary)
+                .args(&args)
+                .status()
+                .map_err(|e| format!("Failed to launch terminal for OpenCode logout: {e}"))?;
+            if status.success() {
+                return Ok("Logged out of OpenCode.".to_string());
+            }
+        }
+    }
+
+    if output.success {
+        Ok(if detail.is_empty() {
+            format!("Logged out of {}.", display_name(id))
+        } else {
+            detail
+        })
+    } else {
+        Err(if detail.is_empty() {
+            format!("{} logout failed.", display_name(id))
+        } else {
+            detail
+        })
     }
 }
 
@@ -672,5 +1082,60 @@ mod tests {
 
         let oc = build_prompt_args(AiProviderId::OpenCode, "edit");
         assert!(oc.contains(&"--standalone".to_string()));
+    }
+
+    #[test]
+    fn opencode_static_models_are_opencode_not_claude_or_gpt_and_thinking_levels_are_per_provider() {
+        let oc_models = cached_or_static_models(AiProviderId::OpenCode, None);
+        assert!(!oc_models.is_empty());
+        assert!(
+            oc_models.iter().all(|m| m.id.starts_with("opencode/")),
+            "OpenCode fallback models must belong to opencode, got: {oc_models:?}"
+        );
+
+        // Each provider has its own tailored thinking levels & CLI flags.
+        let claude_haiku = thinking_levels_for(AiProviderId::Claude, Some("haiku"));
+        let claude_sonnet = thinking_levels_for(AiProviderId::Claude, Some("sonnet"));
+        assert!(!claude_haiku.iter().any(|l| l.id == "max"));
+        assert!(claude_sonnet.iter().any(|l| l.id == "max"));
+
+        let agy_levels = thinking_levels_for(AiProviderId::Agy, None);
+        assert!(agy_levels.iter().any(|l| l.id == "xhigh"));
+
+        let agy_args = build_prompt_args_with_options(
+            AiProviderId::Agy,
+            "edit",
+            Some("gemini-4-neon-high"),
+            Some("xhigh"),
+            &[],
+        );
+        assert!(agy_args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+
+        let codex_args = build_prompt_args_with_options(
+            AiProviderId::Codex,
+            "edit",
+            Some("gpt-5.3-codex"),
+            Some("high"),
+            &[],
+        );
+        assert!(codex_args
+            .iter()
+            .any(|a| a == "model_reasoning_effort=\"high\""));
+
+        let oc_args = build_prompt_args_with_options(
+            AiProviderId::OpenCode,
+            "edit",
+            Some("opencode/big-pickle"),
+            Some("high"),
+            &["/tmp/ref.png".to_string()],
+        );
+        assert!(oc_args.contains(&"--thinking".to_string()));
+        assert!(oc_args.windows(2).any(|w| w == ["--file", "/tmp/ref.png"]));
+
+        assert_eq!(build_logout_args(AiProviderId::Agy), vec!["logout"]);
+        assert_eq!(
+            build_logout_args(AiProviderId::OpenCode),
+            vec!["auth", "logout", "--standalone"]
+        );
     }
 }

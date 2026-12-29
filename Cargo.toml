@@ -12,10 +12,11 @@ members = [
     "crates/anakot-ui",
     "crates/anakot-editor",
     "crates/anakot-updater",
+    "crates/anakot-mcp",
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 
@@ -30,6 +31,7 @@ anakot-gpu = { path = "crates/anakot-gpu" }
 anakot-export = { path = "crates/anakot-export" }
 anakot-ui = { path = "crates/anakot-ui" }
 anakot-updater = { path = "crates/anakot-updater" }
+anakot-mcp = { path = "crates/anakot-mcp" }
 
 arboard = "3"
 base64 = "0.22"

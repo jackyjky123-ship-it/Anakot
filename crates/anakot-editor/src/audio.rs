@@ -479,6 +479,8 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
             };
             loop {
                 if guard.shutdown {
+                    drop(guard);
+                    drop(sink);
                     return;
                 }
                 for p in guard.decode_queue.drain(..) {
@@ -487,8 +489,17 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
                     }
                 }
                 if !guard.is_playing {
-                    // Stop sink immediately on pause so audio cuts off cleanly.
-                    sink = None;
+                    // Drop any active audio sink OUTSIDE the mutex so killing/waiting
+                    // on pw-cat/paplay/aplay can never stall the main UI thread!
+                    if let Some(old_sink) = sink.take() {
+                        drop(guard);
+                        drop(old_sink);
+                        guard = match shared.control.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        continue;
+                    }
                     shared.peak_l_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
                     shared.peak_r_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
                     guard = match shared.wake.wait(guard) {
@@ -667,9 +678,15 @@ impl AudioEngine {
         clips: Vec<AudioMixClip>,
     ) {
         let jumped = (playhead_sec - self.last_playhead_sec).abs() > 0.12;
+        let state_changed = is_playing != self.last_is_playing;
         let started = is_playing && !self.last_is_playing;
         self.last_is_playing = is_playing;
         self.last_playhead_sec = playhead_sec;
+
+        // When paused and already paused, avoid locking & waking the mixer thread on every UI frame.
+        if !is_playing && !state_changed && !jumped {
+            return;
+        }
 
         if let Ok(mut guard) = self.shared.control.lock() {
             guard.is_playing = is_playing;

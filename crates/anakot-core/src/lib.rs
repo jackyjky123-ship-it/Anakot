@@ -15,9 +15,9 @@ pub mod tts;
 pub use agent::{
     AgentChatEvent, AgentChatEventKind, AgentHistoryEntry, AgentHistoryRole, AgentHistoryStatus,
     AgentPromptRequest, AgentQuestion, AgentQuestionOption, AiModelInfo, AiProviderId,
-    AiProviderInfo, ChatImageAttachment, ClipboardImagePayload, LearnedSkillEntry,
-    LearnedSkillKind, LearnedSkillProposal, ProjectPreferences, PtyExitEvent, PtyOutputEvent,
-    SelectedObjectRef, VideoFormat, VoiceoverMode, CHAT_IMAGE_MAX_COUNT,
+    AiProviderInfo, AiThinkingLevelInfo, ChatImageAttachment, ClipboardImagePayload,
+    LearnedSkillEntry, LearnedSkillKind, LearnedSkillProposal, ProjectPreferences, PtyExitEvent,
+    PtyOutputEvent, SelectedObjectRef, VideoFormat, VoiceoverMode, CHAT_IMAGE_MAX_COUNT,
 };
 pub use demo::{create_demo_project, DemoProjectBundle};
 pub use history::HistoryStack;

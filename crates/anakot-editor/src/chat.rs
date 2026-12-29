@@ -3,20 +3,35 @@
 //! (instant status replies + Queued Follow-ups + Steer Now).
 
 use anakot_agents::{
-    detect_providers, display_name, list_models, spawn_agent_run, HybridChatController,
-    LiveRunSnapshot, MidRunAction, QueuedPrompt, RunRegistry, PROVIDER_ORDER,
+    cached_or_static_models, detect_providers, display_name, list_models_with_refresh,
+    run_provider_login, run_provider_logout, spawn_agent_run, thinking_levels_for,
+    HybridChatController, LiveRunSnapshot, MidRunAction, QueuedPrompt, RunRegistry, PROVIDER_ORDER,
 };
 use anakot_core::{
     infer_strip_type, AgentChatEvent, AgentChatEventKind, AgentPromptRequest, AiModelInfo,
-    AiProviderId, AiProviderInfo, ProjectManifest, SelectedObjectRef,
+    AiProviderId, AiProviderInfo, AiThinkingLevelInfo, ChatImageAttachment, ProjectManifest,
+    SelectedObjectRef, CHAT_IMAGE_MAX_COUNT,
 };
+use anakot_project::workspace as project_workspace;
 use anakot_ui::TextEditState;
+use base64::Engine as _;
 use chrono::{SecondsFormat, Utc};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+
+/// Pending image attached to the chat composer (saved under `.ai-editor/attachments/`
+/// plus an optional in-memory RGBA8 thumbnail for crisp GPU preview).
+#[derive(Debug, Clone)]
+pub struct PendingChatImage {
+    pub attachment: ChatImageAttachment,
+    pub thumb_key: String,
+    pub thumb_w: u32,
+    pub thumb_h: u32,
+    pub thumb_rgba: Option<Arc<Vec<u8>>>,
+}
 
 /// Clickable chip jumping the timeline playhead to a newly landed AI scene.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +102,7 @@ impl ActiveRunState {
 pub enum ChatEntry {
     User {
         text: String,
+        images: Vec<ChatImageAttachment>,
         timestamp: String,
     },
     InstantTelemetry {
@@ -114,14 +130,23 @@ pub enum SubmitOutcome {
     Error(String),
 }
 
+type AuthActionResult = (AiProviderId, bool, Result<String, String>);
+
 /// Complete state for the Right Native AI Co-Editor panel.
 pub struct ChatUiState {
     pub providers: Vec<AiProviderInfo>,
     pub selected_provider: AiProviderId,
     pub models: Vec<AiModelInfo>,
     pub selected_model_idx: usize,
+    pub models_loading: bool,
+    pub thinking_levels: Vec<AiThinkingLevelInfo>,
+    pub selected_thinking_idx: usize,
     pub show_provider_menu: bool,
     pub show_model_menu: bool,
+    pub show_thinking_menu: bool,
+    pub model_menu_scroll: usize,
+    pub auth_action_busy: bool,
+    pub auth_action_status: Option<String>,
     pub hybrid: HybridChatController,
     pub registry: Arc<RunRegistry>,
     pub active_run: Option<ActiveRunState>,
@@ -129,11 +154,16 @@ pub struct ChatUiState {
     /// Explicit Selected Object from the preview stage Select Object tool
     /// (overrides clip-derived selection when dispatching an agent prompt).
     pub selected_object: Option<SelectedObjectRef>,
+    /// Attached/pasted images queued to send with the next composer message.
+    pub pending_images: Vec<PendingChatImage>,
     pub composer: TextEditState,
     pub scroll_y: f32,
     pub auto_scroll_bottom: bool,
+    probe_enabled: bool,
     event_rx: Option<Receiver<AgentChatEvent>>,
     provider_probe_rx: Option<Receiver<Vec<AiProviderInfo>>>,
+    model_probe_rx: Option<(AiProviderId, Receiver<Vec<AiModelInfo>>)>,
+    auth_action_rx: Option<Receiver<AuthActionResult>>,
 }
 
 impl Default for ChatUiState {
@@ -172,7 +202,15 @@ impl ChatUiState {
             .collect();
 
         let selected_provider = AiProviderId::Claude;
-        let models = list_models(selected_provider, None);
+        // Instant cached/static models — NEVER blocks UI thread on startup!
+        let models = cached_or_static_models(selected_provider, None);
+        let selected_model_idx = models.iter().position(|m| m.recommended).unwrap_or(0);
+        let initial_model_id = models.get(selected_model_idx).map(|m| m.id.as_str());
+        let thinking_levels = thinking_levels_for(selected_provider, initial_model_id);
+        let selected_thinking_idx = thinking_levels
+            .iter()
+            .position(|t| t.recommended)
+            .unwrap_or(0);
 
         let provider_probe_rx = if probe_providers {
             let (tx, rx) = mpsc::channel();
@@ -187,7 +225,7 @@ impl ChatUiState {
 
         let welcome = ChatEntry::Assistant {
             provider_id: selected_provider,
-            text: "Ready to co-edit your timeline scene-by-scene. Ask me to build motion scenes, tweak transitions, or type \"status?\" anytime while I work.".to_string(),
+            text: "Ready to co-edit your timeline scene-by-scene. Ask me to build motion scenes, tweak transitions, paste reference images (Ctrl+V), or type \"status?\" anytime while I work.".to_string(),
             phase_summary: Some("Studio Ready".to_string()),
             edited_files: Vec::new(),
             landed_scenes: welcome_scenes,
@@ -199,19 +237,30 @@ impl ChatUiState {
             providers: default_providers,
             selected_provider,
             models,
-            selected_model_idx: 0,
+            selected_model_idx,
+            models_loading: false,
+            thinking_levels,
+            selected_thinking_idx,
             show_provider_menu: false,
             show_model_menu: false,
+            show_thinking_menu: false,
+            model_menu_scroll: 0,
+            auth_action_busy: false,
+            auth_action_status: None,
             hybrid: HybridChatController::new(),
             registry: Arc::new(RunRegistry::new()),
             active_run: None,
             messages: vec![welcome],
             selected_object: None,
+            pending_images: Vec::new(),
             composer: TextEditState::new("", true),
             scroll_y: 0.0,
             auto_scroll_bottom: true,
+            probe_enabled: probe_providers,
             event_rx: None,
             provider_probe_rx,
+            model_probe_rx: None,
+            auth_action_rx: None,
         }
     }
 
@@ -219,20 +268,119 @@ impl ChatUiState {
         self.active_run.is_some()
     }
 
-    pub fn has_pending_provider_probe(&self) -> bool {
+    pub fn has_pending_background_work(&self) -> bool {
         self.provider_probe_rx.is_some()
+            || self.model_probe_rx.is_some()
+            || self.auth_action_rx.is_some()
+            || self.event_rx.is_some()
+    }
+
+    pub fn selected_provider_info(&self) -> Option<&AiProviderInfo> {
+        self.providers
+            .iter()
+            .find(|p| p.id == self.selected_provider)
+    }
+
+    /// Trigger a non-blocking background fetch of dynamic models for `provider_id`.
+    pub fn spawn_model_probe(&mut self, provider_id: AiProviderId, force_refresh: bool) {
+        if !self.probe_enabled {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.models_loading = true;
+        self.model_probe_rx = Some((provider_id, rx));
+        std::thread::spawn(move || {
+            let fetched = list_models_with_refresh(provider_id, None, force_refresh);
+            let _ = tx.send(fetched);
+        });
+    }
+
+    /// Trigger a non-blocking background re-probe of all providers & auth status.
+    pub fn refresh_providers_async(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.provider_probe_rx = Some(rx);
+        std::thread::spawn(move || {
+            let detected = detect_providers(None);
+            let _ = tx.send(detected);
+        });
+    }
+
+    /// Launch provider login on a background thread (never blocks UI!).
+    pub fn trigger_login(&mut self) {
+        if self.auth_action_busy {
+            return;
+        }
+        let pid = self.selected_provider;
+        let (tx, rx) = mpsc::channel();
+        self.auth_action_busy = true;
+        self.auth_action_status = Some(format!("Opening {} login…", display_name(pid)));
+        self.auth_action_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = run_provider_login(pid, None);
+            let _ = tx.send((pid, true, res));
+        });
+    }
+
+    /// Launch provider logout on a background thread (never blocks UI!).
+    pub fn trigger_logout(&mut self) {
+        if self.auth_action_busy {
+            return;
+        }
+        let pid = self.selected_provider;
+        let (tx, rx) = mpsc::channel();
+        self.auth_action_busy = true;
+        self.auth_action_status = Some(format!("Logging out of {}…", display_name(pid)));
+        self.auth_action_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = run_provider_logout(pid, None);
+            let _ = tx.send((pid, false, res));
+        });
     }
 
     pub fn select_provider(&mut self, provider_id: AiProviderId) {
         self.selected_provider = provider_id;
-        self.models = list_models(provider_id, None);
+        // Instant non-blocking cached/static list; refresh dynamically in background!
+        self.models = cached_or_static_models(provider_id, None);
         self.selected_model_idx = self
             .models
             .iter()
             .position(|m| m.recommended)
             .unwrap_or(0);
+        self.model_menu_scroll = 0;
+        self.sync_thinking_levels();
         self.show_provider_menu = false;
         self.show_model_menu = false;
+        self.show_thinking_menu = false;
+        self.spawn_model_probe(provider_id, false);
+    }
+
+    pub fn select_model(&mut self, idx: usize) {
+        if idx < self.models.len() {
+            self.selected_model_idx = idx;
+            self.sync_thinking_levels();
+        }
+        self.show_model_menu = false;
+    }
+
+    pub fn select_thinking_level(&mut self, idx: usize) {
+        if idx < self.thinking_levels.len() {
+            self.selected_thinking_idx = idx;
+        }
+        self.show_thinking_menu = false;
+    }
+
+    fn sync_thinking_levels(&mut self) {
+        let prev_id = self
+            .thinking_levels
+            .get(self.selected_thinking_idx)
+            .map(|t| t.id.clone());
+        let model_id = self.models.get(self.selected_model_idx).map(|m| m.id.as_str());
+        self.thinking_levels = thinking_levels_for(self.selected_provider, model_id);
+        self.selected_thinking_idx = prev_id
+            .as_deref()
+            .and_then(|id| self.thinking_levels.iter().position(|t| t.id == id))
+            .or_else(|| self.thinking_levels.iter().position(|t| t.recommended))
+            .unwrap_or(0);
     }
 
     pub fn selected_model_id(&self) -> Option<String> {
@@ -246,6 +394,147 @@ impl ChatUiState {
             .get(self.selected_model_idx)
             .map(|m| m.label.clone())
             .unwrap_or_else(|| "Default".to_string())
+    }
+
+    pub fn selected_thinking_id(&self) -> Option<String> {
+        self.thinking_levels
+            .get(self.selected_thinking_idx)
+            .map(|t| t.id.clone())
+    }
+
+    pub fn selected_thinking_label(&self) -> String {
+        self.thinking_levels
+            .get(self.selected_thinking_idx)
+            .map(|t| t.label.clone())
+            .unwrap_or_else(|| "Medium".to_string())
+    }
+
+    /// Attach a local image file to the composer (up to `CHAT_IMAGE_MAX_COUNT`).
+    pub fn attach_image_from_path(
+        &mut self,
+        project_root: &Path,
+        path: &Path,
+    ) -> Result<String, String> {
+        if self.pending_images.len() >= CHAT_IMAGE_MAX_COUNT {
+            return Err(format!("Maximum {CHAT_IMAGE_MAX_COUNT} images per message"));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Could not read image {}: {e}", path.display()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let attachment = project_workspace::save_chat_attachment(project_root, &file_name, &b64)
+            .map_err(|e| e.to_string())?;
+        let thumb = decode_png_thumbnail(&bytes);
+        let (thumb_w, thumb_h, thumb_rgba) = match thumb {
+            Some((w, h, rgba)) => (w, h, Some(Arc::new(rgba))),
+            None => (0, 0, None),
+        };
+        let thumb_key = format!("chat-thumb:{}", attachment.id);
+        let name = attachment.file_name.clone();
+        self.pending_images.push(PendingChatImage {
+            attachment,
+            thumb_key,
+            thumb_w,
+            thumb_h,
+            thumb_rgba,
+        });
+        Ok(name)
+    }
+
+    /// Read an image from the system clipboard (RGBA image data, Linux Wayland/X11
+    /// PNG clipboard, or copied image file path) and attach it to the composer.
+    /// Returns `Ok(Some(file_name))` if an image was pasted, `Ok(None)` if clipboard
+    /// does not contain an image, or `Err(msg)` on error.
+    pub fn paste_clipboard_image(
+        &mut self,
+        project_root: &Path,
+    ) -> Result<Option<String>, String> {
+        let Some(pasted) = read_system_clipboard_image() else {
+            return Ok(None);
+        };
+        if self.pending_images.len() >= CHAT_IMAGE_MAX_COUNT {
+            return Err(format!("Maximum {CHAT_IMAGE_MAX_COUNT} images per message"));
+        }
+        match pasted {
+            ClipboardImageSource::FilePath(path) => {
+                self.attach_image_from_path(project_root, &path).map(Some)
+            }
+            ClipboardImageSource::PngBytes(png_bytes) => {
+                let file_name = format!(
+                    "pasted-{}.png",
+                    Utc::now().format("%H%M%S")
+                );
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+                let attachment =
+                    project_workspace::save_chat_attachment(project_root, &file_name, &b64)
+                        .map_err(|e| e.to_string())?;
+                let (thumb_w, thumb_h, thumb_rgba) = match decode_png_thumbnail(&png_bytes) {
+                    Some((w, h, rgba)) => (w, h, Some(Arc::new(rgba))),
+                    None => (0, 0, None),
+                };
+                let thumb_key = format!("chat-thumb:{}", attachment.id);
+                let name = attachment.file_name.clone();
+                self.pending_images.push(PendingChatImage {
+                    attachment,
+                    thumb_key,
+                    thumb_w,
+                    thumb_h,
+                    thumb_rgba,
+                });
+                Ok(Some(name))
+            }
+            ClipboardImageSource::Rgba { width, height, rgba } => {
+                let png_bytes = encode_rgba_to_png(width, height, &rgba)?;
+                let file_name = format!(
+                    "pasted-{}.png",
+                    Utc::now().format("%H%M%S")
+                );
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+                let attachment =
+                    project_workspace::save_chat_attachment(project_root, &file_name, &b64)
+                        .map_err(|e| e.to_string())?;
+                let (tw, th, tr) = downscale_rgba_thumbnail(width, height, &rgba, 72);
+                let thumb_key = format!("chat-thumb:{}", attachment.id);
+                let name = attachment.file_name.clone();
+                self.pending_images.push(PendingChatImage {
+                    attachment,
+                    thumb_key,
+                    thumb_w: tw,
+                    thumb_h: th,
+                    thumb_rgba: Some(Arc::new(tr)),
+                });
+                Ok(Some(name))
+            }
+        }
+    }
+
+    pub fn remove_pending_image(&mut self, idx: usize) {
+        if idx < self.pending_images.len() {
+            self.pending_images.remove(idx);
+        }
+    }
+
+    /// Copy an attached chat image back to the system clipboard.
+    pub fn copy_attachment_to_clipboard(
+        &self,
+        attachment: &ChatImageAttachment,
+    ) -> Result<String, String> {
+        let path = Path::new(&attachment.absolute_path);
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Could not read attached image: {e}"))?;
+        let (w, h, rgba) = if let Some(decoded) = decode_png_full(&bytes) {
+            decoded
+        } else {
+            let frame = anakot_media::decode_media_frame_rgba(path, 0.0, true, 2048)
+                .map_err(|e| format!("Could not decode image: {e}"))?;
+            (frame.width, frame.height, (*frame.rgba).clone())
+        };
+        write_system_clipboard_image(w, h, &rgba, &bytes)?;
+        Ok(attachment.file_name.clone())
     }
 
     pub fn queued_prompts(&self) -> Vec<QueuedPrompt> {
@@ -287,7 +576,10 @@ impl ChatUiState {
         playhead_sec: f64,
         selected_clip_ids: &[String],
     ) -> SubmitOutcome {
-        let raw = self.composer.text.clone();
+        let mut raw = self.composer.text.clone();
+        if raw.trim().is_empty() && !self.pending_images.is_empty() {
+            raw = "Inspect the attached image(s).".to_string();
+        }
         let outcome = self.submit_text(&raw, project_root, manifest, playhead_sec, selected_clip_ids);
         if outcome != SubmitOutcome::Ignored {
             self.composer.clear();
@@ -304,12 +596,38 @@ impl ChatUiState {
         playhead_sec: f64,
         selected_clip_ids: &[String],
     ) -> SubmitOutcome {
+        // Tell the user clearly if the selected provider is installed but not logged in.
+        if !self.is_working() {
+            if let Some(info) = self.selected_provider_info().cloned() {
+                if info.available && info.authenticated == Some(false) {
+                    let msg = info.auth_hint.unwrap_or_else(|| {
+                        format!(
+                            "You are not logged in to {}. Click Login above to sign in first.",
+                            display_name(self.selected_provider)
+                        )
+                    });
+                    self.messages.push(ChatEntry::Assistant {
+                        provider_id: self.selected_provider,
+                        text: String::new(),
+                        phase_summary: Some("Login Required".to_string()),
+                        edited_files: Vec::new(),
+                        landed_scenes: Vec::new(),
+                        error: Some(msg.clone()),
+                        timestamp: now_hms(),
+                    });
+                    self.auto_scroll_bottom = true;
+                    return SubmitOutcome::Error(msg);
+                }
+            }
+        }
+
         let snapshot = self.live_snapshot();
         match self.hybrid.submit_mid_run_message(text, &snapshot) {
             MidRunAction::Ignored => SubmitOutcome::Ignored,
             MidRunAction::InstantStatusReply(reply) => {
                 self.messages.push(ChatEntry::User {
                     text: text.trim().to_string(),
+                    images: Vec::new(),
                     timestamp: now_hms(),
                 });
                 self.messages.push(ChatEntry::InstantTelemetry {
@@ -324,12 +642,25 @@ impl ChatUiState {
                 SubmitOutcome::Queued { id, position }
             }
             MidRunAction::DispatchImmediately(prompt) => {
+                let images: Vec<ChatImageAttachment> = self
+                    .pending_images
+                    .drain(..)
+                    .map(|item| item.attachment)
+                    .collect();
                 self.messages.push(ChatEntry::User {
                     text: prompt.clone(),
+                    images: images.clone(),
                     timestamp: now_hms(),
                 });
                 self.auto_scroll_bottom = true;
-                self.dispatch_run(prompt, project_root, manifest, playhead_sec, selected_clip_ids)
+                self.dispatch_run(
+                    prompt,
+                    images,
+                    project_root,
+                    manifest,
+                    playhead_sec,
+                    selected_clip_ids,
+                )
             }
         }
     }
@@ -383,11 +714,13 @@ impl ChatUiState {
 
         self.messages.push(ChatEntry::User {
             text: format!("[Steer Now] {}", cmd.prompt_text),
+            images: Vec::new(),
             timestamp: now_hms(),
         });
         self.auto_scroll_bottom = true;
         self.dispatch_run(
             cmd.steering_prompt,
+            Vec::new(),
             project_root,
             manifest,
             playhead_sec,
@@ -583,7 +916,8 @@ impl ChatUiState {
         self.auto_scroll_bottom = true;
     }
 
-    /// Poll background provider detection and active agent event channel.
+    /// Poll background provider detection, async model fetching, login/logout
+    /// actions, and active agent event channel.
     /// Automatically dispatches the next queued follow-up when a run finishes.
     pub fn poll_events(
         &mut self,
@@ -596,24 +930,116 @@ impl ChatUiState {
 
         if let Some(rx) = &self.provider_probe_rx {
             if let Ok(detected) = rx.try_recv() {
+                let mut switched_provider = None;
                 if let Some(first_avail) = detected.iter().find(|p| p.available) {
                     if !detected
                         .iter()
                         .any(|p| p.id == self.selected_provider && p.available)
                     {
-                        self.selected_provider = first_avail.id;
-                        self.models = list_models(first_avail.id, None);
-                        self.selected_model_idx = self
-                            .models
-                            .iter()
-                            .position(|m| m.recommended)
-                            .unwrap_or(0);
+                        switched_provider = Some(first_avail.id);
                     }
                 }
                 self.providers = detected;
                 self.provider_probe_rx = None;
+                if let Some(pid) = switched_provider {
+                    // Instant cached/static list + async background model probe (ZERO UI freeze!)
+                    self.select_provider(pid);
+                } else {
+                    self.spawn_model_probe(self.selected_provider, false);
+                }
                 dirty = true;
             }
+        }
+
+        let model_probe_result = self
+            .model_probe_rx
+            .as_ref()
+            .and_then(|(pid, rx)| match rx.try_recv() {
+                Ok(models) => Some((*pid, Some(models))),
+                Err(mpsc::TryRecvError::Disconnected) => Some((*pid, None)),
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some((pid, maybe_models)) = model_probe_result {
+            self.model_probe_rx = None;
+            self.models_loading = false;
+            if pid == self.selected_provider {
+                if let Some(fetched) = maybe_models {
+                    if !fetched.is_empty() {
+                        let prev_id = self.selected_model_id();
+                        self.models = fetched;
+                        self.selected_model_idx = prev_id
+                            .as_deref()
+                            .and_then(|id| self.models.iter().position(|m| m.id == id))
+                            .or_else(|| self.models.iter().position(|m| m.recommended))
+                            .unwrap_or(0);
+                        self.model_menu_scroll = 0;
+                        self.sync_thinking_levels();
+                    }
+                }
+            }
+            dirty = true;
+        }
+
+        let auth_done = self
+            .auth_action_rx
+            .as_ref()
+            .and_then(|rx| match rx.try_recv() {
+                Ok(res) => Some(Some(res)),
+                Err(mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(maybe_res) = auth_done {
+            self.auth_action_rx = None;
+            self.auth_action_busy = false;
+            self.auth_action_status = None;
+            if let Some((pid, is_login, res)) = maybe_res {
+                match res {
+                    Ok(msg) => {
+                        if let Some(p) = self.providers.iter_mut().find(|p| p.id == pid) {
+                            p.authenticated = Some(is_login);
+                            p.auth_hint = if is_login {
+                                None
+                            } else {
+                                Some(format!(
+                                    "{} is not logged in. Click Login to sign in.",
+                                    display_name(pid)
+                                ))
+                            };
+                        }
+                        self.messages.push(ChatEntry::Assistant {
+                            provider_id: pid,
+                            text: msg,
+                            phase_summary: Some(if is_login {
+                                "Signed In".to_string()
+                            } else {
+                                "Logged Out".to_string()
+                            }),
+                            edited_files: Vec::new(),
+                            landed_scenes: Vec::new(),
+                            error: None,
+                            timestamp: now_hms(),
+                        });
+                    }
+                    Err(err) => {
+                        self.messages.push(ChatEntry::Assistant {
+                            provider_id: pid,
+                            text: String::new(),
+                            phase_summary: Some(if is_login {
+                                "Login Notice".to_string()
+                            } else {
+                                "Logout Failed".to_string()
+                            }),
+                            edited_files: Vec::new(),
+                            landed_scenes: Vec::new(),
+                            error: Some(err),
+                            timestamp: now_hms(),
+                        });
+                    }
+                }
+                self.auto_scroll_bottom = true;
+                self.refresh_providers_async();
+            }
+            dirty = true;
         }
 
         let mut pending_events = Vec::new();
@@ -632,10 +1058,12 @@ impl ChatUiState {
             if let Some(next) = self.hybrid.pop_next_queued() {
                 self.messages.push(ChatEntry::User {
                     text: next.text.clone(),
+                    images: Vec::new(),
                     timestamp: now_hms(),
                 });
                 let _ = self.dispatch_run(
                     next.text,
+                    Vec::new(),
                     project_root,
                     manifest,
                     playhead_sec,
@@ -664,6 +1092,7 @@ impl ChatUiState {
     fn dispatch_run(
         &mut self,
         prompt: String,
+        images: Vec<ChatImageAttachment>,
         project_root: Option<&Path>,
         manifest: &ProjectManifest,
         playhead_sec: f64,
@@ -690,8 +1119,9 @@ impl ChatUiState {
             reference_video: None,
             custom_binary_path: None,
             model: self.selected_model_id(),
+            thinking_level: self.selected_thinking_id(),
             pty_session_id: None,
-            images: None,
+            images: if images.is_empty() { None } else { Some(images) },
             selected_object,
         };
 
@@ -729,6 +1159,7 @@ impl ChatUiState {
         self.messages.clear();
         self.messages.push(ChatEntry::User {
             text: "Build a 3-scene launch teaser with bold kinetic typography and smooth fade transitions.".into(),
+            images: Vec::new(),
             timestamp: "20:44:02".into(),
         });
 
@@ -817,6 +1248,198 @@ fn now_hms() -> String {
 pub fn format_mm_ss(sec: f64) -> String {
     let total = sec.max(0.0).floor() as u64;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+enum ClipboardImageSource {
+    Rgba { width: u32, height: u32, rgba: Vec<u8> },
+    PngBytes(Vec<u8>),
+    FilePath(PathBuf),
+}
+
+fn read_system_clipboard_image() -> Option<ClipboardImageSource> {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        if let Ok(img) = cb.get_image() {
+            if img.width > 0 && img.height > 0 && !img.bytes.is_empty() {
+                return Some(ClipboardImageSource::Rgba {
+                    width: img.width as u32,
+                    height: img.height as u32,
+                    rgba: img.bytes.into_owned(),
+                });
+            }
+        }
+        // Check if clipboard holds a copied image file path or `file://` URI.
+        if let Ok(txt) = cb.get_text() {
+            if let Some(path) = parse_image_path_from_clipboard_text(&txt) {
+                return Some(ClipboardImageSource::FilePath(path));
+            }
+        }
+    }
+
+    // Wayland / X11 fallback for image/png clipboard targets.
+    if let Ok(wl_paste) = which::which("wl-paste") {
+        if let Ok(out) = std::process::Command::new(wl_paste)
+            .args(["--no-newline", "--type", "image/png"])
+            .output()
+        {
+            if out.status.success() && out.stdout.len() >= 8 && out.stdout.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+                return Some(ClipboardImageSource::PngBytes(out.stdout));
+            }
+        }
+    }
+    if let Ok(xclip) = which::which("xclip") {
+        if let Ok(out) = std::process::Command::new(xclip)
+            .args(["-selection", "clipboard", "-t", "image/png", "-o"])
+            .output()
+        {
+            if out.status.success() && out.stdout.len() >= 8 && out.stdout.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+                return Some(ClipboardImageSource::PngBytes(out.stdout));
+            }
+        }
+    }
+    None
+}
+
+fn parse_image_path_from_clipboard_text(raw: &str) -> Option<PathBuf> {
+    let first_line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let candidate = if let Some(uri) = first_line.strip_prefix("file://") {
+        uri.replace("%20", " ")
+    } else {
+        first_line.trim_matches(['"', '\'']).to_string()
+    };
+    let path = PathBuf::from(&candidate);
+    if path.is_file() && anakot_media::is_image_path(&path) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn write_system_clipboard_image(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    raw_bytes: &[u8],
+) -> Result<(), String> {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let img = arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: std::borrow::Cow::Borrowed(rgba),
+        };
+        if cb.set_image(img).is_ok() {
+            return Ok(());
+        }
+    }
+    // Wayland fallback via `wl-copy --type image/png`.
+    if let Ok(wl_copy) = which::which("wl-copy") {
+        let png_bytes = if raw_bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+            raw_bytes.to_vec()
+        } else {
+            encode_rgba_to_png(width, height, rgba)?
+        };
+        if let Ok(mut child) = std::process::Command::new(wl_copy)
+            .args(["--type", "image/png"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write as _;
+                let _ = stdin.write_all(&png_bytes);
+            }
+            if child.wait().is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+        }
+    }
+    Err("Could not copy image to system clipboard".to_string())
+}
+
+fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header error: {e}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| format!("PNG encode error: {e}"))?;
+    }
+    Ok(out)
+}
+
+fn decode_png_full(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() < 8 || !bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return None;
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let raw = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in raw.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in raw.as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &g in raw {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    Some((info.width, info.height, rgba))
+}
+
+fn decode_png_thumbnail(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let (w, h, rgba) = decode_png_full(bytes)?;
+    Some(downscale_rgba_thumbnail(w, h, &rgba, 72))
+}
+
+fn downscale_rgba_thumbnail(src_w: u32, src_h: u32, rgba: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
+    if src_w == 0 || src_h == 0 {
+        return (1, 1, vec![0, 0, 0, 0]);
+    }
+    let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);
+    let dst_w = ((src_w as f32 * scale).round() as u32).max(1);
+    let dst_h = ((src_h as f32 * scale).round() as u32).max(1);
+    if dst_w == src_w && dst_h == src_h {
+        return (dst_w, dst_h, rgba.to_vec());
+    }
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    for y in 0..dst_h {
+        let sy = ((y as f32 + 0.5) * src_h as f32 / dst_h as f32)
+            .floor()
+            .clamp(0.0, (src_h - 1) as f32) as u32;
+        for x in 0..dst_w {
+            let sx = ((x as f32 + 0.5) * src_w as f32 / dst_w as f32)
+                .floor()
+                .clamp(0.0, (src_w - 1) as f32) as u32;
+            let si = ((sy * src_w + sx) * 4) as usize;
+            let di = ((y * dst_w + x) * 4) as usize;
+            if si + 4 <= rgba.len() {
+                out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+            }
+        }
+    }
+    (dst_w, dst_h, out)
 }
 
 #[cfg(test)]
@@ -947,5 +1570,43 @@ mod tests {
             Some(ChatEntry::Assistant { landed_scenes, text, .. })
                 if landed_scenes.len() == 1 && text.contains("Added Scene 3")
         ));
+    }
+
+    #[test]
+    fn thinking_level_syncs_per_provider_login_blocks_unauth_and_image_attaches() {
+        let demo = create_demo_project();
+        let mut chat = ChatUiState::new(false);
+
+        // Switching provider updates thinking levels per provider without blocking.
+        chat.select_provider(AiProviderId::Agy);
+        assert!(chat.thinking_levels.iter().any(|t| t.id == "xhigh"));
+        chat.select_provider(AiProviderId::OpenCode);
+        assert!(chat.models.iter().all(|m| m.id.starts_with("opencode/")));
+
+        // Unauthenticated provider tells user to log in instead of failing silently.
+        if let Some(p) = chat
+            .providers
+            .iter_mut()
+            .find(|p| p.id == AiProviderId::OpenCode)
+        {
+            p.available = true;
+            p.authenticated = Some(false);
+            p.auth_hint = Some("OpenCode is not logged in.".into());
+        }
+        let outcome = chat.submit_text("Make an intro", None, &demo.manifest, 0.0, &[]);
+        assert!(matches!(outcome, SubmitOutcome::Error(msg) if msg.contains("not logged in")));
+
+        // Image attachment encodes PNG, saves to project workspace, and builds thumbnail.
+        let tmp = tempfile::tempdir().unwrap();
+        let img_path = tmp.path().join("sample.png");
+        let rgba = [200u8, 120, 240, 255].repeat(8 * 8);
+        let png_bytes = encode_rgba_to_png(8, 8, &rgba).unwrap();
+        std::fs::write(&img_path, &png_bytes).unwrap();
+
+        let attached_name = chat.attach_image_from_path(tmp.path(), &img_path).unwrap();
+        assert_eq!(attached_name, "sample.png");
+        assert_eq!(chat.pending_images.len(), 1);
+        assert_eq!(chat.pending_images[0].thumb_w, 8);
+        assert!(chat.pending_images[0].thumb_rgba.is_some());
     }
 }

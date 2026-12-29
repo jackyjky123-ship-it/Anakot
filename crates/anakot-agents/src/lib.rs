@@ -12,7 +12,7 @@ pub mod skill;
 pub use anakot_core::{
     AgentChatEvent, AgentChatEventKind, AgentHistoryEntry, AgentHistoryRole, AgentHistoryStatus,
     AgentPromptRequest, AgentQuestion, AgentQuestionOption, AiModelInfo, AiProviderId,
-    AiProviderInfo, PtyExitEvent, PtyOutputEvent,
+    AiProviderInfo, AiThinkingLevelInfo, PtyExitEvent, PtyOutputEvent,
 };
 pub use dispatcher::{spawn_agent_run, NdjsonParser, RunControl, RunRegistry, RUN_ID_ENV};
 pub use hybrid_chat::{
@@ -20,9 +20,10 @@ pub use hybrid_chat::{
     SteerCommand,
 };
 pub use providers::{
-    build_interactive_args, build_login_args, build_prompt_args, build_prompt_args_with_model,
+    build_interactive_args, build_login_args, build_logout_args, build_prompt_args,
+    build_prompt_args_with_model, build_prompt_args_with_options, cached_or_static_models,
     clear_model_cache, detect_providers, display_name, list_models, list_models_with_refresh,
-    resolve_binary, PROVIDER_ORDER,
+    resolve_binary, run_provider_login, run_provider_logout, thinking_levels_for, PROVIDER_ORDER,
 };
 pub use pty_manager::{PtyManager, PtySpawnRequest};
 pub use skill::{

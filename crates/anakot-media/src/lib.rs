@@ -120,7 +120,10 @@ pub fn import_media_files(
     let info = probe::probe_media(&destination)?;
 
     let waveform_peaks = if info.has_audio {
-        Some(waveform::extract_waveform_peaks_default(&destination)?)
+        Some(waveform::extract_waveform_peaks_for_duration(
+            &destination,
+            info.duration,
+        )?)
     } else {
         None
     };

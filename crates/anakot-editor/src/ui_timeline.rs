@@ -22,7 +22,7 @@ use anakot_ui::theme::{
     self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AE_BLUE_BORDER, TRACK_AE_BLUE_FILL, TRACK_AE_BLUE_HOVER,
-    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_FILL, TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_HIGH,
+    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_HIGH,
     TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER, TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER,
     TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL, TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT,
     TRACK_OVERLAY, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL, TRACK_ROW_GAP, TRACK_ROW_HEIGHT,
@@ -800,13 +800,9 @@ fn render_tracks_and_clips(
             QuickAddKind::Shape => state.add_shape_layer_on_track(&tid),
             QuickAddKind::Effect => state.add_effect_layer_on_track(&tid),
             QuickAddKind::Image => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Add Image Layer")
-                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
-                    .pick_file()
-                {
-                    state.add_image_layer_from_path(&tid, &path);
-                }
+                state.open_file_dialog(crate::state::FileDialogTarget::AddImageLayer {
+                    track_id: tid,
+                });
             }
         }
     }
@@ -904,7 +900,11 @@ fn render_tracks_and_clips(
         let hovered = pointer_in_tracks && clip_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
 
         let (base_fill, hover_fill, base_border) = match clip.kind {
-            TrackKind::Audio => (TRACK_AUDIO_FILL, TRACK_AUDIO_FILL_HOVER, TRACK_AUDIO_BORDER),
+            TrackKind::Audio => (
+                theme::hex(0x284e34),
+                theme::hex(0x326141),
+                TRACK_AUDIO_BORDER,
+            ),
             TrackKind::Caption => (
                 TRACK_CAPTION_GOLD_FILL,
                 TRACK_CAPTION_GOLD_HOVER,
@@ -912,7 +912,17 @@ fn render_tracks_and_clips(
             ),
             TrackKind::Comment => (TRACK_OVERLAY_FILL, TRACK_OVERLAY_FILL, TRACK_OVERLAY_BORDER),
             TrackKind::Video => match clip.strip_type {
-                Some(StripType::Effect | StripType::Adjustment | StripType::Color) => (
+                Some(
+                    StripType::Effect
+                    | StripType::Adjustment
+                    | StripType::Color
+                    | StripType::Movie,
+                ) => (
+                    TRACK_EFFECT_FILL,
+                    TRACK_EFFECT_HOVER,
+                    TRACK_EFFECT_BORDER,
+                ),
+                None if clip.source_path.is_some() && clip.motion_scene.is_none() => (
                     TRACK_EFFECT_FILL,
                     TRACK_EFFECT_HOVER,
                     TRACK_EFFECT_BORDER,
@@ -943,7 +953,7 @@ fn render_tracks_and_clips(
         } else {
             base_border
         };
-        let border_w = if selected || ai_pulse > 0.05 { 2.0 } else { 1.0 };
+        let border_w = if selected || ai_pulse > 0.05 { 1.75 } else { 1.0 };
 
         if ai_pulse > 0.05 {
             ui.push_shadow(
@@ -956,25 +966,14 @@ fn render_tracks_and_clips(
 
         ui.push_rounded_rect(clip_r, fill, RADIUS_CLIP, border, border_w);
 
-        // GPU Audio Waveform inside audio clips (strictly below the 16px title strip!)
+        // Crisp DAW-style dense vertical-bar GPU waveform strictly inside Audio clips
+        // (matching ui_verify.jpg — video clips stay clean without blocky green bars).
         if clip.kind == TrackKind::Audio {
-            let title_strip_h = 16.0_f32.min(clip_r.h * 0.45);
-            ui.push_rounded_rect_radii(
-                UiRect::new(
-                    clip_r.x + 1.0,
-                    clip_r.y + 1.0,
-                    (clip_r.w - 2.0).max(2.0),
-                    title_strip_h,
-                ),
-                theme::hex_alpha(0x274a34, 0.88),
-                [RADIUS_CLIP - 1.0, RADIUS_CLIP - 1.0, 0.0, 0.0],
-                [0.0; 4],
-                0.0,
-            );
+            let title_strip_h = 15.0_f32.min(clip_r.h * 0.42);
             if let Some(peaks) = &clip.waveform_peaks {
                 if !peaks.is_empty() {
-                    let wf_y = clip_r.y + title_strip_h + 1.5;
-                    let wf_h = (clip_r.y + clip_r.h - wf_y - 2.0).max(6.0);
+                    let wf_y = clip_r.y + title_strip_h + 1.0;
+                    let wf_h = (clip_r.y + clip_r.h - wf_y - 2.5).max(8.0);
                     let wf_r = UiRect::new(clip_r.x + 2.0, wf_y, (clip_r.w - 4.0).max(2.0), wf_h);
                     wf.push_waveform(&WaveformDraw {
                         rect: wf_r,
@@ -982,30 +981,6 @@ fn render_tracks_and_clips(
                         peaks,
                         color_low: TRACK_AUDIO,
                         color_high: TRACK_AUDIO_HIGH,
-                    });
-                }
-            }
-        } else if clip.kind == TrackKind::Video {
-            // Also show embedded audio waveform along the bottom of video clips
-            // (covers both newly imported and previously opened unlinked video clips).
-            if let Some(peaks) = &clip.waveform_peaks {
-                if !peaks.is_empty() && clip_r.h >= 24.0 {
-                    let wf_h = ((clip_r.h - 16.0) * 0.72).clamp(8.0, 22.0);
-                    let wf_y = clip_r.y + clip_r.h - wf_h - 2.0;
-                    let wf_r = UiRect::new(clip_r.x + 2.0, wf_y, (clip_r.w - 4.0).max(2.0), wf_h);
-                    ui.push_rounded_rect_radii(
-                        UiRect::new(clip_r.x + 1.0, wf_y - 1.0, (clip_r.w - 2.0).max(2.0), wf_h + 2.0),
-                        theme::hex_alpha(0x11111b, 0.42),
-                        [0.0, 0.0, RADIUS_CLIP - 1.0, RADIUS_CLIP - 1.0],
-                        [0.0; 4],
-                        0.0,
-                    );
-                    wf.push_waveform(&WaveformDraw {
-                        rect: wf_r,
-                        clip_rect: Some(tracks_rect.intersect(clip_r)),
-                        peaks,
-                        color_low: theme::with_alpha(TRACK_AUDIO, 0.85),
-                        color_high: theme::with_alpha(TRACK_AUDIO_HIGH, 0.90),
                     });
                 }
             }

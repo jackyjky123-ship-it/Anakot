@@ -247,6 +247,39 @@ pub enum ActiveStageVisual<'a> {
 }
 
 type TtsJobResult = Result<(String, f64, Vec<f32>), String>;
+
+/// Target action for non-blocking background native file/folder pickers so
+/// `rfd` / `zenity` NEVER blocks inside `RedrawRequested` while holding a swapchain frame.
+#[derive(Debug, Clone)]
+pub enum FileDialogTarget {
+    ImportMediaFiles,
+    ImportMediaFolder,
+    AddImageLayer { track_id: String },
+    OpenWelcomeProject,
+    AttachChatImage,
+}
+
+#[derive(Debug, Clone)]
+struct FileDialogResult {
+    target: FileDialogTarget,
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+enum MediaImportOutcome {
+    Media {
+        item: MediaBinItem,
+    },
+    ImageLayer {
+        track_id: String,
+        meta: anakot_core::MediaMetadata,
+    },
+    Done {
+        imported: usize,
+        total: usize,
+        last_error: Option<String>,
+    },
+}
 pub type ActiveStageScene<'a> = (
     &'a Clip,
     &'a MotionScene,
@@ -364,6 +397,9 @@ pub struct EditorState {
     pub export_loading: bool,
     pub export_status: Option<String>,
     export_rx: Option<Receiver<Result<String, String>>>,
+    pub media_importing: bool,
+    file_dialog_rx: Option<Receiver<FileDialogResult>>,
+    media_import_rx: Option<Receiver<MediaImportOutcome>>,
 
     // Audio stereo meter (left, right, left_peak, right_peak) in 0..=1
     pub stereo_meter: [f32; 4],
@@ -687,6 +723,9 @@ impl EditorState {
             export_loading: false,
             export_status: None,
             export_rx: None,
+            media_importing: false,
+            file_dialog_rx: None,
+            media_import_rx: None,
             stereo_meter: [0.34, 0.29, 0.56, 0.51],
             audio: crate::audio::AudioEngine::new(),
             chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
@@ -762,10 +801,12 @@ impl EditorState {
     /// require periodic idle polling in the `winit` event loop.
     pub fn has_background_watchers(&self) -> bool {
         self.watch_rx.is_some()
-            || self.chat.has_pending_provider_probe()
+            || self.chat.has_pending_background_work()
             || self.updater.is_busy()
             || self.tts_rx.is_some()
             || self.export_rx.is_some()
+            || self.file_dialog_rx.is_some()
+            || self.media_import_rx.is_some()
             || self.audio.has_pending_waveforms()
     }
 
@@ -832,6 +873,121 @@ impl EditorState {
                 }
                 dirty = true;
             }
+        }
+
+        // Non-blocking native file/folder picker completion
+        let dialog_done = self
+            .file_dialog_rx
+            .as_ref()
+            .and_then(|rx| match rx.try_recv() {
+                Ok(res) => Some(Some(res)),
+                Err(mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(maybe_res) = dialog_done {
+            self.file_dialog_rx = None;
+            if let Some(res) = maybe_res {
+                if !res.paths.is_empty() {
+                    match res.target {
+                        FileDialogTarget::ImportMediaFiles | FileDialogTarget::ImportMediaFolder => {
+                            self.import_media_paths_async(res.paths);
+                        }
+                        FileDialogTarget::AddImageLayer { track_id } => {
+                            if let Some(path) = res.paths.into_iter().next() {
+                                self.add_image_layer_async(track_id, path);
+                            }
+                        }
+                        FileDialogTarget::OpenWelcomeProject => {
+                            if let Some(dir) = res.paths.into_iter().next() {
+                                if let Err(err) = self.open_welcome_project(&dir) {
+                                    self.welcome_error = Some(err);
+                                }
+                            }
+                        }
+                        FileDialogTarget::AttachChatImage => {
+                            for p in res.paths {
+                                self.attach_chat_image_from_path(&p);
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+            }
+        }
+
+        // Non-blocking background media import completion
+        let mut import_events = Vec::new();
+        let mut import_disconnected = false;
+        if let Some(rx) = &self.media_import_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => import_events.push(ev),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        import_disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for ev in import_events {
+            dirty = true;
+            match ev {
+                MediaImportOutcome::Media { item } => {
+                    self.media_bin.push(item.clone());
+                    self.insert_media_bin_item(&item);
+                    self.media_path_edit.clear();
+                }
+                MediaImportOutcome::ImageLayer { track_id, meta } => {
+                    let mut next = self.manifest.clone();
+                    let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
+                    let mut clip = Clip::new(
+                        id.clone(),
+                        track_id,
+                        TrackKind::Video,
+                        meta.file_name.clone(),
+                        self.playhead_sec,
+                        meta.duration.max(4.0),
+                    );
+                    clip.strip_type = Some(anakot_core::StripType::Image);
+                    clip.source_path = Some(meta.relative_path.clone());
+                    next.clips.push(clip);
+                    self.media_bin.push(MediaBinItem {
+                        name: meta.file_name.clone(),
+                        kind: TrackKind::Video,
+                        duration: meta.duration.max(4.0),
+                        path: Some(meta.relative_path),
+                        motion_scene: None,
+                        folder_id: self.active_media_folder_id.clone(),
+                        has_audio: false,
+                        waveform_peaks: None,
+                    });
+                    self.commit_manifest(next);
+                    self.select_single_clip(Some(id));
+                    self.show_toast(format!("Added Image Layer: {}", meta.file_name));
+                }
+                MediaImportOutcome::Done {
+                    imported,
+                    total,
+                    last_error,
+                } => {
+                    self.media_importing = false;
+                    self.media_import_rx = None;
+                    if imported > 0 {
+                        self.show_toast(if imported == 1 {
+                            "Imported 1 media file".to_string()
+                        } else {
+                            format!("Imported {imported} of {total} media files")
+                        });
+                    } else if let Some(err) = last_error {
+                        self.show_toast(format!("Import error: {err}"));
+                    }
+                }
+            }
+        }
+        if import_disconnected {
+            self.media_importing = false;
+            self.media_import_rx = None;
         }
 
         let decoded_audio = self.audio.poll_waveforms();
@@ -1687,6 +1843,7 @@ impl EditorState {
     }
 
     /// Quick-add an Image layer clip directly onto `track_id` at the playhead from a chosen path.
+    #[allow(dead_code)]
     pub fn add_image_layer_from_path(&mut self, track_id: &str, path: &Path) {
         let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
             return;
@@ -1759,12 +1916,62 @@ impl EditorState {
 
     pub fn insert_media_bin_item(&mut self, item: &MediaBinItem) {
         let mut next = self.manifest.clone();
-        let target_track = next
-            .tracks
-            .iter()
-            .find(|t| t.kind == item.kind)
-            .map(|t| t.id.clone())
-            .unwrap_or_else(|| "track-v2".to_string());
+        // Default target track placement:
+        // - Video clips land on primary base track V1 (NOT V2/V3 overlay tracks!)
+        // - Audio clips land on primary audio track A1
+        let target_track = match item.kind {
+            TrackKind::Video => next
+                .tracks
+                .iter()
+                .find(|t| {
+                    t.kind == TrackKind::Video
+                        && !t.locked
+                        && (t.id == "track-v1" || t.name.eq_ignore_ascii_case("V1"))
+                })
+                .or_else(|| {
+                    next.tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Video && !t.locked)
+                        .max_by_key(|t| t.order)
+                })
+                .or_else(|| {
+                    next.tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Video)
+                        .max_by_key(|t| t.order)
+                })
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "track-v1".to_string()),
+            TrackKind::Audio => next
+                .tracks
+                .iter()
+                .find(|t| {
+                    t.kind == TrackKind::Audio
+                        && !t.locked
+                        && (t.id == "track-a1" || t.name.eq_ignore_ascii_case("A1"))
+                })
+                .or_else(|| {
+                    next.tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Audio && !t.locked)
+                        .min_by_key(|t| t.order)
+                })
+                .or_else(|| {
+                    next.tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Audio)
+                        .min_by_key(|t| t.order)
+                })
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "track-a1".to_string()),
+            other => next
+                .tracks
+                .iter()
+                .find(|t| t.kind == other && !t.locked)
+                .or_else(|| next.tracks.iter().find(|t| t.kind == other))
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "track-v1".to_string()),
+        };
         let id = format!("clip-{}", uuid::Uuid::new_v4().simple());
         let has_video_audio = item.kind == TrackKind::Video
             && (item.has_audio || item.waveform_peaks.as_ref().is_some_and(|p| !p.is_empty()));
@@ -1786,6 +1993,19 @@ impl EditorState {
         clip.motion_scene = item.motion_scene.clone();
         clip.waveform_peaks = item.waveform_peaks.clone();
         clip.connected_group_id = group_id.clone();
+        clip.strip_type = Some(if item.motion_scene.is_some() {
+            anakot_core::StripType::Motion
+        } else if item.kind == TrackKind::Audio {
+            anakot_core::StripType::Sound
+        } else if item
+            .path
+            .as_deref()
+            .is_some_and(|p| is_image_path(Path::new(p)))
+        {
+            anakot_core::StripType::Image
+        } else {
+            anakot_core::StripType::Movie
+        });
         next.clips.push(clip);
 
         // Pair video clips that contain audio with a linked audio clip on A1 so
@@ -1903,6 +2123,129 @@ impl EditorState {
             visit(path, 0, &mut out, &mut seen);
         }
         out
+    }
+
+    /// Open a native OS file or folder dialog on a background thread (via `zenity`
+    /// on Linux to avoid GTK3/winit main-thread freezes, with `rfd` fallback).
+    pub fn open_file_dialog(&mut self, target: FileDialogTarget) {
+        if self.file_dialog_rx.is_some() {
+            return;
+        }
+        let initial_dir = self.project_root.clone();
+        let (tx, rx) = mpsc::channel();
+        self.file_dialog_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let paths = run_non_blocking_file_dialog(&target, initial_dir.as_deref());
+            let _ = tx.send(FileDialogResult { target, paths });
+        });
+    }
+
+    /// Import media files/folders asynchronously in the background (copy + ffprobe +
+    /// high-res waveform extraction) so the studio UI never freezes!
+    pub fn import_media_paths_async(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let folder_id = self.active_media_folder_id.clone();
+        let (tx, rx) = mpsc::channel();
+        self.media_importing = true;
+        self.media_import_rx = Some(rx);
+        self.show_toast("Importing media…");
+
+        std::thread::spawn(move || {
+            let files = Self::expand_media_import_paths(&paths);
+            if files.is_empty() {
+                let _ = tx.send(MediaImportOutcome::Done {
+                    imported: 0,
+                    total: 0,
+                    last_error: Some("No supported video/audio files found".to_string()),
+                });
+                return;
+            }
+            let total = files.len();
+            let mut imported = 0usize;
+            let mut last_error: Option<String> = None;
+            for (path, kind) in files {
+                match import_media_files(&root, &path, kind) {
+                    Ok(meta) => {
+                        imported += 1;
+                        let item = MediaBinItem {
+                            name: meta.file_name.clone(),
+                            kind: meta.kind,
+                            duration: meta.duration.max(1.0),
+                            path: Some(meta.relative_path),
+                            motion_scene: None,
+                            folder_id: folder_id.clone(),
+                            has_audio: meta.has_audio,
+                            waveform_peaks: meta.waveform_peaks,
+                        };
+                        let _ = tx.send(MediaImportOutcome::Media { item });
+                    }
+                    Err(err) => {
+                        last_error = Some(err.to_string());
+                    }
+                }
+            }
+            let _ = tx.send(MediaImportOutcome::Done {
+                imported,
+                total,
+                last_error,
+            });
+        });
+    }
+
+    /// Asynchronously import and add an Image layer clip onto `track_id`.
+    pub fn add_image_layer_async(&mut self, track_id: String, path: PathBuf) {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return;
+        };
+        if track.locked {
+            self.show_toast("Track is locked — unlock to add image");
+            return;
+        }
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let (tx, rx) = mpsc::channel();
+        self.media_importing = true;
+        self.media_import_rx = Some(rx);
+        self.show_toast("Importing image…");
+
+        std::thread::spawn(move || match import_media_files(&root, &path, TrackKind::Video) {
+            Ok(meta) => {
+                let _ = tx.send(MediaImportOutcome::ImageLayer { track_id, meta });
+                let _ = tx.send(MediaImportOutcome::Done {
+                    imported: 0,
+                    total: 1,
+                    last_error: None,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(MediaImportOutcome::Done {
+                    imported: 0,
+                    total: 1,
+                    last_error: Some(err.to_string()),
+                });
+            }
+        });
+    }
+
+    /// Attach a local image file to the AI Co-Editor chat composer.
+    pub fn attach_chat_image_from_path(&mut self, path: &Path) {
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| anakot_project::workspace::resolve_project_workspace(&self.manifest.root_dir));
+        match self.chat.attach_image_from_path(&root, path) {
+            Ok(name) => self.show_toast(format!("Attached image: {name}")),
+            Err(err) => self.show_toast(err),
+        }
     }
 
     /// Import one or more files/folders selected from the native OS chooser.
@@ -2413,6 +2756,109 @@ pub fn clamp_trim_target_non_overlapping(
     }
 }
 
+fn run_non_blocking_file_dialog(
+    target: &FileDialogTarget,
+    initial_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    // Prefer spawning `zenity` as an independent process on Linux so GTK3 never
+    // collides with or freezes the winit/Wayland/X11 main event loop!
+    if let Ok(zenity) = which::which("zenity") {
+        let mut cmd = std::process::Command::new(zenity);
+        cmd.arg("--file-selection");
+        match target {
+            FileDialogTarget::ImportMediaFiles => {
+                cmd.args([
+                    "--title=Import Media Files",
+                    "--multiple",
+                    "--separator=\n",
+                    "--file-filter=Video & Audio | *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpg *.mpeg *.ts *.flv *.wmv *.wav *.mp3 *.m4a *.ogg *.flac *.aac *.opus *.aiff *.png *.jpg *.jpeg *.webp",
+                    "--file-filter=All Files | *",
+                ]);
+            }
+            FileDialogTarget::ImportMediaFolder => {
+                cmd.args(["--title=Import Media Folder", "--directory"]);
+            }
+            FileDialogTarget::AddImageLayer { .. } => {
+                cmd.args([
+                    "--title=Add Image Layer",
+                    "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif",
+                ]);
+            }
+            FileDialogTarget::OpenWelcomeProject => {
+                cmd.args(["--title=Open Anakot Project Folder", "--directory"]);
+            }
+            FileDialogTarget::AttachChatImage => {
+                cmd.args([
+                    "--title=Attach Image to AI Chat",
+                    "--multiple",
+                    "--separator=\n",
+                    "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif",
+                ]);
+            }
+        }
+        if let Some(dir) = initial_dir.filter(|d| d.is_dir()) {
+            let mut s = dir.to_string_lossy().into_owned();
+            if !s.ends_with('/') {
+                s.push('/');
+            }
+            cmd.arg(format!("--filename={s}"));
+        }
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                return text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+            }
+            return Vec::new();
+        }
+    }
+
+    // Fallback to `rfd::FileDialog` when `zenity` is unavailable.
+    let mut dialog = rfd::FileDialog::new();
+    if let Some(dir) = initial_dir.filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    match target {
+        FileDialogTarget::ImportMediaFiles => dialog
+            .set_title("Import Media Files")
+            .add_filter(
+                "Video & Audio",
+                &[
+                    "mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "wmv",
+                    "wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff",
+                ],
+            )
+            .add_filter("All Files", &["*"])
+            .pick_files()
+            .unwrap_or_default(),
+        FileDialogTarget::ImportMediaFolder => dialog
+            .set_title("Import Media Folder")
+            .pick_folder()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::AddImageLayer { .. } => dialog
+            .set_title("Add Image Layer")
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+            .pick_file()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::OpenWelcomeProject => dialog
+            .set_title("Open Anakot Project Folder")
+            .pick_folder()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::AttachChatImage => dialog
+            .set_title("Attach Image to AI Chat")
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+            .pick_files()
+            .unwrap_or_default(),
+    }
+}
+
 fn resolve_media_path_with(project_root: Option<&Path>, manifest_root_dir: &str, raw: &str) -> PathBuf {
     let p = Path::new(raw);
     if p.is_absolute() {
@@ -2597,6 +3043,8 @@ mod tests {
             .find(|c| c.kind == TrackKind::Audio)
             .expect("linked audio clip");
 
+        assert_eq!(video.track_id, "track-v1", "video clips must land on V1, not V2/V3");
+        assert_eq!(audio.track_id, "track-a1", "linked audio clips must land on A1");
         assert_eq!(video.timeline_start, 2.0);
         assert_eq!(audio.timeline_start, 2.0);
         assert_eq!(video.duration, 5.0);

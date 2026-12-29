@@ -1541,34 +1541,6 @@ fn render_performance_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pick_media_files_dialog(state: &EditorState) -> Option<Vec<std::path::PathBuf>> {
-    let mut dialog = rfd::FileDialog::new()
-        .set_title("Import Media Files")
-        .add_filter(
-            "Video & Audio",
-            &[
-                "mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "wmv",
-                "wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff",
-            ],
-        )
-        .add_filter("Videos", &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpg", "mpeg", "ts", "flv", "wmv"])
-        .add_filter("Audio", &["wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff"])
-        .add_filter("All Files", &["*"]);
-    if let Some(root) = &state.project_root {
-        dialog = dialog.set_directory(root);
-    }
-    dialog.pick_files()
-}
-
-fn pick_media_folder_dialog(state: &EditorState) -> Option<std::path::PathBuf> {
-    let mut dialog = rfd::FileDialog::new().set_title("Import Media Folder");
-    if let Some(root) = &state.project_root {
-        dialog = dialog.set_directory(root);
-    }
-    dialog.pick_folder()
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_media_bin_tab(
     state: &mut EditorState,
     x: f32,
@@ -1734,14 +1706,10 @@ fn render_media_bin_tab(
         6,
     );
     if import_btn.clicked {
-        if let Some(paths) = pick_media_files_dialog(state) {
-            state.import_media_paths(&paths);
-        }
+        state.open_file_dialog(crate::state::FileDialogTarget::ImportMediaFiles);
     }
     if folder_btn.clicked {
-        if let Some(dir) = pick_media_folder_dialog(state) {
-            state.import_media_paths(&[dir]);
-        }
+        state.open_file_dialog(crate::state::FileDialogTarget::ImportMediaFolder);
     }
     y += 36.0;
 

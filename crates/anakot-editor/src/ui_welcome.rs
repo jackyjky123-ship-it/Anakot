@@ -412,15 +412,7 @@ pub fn render_welcome(
         }
     }
     if open_clicked {
-        // Drop the dialog before mutating editor state.
-        let picked = rfd::FileDialog::new()
-            .set_title("Open Anakot Project Folder")
-            .pick_folder();
-        if let Some(dir) = picked {
-            if let Err(err) = state.open_welcome_project(&dir) {
-                state.welcome_error = Some(err);
-            }
-        }
+        state.open_file_dialog(crate::state::FileDialogTarget::OpenWelcomeProject);
     }
 
 }

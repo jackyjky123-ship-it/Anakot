@@ -93,10 +93,15 @@ float4 fs_main(VsOut input) : SV_Target {
         return float4(rgb, 1.0);
     }
 
-    // Mode 0: Audio clip waveform bar.
-    float amp = clamp(inst.params.y, 0.02, 1.0);
+    // Mode 0: Crisp DAW-style center-mirrored vertical audio waveform bar.
+    float amp = clamp(inst.params.y, 0.04, 1.0);
     float dist_from_center = abs(input.local_uv.y - 0.5) * 2.0;
-    float bar_mask = 1.0 - smoothstep(amp - 0.04, amp + 0.04, dist_from_center);
-    float3 col = lerp(inst.color_low.rgb, inst.color_high.rgb, 1.0 - dist_from_center);
-    return float4(col, inst.color_low.a * bar_mask);
+    float feather = max(0.03, 1.5 / max(inst.rect.w, 1.0));
+    float bar_mask = 1.0 - smoothstep(amp - feather, amp + feather, dist_from_center);
+    // Subtle continuous center spine so silent regions read cleanly like a pro NLE.
+    float spine_mask = (1.0 - smoothstep(0.03, 0.11, dist_from_center)) * 0.35;
+    float mask = max(bar_mask, spine_mask);
+    float core_t = clamp(1.0 - (dist_from_center / max(amp, 0.05)), 0.0, 1.0);
+    float3 col = lerp(inst.color_low.rgb, inst.color_high.rgb, pow(core_t, 0.7));
+    return float4(col, inst.color_low.a * mask);
 }

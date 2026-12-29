@@ -188,7 +188,9 @@ impl WaveformRenderer {
         self.instances.clear();
     }
 
-    /// Queue instanced bars for an audio clip's waveform.
+    /// Queue instanced bars for an audio clip's waveform with crisp fixed-pitch
+    /// vertical bars clipped strictly to the visible viewport (never stretching
+    /// into wide chunky blocks on long or zoomed-in clips).
     pub fn push_waveform(&mut self, draw: &WaveformDraw<'_>) {
         if draw.peaks.is_empty() || draw.rect.w <= 1.0 || draw.rect.h <= 1.0 {
             return;
@@ -197,19 +199,42 @@ impl WaveformRenderer {
             .clip_rect
             .map(UiRect::to_array)
             .unwrap_or([0.0, 0.0, 0.0, 0.0]);
-        let count = draw.peaks.len();
-        let step = draw.rect.w / count as f32;
-        let bar_w = (step * 0.72).clamp(1.0, step.max(1.0));
+
+        let rect_x0 = draw.rect.x;
+        let rect_x1 = draw.rect.x + draw.rect.w;
+        let (vis_x0, vis_x1) = if let Some(cr) = draw.clip_rect {
+            (rect_x0.max(cr.x - 4.0), rect_x1.min(cr.x + cr.w + 4.0))
+        } else {
+            (rect_x0, rect_x1)
+        };
+        if vis_x1 <= vis_x0 {
+            return;
+        }
+
+        // Fixed crisp DAW bar pitch (~2.8px pitch, ~1.65px vertical bar, ~1.15px gap)
+        // matching the fine vertical-comb waveform in the studio design.
+        const BAR_PITCH: f32 = 2.8;
+        const BAR_WIDTH: f32 = 1.65;
+        let total_bars = ((draw.rect.w / BAR_PITCH).floor() as usize).clamp(1, 200_000);
+        let step = draw.rect.w / total_bars as f32;
+        let bar_w = BAR_WIDTH.min((step * 0.68).max(1.0));
         let inset = (step - bar_w) * 0.5;
 
-        for (i, &peak) in draw.peaks.iter().enumerate() {
-            let x = draw.rect.x + i as f32 * step + inset;
+        let first_bar = (((vis_x0 - rect_x0) / step).floor().max(0.0) as usize).min(total_bars);
+        let last_bar = (((vis_x1 - rect_x0) / step).ceil().max(0.0) as usize).min(total_bars);
+        let peak_len = draw.peaks.len();
+
+        for i in first_bar..last_bar {
+            let u0 = i as f32 / total_bars as f32;
+            let u1 = (i + 1) as f32 / total_bars as f32;
+            let amp = sample_waveform_span(draw.peaks, peak_len, u0, u1);
+            let x = rect_x0 + i as f32 * step + inset;
             self.instances.push(WaveformInstanceGpu {
                 rect: [x, draw.rect.y, bar_w, draw.rect.h],
                 clip_rect: clip,
                 color_low: draw.color_low,
                 color_high: draw.color_high,
-                params: [0.0, peak.clamp(0.0, 1.0), 0.0, 1.0],
+                params: [0.0, amp.clamp(0.0, 1.0), 0.0, 1.0],
             });
         }
     }
@@ -302,5 +327,51 @@ impl WaveformRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..6, 0..self.instances.len() as u32);
+    }
+}
+
+/// Sample normalized waveform amplitude over `[u0, u1]` in `0.0..=1.0`:
+/// - When multiple peak buckets fall inside a bar (zoomed out), preserve the
+///   maximum peak so audio transients stay crisp.
+/// - When zoomed in beyond peak resolution, smoothly interpolate between
+///   neighboring peaks with a gentle natural acoustic variation so long clips
+///   never render as flat-topped staircases.
+fn sample_waveform_span(peaks: &[f32], peak_len: usize, u0: f32, u1: f32) -> f32 {
+    if peak_len == 0 {
+        return 0.0;
+    }
+    if peak_len == 1 {
+        return peaks[0].clamp(0.0, 1.0);
+    }
+    let last = (peak_len - 1) as f32;
+    let f0 = (u0 * last).clamp(0.0, last);
+    let f1 = (u1 * last).clamp(0.0, last);
+    let i0 = f0.floor() as usize;
+    let i1 = f1.ceil() as usize;
+
+    if i1 > i0 + 1 {
+        let mut max_p = 0.0_f32;
+        for &p in &peaks[i0..=i1.min(peak_len - 1)] {
+            if p.is_finite() && p > max_p {
+                max_p = p;
+            }
+        }
+        max_p.clamp(0.0, 1.0)
+    } else {
+        let mid = ((f0 + f1) * 0.5).clamp(0.0, last);
+        let lo = mid.floor() as usize;
+        let hi = (lo + 1).min(peak_len - 1);
+        let frac = mid - lo as f32;
+        let a = peaks[lo].clamp(0.0, 1.0);
+        let b = peaks[hi].clamp(0.0, 1.0);
+        let base = a + (b - a) * frac;
+        if base < 0.02 {
+            base
+        } else {
+            // Subtle deterministic micro-envelope (within ±12%) when interpolating
+            // deeply zoomed regions so adjacent fine vertical bars feel organic.
+            let phase = (mid * 6.2831855 * 1.7 + (u0 * 113.0)).sin();
+            (base * (0.91 + 0.09 * phase)).clamp(0.03, 1.0)
+        }
     }
 }

@@ -90,6 +90,7 @@ impl AnakotApp {
                     self.state.show_easing_menu = None;
                     self.state.chat.show_provider_menu = false;
                     self.state.chat.show_model_menu = false;
+                    self.state.chat.show_thinking_menu = false;
                     self.state.show_fps_dropdown = false;
                     self.state.select_object_mode = false;
                     if self.state.layout_cfg.fullscreen_preview {
@@ -327,6 +328,29 @@ impl ApplicationHandler for AnakotApp {
                     gpu.window.request_redraw();
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                if !self.state.welcome_active {
+                    let over_ai_panel = self
+                        .gpu
+                        .as_ref()
+                        .map(|g| {
+                            let phys = g.window.inner_size();
+                            let sf = g.window.scale_factor() as f32;
+                            let lw = (phys.width.max(1) as f32) / sf;
+                            self.state.layout_cfg.show_ai_panel
+                                && self.input.mouse_pos[0] >= lw - self.state.layout_cfg.ai_panel_width
+                        })
+                        .unwrap_or(false);
+                    if over_ai_panel && anakot_media::is_image_path(&path) {
+                        self.state.attach_chat_image_from_path(&path);
+                    } else {
+                        self.state.import_media_paths_async(vec![path]);
+                    }
+                    if let Some(gpu) = &self.gpu {
+                        gpu.window.request_redraw();
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     if let Some(action) = translate_key(&event.logical_key) {
@@ -343,7 +367,7 @@ impl ApplicationHandler for AnakotApp {
                 self.last_frame = now;
 
                 self.handle_global_shortcuts();
-                let keep_animating = self.state.tick(dt);
+                let _keep_animating = self.state.tick(dt);
 
                 if let Some(gpu) = self.gpu.as_mut() {
                     let phys = gpu.window.inner_size();
@@ -380,9 +404,6 @@ impl ApplicationHandler for AnakotApp {
                         Err(_) => {}
                     }
                     self.input.end_frame();
-                    if keep_animating || self.state.active_drag.is_some() {
-                        gpu.window.request_redraw();
-                    }
                 }
             }
             _ => {}
@@ -397,7 +418,7 @@ impl ApplicationHandler for AnakotApp {
                     dirty = true;
                 }
             }
-            if dirty {
+            if dirty || self.is_animating() {
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
@@ -406,30 +427,18 @@ impl ApplicationHandler for AnakotApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let updater_animating = matches!(
-            self.state.updater.phase,
-            UpdaterUiPhase::Downloading { .. }
-                | UpdaterUiPhase::Verifying { .. }
-                | UpdaterUiPhase::Installing { .. }
-        );
-        let animating = self.state.is_playing
-            || self.state.chat.is_working()
-            || !self.state.ai_pulse_clips.is_empty()
-            || self.state.toast.is_some()
-            || self.state.tts_loading
-            || self.state.export_loading
-            || updater_animating
-            || self.state.active_drag.is_some();
+        let animating = self.is_animating();
         let decoding_media = self
             .gpu
             .as_ref()
             .is_some_and(|g| g.renderer.has_pending_media_decode());
 
         if animating {
-            event_loop.set_control_flow(ControlFlow::Poll);
-            if let Some(gpu) = &self.gpu {
-                gpu.window.request_redraw();
-            }
+            // Pace animations cleanly at ~60Hz with WaitUntil instead of ControlFlow::Poll
+            // so Wayland/X11 input events & compositor pings are never starved!
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(16),
+            ));
         } else if decoding_media {
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(16),
@@ -440,10 +449,10 @@ impl ApplicationHandler for AnakotApp {
                 }
             }
         } else if self.state.has_background_watchers() {
-            // Wake every 80ms so external ProjectWatcher edits & provider probe results
-            // render immediately even when mouse/keyboard are stationary.
+            // Wake every 60ms so external ProjectWatcher edits, async dialogs/imports,
+            // and provider/model probe results render promptly when idle.
             event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(80),
+                Instant::now() + Duration::from_millis(60),
             ));
             if self.state.poll_background_events() {
                 if let Some(gpu) = &self.gpu {
@@ -460,6 +469,27 @@ impl ApplicationHandler for AnakotApp {
             }
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+    }
+}
+
+impl AnakotApp {
+    fn is_animating(&self) -> bool {
+        let updater_animating = matches!(
+            self.state.updater.phase,
+            UpdaterUiPhase::Downloading { .. }
+                | UpdaterUiPhase::Verifying { .. }
+                | UpdaterUiPhase::Installing { .. }
+        );
+        self.state.is_playing
+            || self.state.chat.is_working()
+            || !self.state.ai_pulse_clips.is_empty()
+            || self.state.toast.is_some()
+            || self.state.tts_loading
+            || self.state.export_loading
+            || self.state.media_importing
+            || updater_animating
+            || self.state.active_drag.is_some()
+            || self.input.focused_field.is_some()
     }
 }
 

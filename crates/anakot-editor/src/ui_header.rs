@@ -132,16 +132,18 @@ pub fn render_header_menu_popover(
     );
     text.draw_label(
         overlay,
-        UiRect::new(r2.x + 26.0, r2.y, r2.w - 34.0, r2.h),
+        UiRect::new(r2.x + 26.0, r2.y, 150.0, r2.h),
         "Keyboard Shortcuts",
         TextStyle::ui(11.5, TEXT_PRIMARY),
     );
+    text.draw_label(
+        overlay,
+        UiRect::new(r2.x + 148.0, r2.y, r2.w - 156.0, r2.h),
+        "?",
+        TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+    );
     if r2_hov && input.mouse_pressed {
-        state.show_shortcuts_modal = true;
-        state.show_export_modal = false;
-        state.show_settings_modal = false;
-        state.show_mcp_modal = false;
-        state.show_header_menu = false;
+        state.open_shortcuts_modal();
         consumed = true;
     }
 

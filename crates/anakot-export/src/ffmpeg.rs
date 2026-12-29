@@ -19,7 +19,7 @@ pub const MASTER_AUDIO_FORMAT: &str =
 pub const MASTER_AUDIO_RESAMPLE: &str =
     "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
 pub const MASTER_AUDIO_LIMITER: &str =
-    "alimiter=limit=0.95:level=false:attack=5:release=50:latency=true";
+    "alimiter=limit=0.95:level=false:attack=5:release=50";
 
 pub(crate) fn format_sec(value: f64) -> String {
     if value.is_finite() {

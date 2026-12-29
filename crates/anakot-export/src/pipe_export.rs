@@ -1,28 +1,47 @@
 //! Offscreen `wgpu` RGBA8 frame capture piped directly into FFmpeg stdin
-//! (`rawvideo` `-pix_fmt rgba -i pipe:0`), optionally muxed with timeline audio.
+//! (`rawvideo` `-pix_fmt rgba -i pipe:0`), muxed with deduplicated timeline audio.
 //!
-//! - Validates even dimensions (`>= 2`) required by `yuv420p` / `libx264`.
-//! - Drains FFmpeg `stderr` concurrently on a background thread to prevent
-//!   pipe deadlocks on long exports.
-//! - Honors `track.hidden` and selects active [`MotionScene`] clips by highest
-//!   sequencer `channel` (matching studio compositing order).
+//! Renders ALL timeline layer types in sequencer channel order (bottom-to-top):
+//! - `Color` solid fills
+//! - `Motion` declarative `MotionScene`s (with clip transform, 29-preset transitions,
+//!   live GPU visual modifiers, AND crisp `cosmic-text` text layers)
+//! - `Movie` video clips (fast sequential FFmpeg rawvideo reader with seek fallback)
+//! - `Image` static image clips (cached RGBA8 decode)
+//! - `Text` clip-level caption/title overlays (`cosmic-text` with valign/align,
+//!   transform x/y/scale/opacity, outline, shadow, background box, and transitions)
+//!
+//! Audio guarantees:
+//! - Reuses `collect_export_audio_clips` so linked Video+Audio pairs are NEVER
+//!   double-mixed (+6 dB distortion / comb filtering) and unlinked video clips
+//!   keep their embedded audio.
+//! - Normalizes every clip to 48 kHz stereo `fltp` BEFORE trimming/delaying,
+//!   pads/trims master mix to exact frame duration, and outputs `-ar 48000 -ac 2` AAC.
 
 use crate::ffmpeg::{
-    build_audio_chain, build_master_audio_mix, effective_timeline_duration, format_rate,
-    format_sec, resolve_clip_path, DEFAULT_EXPORT_CRF,
+    build_audio_chain, build_master_audio_mix, collect_export_audio_clips,
+    compute_export_frame_count, effective_timeline_duration, format_rate, resolve_clip_path,
+    DEFAULT_EXPORT_CRF,
 };
 use crate::ExportError;
 use anakot_core::{
-    channel_of_track, eval_easing, evaluate_visual_modifiers_at, infer_strip_type, Clip,
-    ClipTransitions, ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
-    TransitionPlacement, TransitionPreset,
+    channel_of_track, eval_easing, evaluate_clip_property_at, evaluate_scene,
+    evaluate_visual_modifiers_at, infer_strip_type, Clip, ClipTransitions, EvaluatedPrimitiveKind,
+    ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
+    TextAlign as CoreTextAlign, TextValign as CoreTextValign, TrackKind, TransitionPlacement,
+    TransitionPreset,
 };
-use anakot_gpu::{ActiveTransitionPreset, GpuContext, StageCompositor};
+use anakot_gpu::{
+    ActiveTransitionPreset, GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect,
+};
+use anakot_media::video_decoder::{decode_media_frame_rgba, probe_video_stream_info, DecodedVideoFrame};
 use anakot_media::waveform::ffmpeg_binary;
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use anakot_ui::{TextAlign, TextRenderer, TextStyle};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+const EXPORT_MEDIA_TEX_KEY: &str = "__export_media__";
 
 /// Options for piping headless `wgpu` frames into FFmpeg.
 #[derive(Debug, Clone)]
@@ -88,7 +107,7 @@ pub fn select_active_motion_clip<'a>(
     manifest
         .clips
         .iter()
-        .filter(|c| time_sec >= c.timeline_start && time_sec < c.timeline_end())
+        .filter(|c| c.muted != Some(true) && time_sec >= c.timeline_start && time_sec < c.timeline_end())
         .filter_map(|c| {
             let track = manifest.tracks.iter().find(|t| t.id == c.track_id);
             if track.is_some_and(|t| t.hidden) {
@@ -110,7 +129,7 @@ pub fn select_active_motion_clip<'a>(
 }
 
 /// Build FFmpeg arguments that read raw RGBA8 frames from stdin (`pipe:0`) and
-/// optionally mix audio clips from `manifest`.
+/// mux deduplicated timeline audio normalized to 48 kHz stereo AAC.
 pub fn build_rawvideo_pipe_args(
     manifest: &ProjectManifest,
     options: &PipeExportOptions,
@@ -119,6 +138,8 @@ pub fn build_rawvideo_pipe_args(
     let height = options.height.max(2);
     let fps_text = format_rate(options.fps);
     let total = effective_timeline_duration(manifest);
+    let total_frames = compute_export_frame_count(total, options.fps);
+    let exact_dur = total_frames as f64 / options.fps;
     let crf = options.crf.clamp(0, 51);
 
     let mut args = vec![
@@ -132,35 +153,19 @@ pub fn build_rawvideo_pipe_args(
         "-s".to_string(),
         format!("{width}x{height}"),
         "-r".to_string(),
-        fps_text,
+        fps_text.clone(),
         "-i".to_string(),
         "pipe:0".to_string(),
     ];
 
     let mut filter_parts = Vec::new();
     let mut audio_labels = Vec::new();
-    let mut input_idx = 1usize;
 
-    for (idx, clip) in manifest.clips.iter().enumerate() {
-        if !clip.duration.is_finite() || clip.duration <= 0.0 {
-            continue;
-        }
-        let strip_type = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
-        let track_muted = manifest
-            .tracks
-            .iter()
-            .find(|t| t.id == clip.track_id)
-            .is_some_and(|t| t.muted);
-        if strip_type != StripType::Sound || track_muted || clip.muted == Some(true) {
-            continue;
-        }
-        let Some(src) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
-        let resolved = resolve_clip_path(&options.project_root, src);
-        if !resolved.is_file() {
-            continue;
-        }
+    for (idx, (clip, resolved)) in collect_export_audio_clips(manifest, &options.project_root)
+        .into_iter()
+        .enumerate()
+    {
+        let input_idx = idx + 1;
         args.push("-i".to_string());
         args.push(resolved.to_string_lossy().into_owned());
         let lbl = format!("a_{idx}");
@@ -169,10 +174,9 @@ pub fn build_rawvideo_pipe_args(
             build_audio_chain(&format!("[{input_idx}:a]"), clip)
         ));
         audio_labels.push(lbl);
-        input_idx += 1;
     }
 
-    let has_audio = if let Some(mix) = build_master_audio_mix(&audio_labels) {
+    let has_audio = if let Some(mix) = build_master_audio_mix(&audio_labels, exact_dur) {
         filter_parts.push(mix);
         true
     } else {
@@ -200,13 +204,19 @@ pub fn build_rawvideo_pipe_args(
         crf.to_string(),
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
-        "-t".to_string(),
-        format_sec(total),
+        "-fps_mode".to_string(),
+        "cfr".to_string(),
+        "-r".to_string(),
+        fps_text,
     ]);
     if has_audio {
         args.extend([
             "-c:a".to_string(),
             "aac".to_string(),
+            "-ar".to_string(),
+            "48000".to_string(),
+            "-ac".to_string(),
+            "2".to_string(),
             "-b:a".to_string(),
             "192k".to_string(),
         ]);
@@ -245,8 +255,363 @@ fn active_transition_for_clip(clip: &Clip, local_time: f64) -> Option<ActiveTran
     None
 }
 
-/// Render all timeline frames headlessly via `anakot-gpu`'s [`StageCompositor`]
-/// and pipe raw RGBA8 frames directly into FFmpeg to produce an H.264 MP4.
+fn parse_hex_rgba(raw: &str, fallback: [f32; 4]) -> [f32; 4] {
+    let hex = raw.trim().trim_start_matches('#');
+    match hex.len() {
+        6 => {
+            if let Ok(rgb) = u32::from_str_radix(hex, 16) {
+                let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+                let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+                let b = (rgb & 0xFF) as f32 / 255.0;
+                return [r, g, b, 1.0];
+            }
+        }
+        8 => {
+            if let Ok(rgba) = u32::from_str_radix(hex, 16) {
+                let r = ((rgba >> 24) & 0xFF) as f32 / 255.0;
+                let g = ((rgba >> 16) & 0xFF) as f32 / 255.0;
+                let b = ((rgba >> 8) & 0xFF) as f32 / 255.0;
+                let a = (rgba & 0xFF) as f32 / 255.0;
+                return [r, g, b, a];
+            }
+        }
+        _ => {}
+    }
+    fallback
+}
+
+/// Fast sequential video frame reader for Movie clips during export.
+/// Spawns one FFmpeg rawvideo stdout pipe per clip and holds the last decoded
+/// frame if the clip extends slightly past EOF so no frames are ever dropped.
+struct ExportVideoReader {
+    width: u32,
+    height: u32,
+    fps: f64,
+    next_frame_idx: usize,
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+    last_frame: Option<Vec<u8>>,
+    eof: bool,
+}
+
+impl ExportVideoReader {
+    fn spawn(
+        ffmpeg: &Path,
+        path: &Path,
+        start_sec: f64,
+        fps: f64,
+        max_w: u32,
+        max_h: u32,
+    ) -> Option<Self> {
+        let info = probe_video_stream_info(path).ok()?;
+        let src_w = info.display_width.max(2) as f64;
+        let src_h = info.display_height.max(2) as f64;
+        let scale = (max_w as f64 / src_w).min(max_h as f64 / src_h).min(1.0);
+        let mut out_w = ((src_w * scale).round() as u32).max(2);
+        let mut out_h = ((src_h * scale).round() as u32).max(2);
+        if !out_w.is_multiple_of(2) {
+            out_w = (out_w - 1).max(2);
+        }
+        if !out_h.is_multiple_of(2) {
+            out_h = (out_h - 1).max(2);
+        }
+
+        let safe_start = if start_sec.is_finite() {
+            start_sec.max(0.0)
+        } else {
+            0.0
+        };
+        let safe_fps = if fps.is_finite() && fps > 0.0 {
+            fps
+        } else {
+            30.0
+        };
+
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args(["-v", "error"]);
+        if safe_start > 1e-4 {
+            cmd.args(["-ss", &format!("{safe_start:.4}")]);
+        }
+        let mut child = cmd
+            .arg("-i")
+            .arg(path)
+            .args([
+                "-an",
+                "-sn",
+                "-dn",
+                "-vf",
+                &format!("fps={safe_fps:.4},scale={out_w}:{out_h}:flags=lanczos"),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+
+        let stdout = child.stdout.take()?;
+        let frame_bytes = (out_w as usize) * (out_h as usize) * 4;
+        Some(Self {
+            width: out_w,
+            height: out_h,
+            fps: safe_fps,
+            next_frame_idx: 0,
+            child,
+            stdout: BufReader::with_capacity(frame_bytes.clamp(65_536, 4 * 1024 * 1024), stdout),
+            last_frame: None,
+            eof: false,
+        })
+    }
+
+    fn read_frame_at(&mut self, local_frame_idx: usize) -> Option<(u32, u32, &[u8])> {
+        let frame_bytes = (self.width as usize) * (self.height as usize) * 4;
+        while !self.eof && self.next_frame_idx <= local_frame_idx {
+            let mut buf = vec![0u8; frame_bytes];
+            match self.stdout.read_exact(&mut buf) {
+                Ok(()) => {
+                    self.last_frame = Some(buf);
+                    self.next_frame_idx += 1;
+                }
+                Err(_) => {
+                    self.eof = true;
+                    break;
+                }
+            }
+        }
+        let data = self.last_frame.as_deref()?;
+        Some((self.width, self.height, data))
+    }
+}
+
+impl Drop for ExportVideoReader {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn eval_clip_scale_xy(clip: &Clip, local_t: f64) -> (f64, f64) {
+    let base_scale = evaluate_clip_property_at(clip, "transform.scale", local_t)
+        .unwrap_or(clip.transform.scale);
+    let sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+        .or_else(|| evaluate_clip_property_at(clip, "transform.scale_x", local_t))
+        .or(clip.transform.scale_x)
+        .unwrap_or(base_scale);
+    let sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+        .or_else(|| evaluate_clip_property_at(clip, "transform.scale_y", local_t))
+        .or(clip.transform.scale_y)
+        .unwrap_or(base_scale);
+    (sx.max(0.05), sy.max(0.05))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_motion_scene_text_overlay(
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    clip: &Clip,
+    scene: &MotionScene,
+    local_t: f64,
+    transition: Option<ActiveTransitionPreset>,
+    stage_w: f32,
+    stage_h: f32,
+) {
+    let frame = evaluate_scene(scene, local_t);
+    let sx = stage_w / frame.width.max(1) as f32;
+    let sy = stage_h / frame.height.max(1) as f32;
+
+    let clip_opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+        .unwrap_or(clip.transform.opacity) as f32;
+    let clip_dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+        .unwrap_or(clip.transform.x) as f32)
+        * sx;
+    let clip_dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+        .unwrap_or(clip.transform.y) as f32)
+        * sy;
+    let (trans_alpha, trans_dx, trans_dy) = match transition {
+        None => (1.0_f32, 0.0_f32, 0.0_f32),
+        Some(tr) => tr
+            .preset
+            .evaluate_overlay_transform(tr.progress, stage_w, stage_h),
+    };
+
+    for prim in &frame.primitives {
+        if let EvaluatedPrimitiveKind::Text {
+            content,
+            font_size,
+            color,
+            font_weight,
+            align,
+            line_height,
+        } = &prim.kind
+        {
+            let rx = prim.bounds[0] * sx + trans_dx + clip_dx;
+            let ry = prim.bounds[1] * sy + trans_dy + clip_dy;
+            let rw = (prim.bounds[2] * sx).max(20.0);
+            let rh = (prim.bounds[3] * sy).max(16.0);
+            let scaled_fs = (*font_size * sy * prim.scale[1]).clamp(8.0, 240.0);
+            let scaled_lh = (scaled_fs * *line_height).max(scaled_fs + 2.0);
+            let mut col = *color;
+            col[3] *= prim.opacity * clip_opacity * trans_alpha;
+            if col[3] <= 0.01 {
+                continue;
+            }
+            let ui_align = match align {
+                CoreTextAlign::Left => TextAlign::Left,
+                CoreTextAlign::Center => TextAlign::Center,
+                CoreTextAlign::Right => TextAlign::Right,
+            };
+            text.draw_stage_text(
+                overlay,
+                UiRect::new(rx, ry, rw, rh),
+                content,
+                TextStyle {
+                    font_size: scaled_fs,
+                    line_height: scaled_lh,
+                    color: col,
+                    bold: *font_weight >= 600,
+                    monospace: false,
+                    align: ui_align,
+                },
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_clip_text_overlay(
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    clip: &Clip,
+    local_t: f64,
+    transition: Option<ActiveTransitionPreset>,
+    stage_w: f32,
+    stage_h: f32,
+    manifest_w: u32,
+    manifest_h: u32,
+) {
+    let Some(txt) = &clip.text else {
+        return;
+    };
+    if txt.text.trim().is_empty() {
+        return;
+    }
+    let base_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+        .unwrap_or(clip.transform.opacity) as f32;
+    let (trans_alpha, trans_dx, trans_dy) = match transition {
+        None => (1.0_f32, 0.0_f32, 0.0_f32),
+        Some(tr) => tr
+            .preset
+            .evaluate_overlay_transform(tr.progress, stage_w, stage_h),
+    };
+    let clip_op = (base_op * trans_alpha).clamp(0.0, 1.0);
+    if clip_op <= 0.01 {
+        return;
+    }
+
+    let sx = stage_w / manifest_w.max(1) as f32;
+    let sy = stage_h / manifest_h.max(1) as f32;
+    let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+        .unwrap_or(clip.transform.x) as f32)
+        * sx
+        + trans_dx;
+    let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+        .unwrap_or(clip.transform.y) as f32)
+        * sy
+        + trans_dy;
+    let (_, scale_y) = eval_clip_scale_xy(clip, local_t);
+    let scaled_fs = (txt.size as f32 * sy * scale_y as f32).clamp(11.0, 240.0);
+    let scaled_lh = (scaled_fs * 1.2).max(scaled_fs + 2.0);
+    let ui_align = match txt.align {
+        CoreTextAlign::Left => TextAlign::Left,
+        CoreTextAlign::Center => TextAlign::Center,
+        CoreTextAlign::Right => TextAlign::Right,
+    };
+    let is_mono = txt
+        .font_family
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("monospace"));
+    let is_bold = txt.bold.unwrap_or(true);
+    let mut fg = parse_hex_rgba(&txt.color, [1.0, 1.0, 1.0, 1.0]);
+    fg[3] *= clip_op;
+
+    let y_frac = match txt.valign {
+        Some(CoreTextValign::Top) => 0.08,
+        Some(CoreTextValign::Middle) => 0.42,
+        Some(CoreTextValign::Bottom) | None => 0.72,
+    };
+    let box_w = (stage_w * 0.84).max(40.0);
+    let box_h = (stage_h * 0.24).max(scaled_lh + 8.0);
+    let box_r = UiRect::new(stage_w * 0.08 + dx, stage_h * y_frac + dy, box_w, box_h);
+    let style = TextStyle {
+        font_size: scaled_fs,
+        line_height: scaled_lh,
+        color: fg,
+        bold: is_bold,
+        monospace: is_mono,
+        align: ui_align,
+    };
+
+    if txt.box_enabled.unwrap_or(false) {
+        let pad = txt.box_margin.unwrap_or(10.0) as f32 * sy.max(0.5);
+        let measured_h = text.measure_wrapped_height(&txt.text, (box_r.w - pad * 2.0).max(16.0), style);
+        let bg_r = UiRect::new(
+            box_r.x - pad * 0.5,
+            box_r.y - pad * 0.5,
+            box_r.w + pad,
+            (measured_h + pad).min(box_r.h + pad),
+        );
+        let mut bg_col = txt
+            .box_color
+            .as_deref()
+            .map(|c| parse_hex_rgba(c, [0.09, 0.09, 0.14, 0.82]))
+            .unwrap_or([0.09, 0.09, 0.14, 0.82]);
+        bg_col[3] *= 0.85 * clip_op;
+        overlay.push_rounded_rect(bg_r, bg_col, 6.0, [0.0; 4], 0.0);
+    }
+
+    if let Some(sh) = &txt.shadow {
+        let mut sh_col = parse_hex_rgba(&sh.color, [0.0, 0.0, 0.0, 0.75]);
+        sh_col[3] *= 0.72 * clip_op;
+        let sdx = (sh.dx as f32 * sx).clamp(-16.0, 16.0);
+        let sdy = (sh.dy as f32 * sy).clamp(-16.0, 16.0);
+        text.draw_stage_text(
+            overlay,
+            UiRect::new(box_r.x + sdx, box_r.y + sdy, box_r.w, box_r.h),
+            &txt.text,
+            TextStyle {
+                color: sh_col,
+                ..style
+            },
+        );
+    }
+
+    if let Some(out) = &txt.outline {
+        let mut out_col = parse_hex_rgba(&out.color, [0.067, 0.067, 0.106, 1.0]);
+        out_col[3] *= clip_op;
+        let ow = (out.width as f32 * sy).clamp(1.0, 6.0);
+        for (ox, oy) in [(-ow, 0.0), (ow, 0.0), (0.0, -ow), (0.0, ow)] {
+            text.draw_stage_text(
+                overlay,
+                UiRect::new(box_r.x + ox, box_r.y + oy, box_r.w, box_r.h),
+                &txt.text,
+                TextStyle {
+                    color: out_col,
+                    ..style
+                },
+            );
+        }
+    }
+
+    text.draw_stage_text(overlay, box_r, &txt.text, style);
+}
+
+/// Render all timeline frames headlessly via `anakot-gpu` (`StageCompositor` +
+/// `UiBatchRenderer` + `TextRenderer`) and pipe raw RGBA8 frames directly into
+/// FFmpeg to produce a frame-exact H.264/AAC MP4.
 pub fn export_timeline_with_wgpu_pipe<F>(
     manifest: &ProjectManifest,
     scenes: &BTreeMap<String, MotionScene>,
@@ -259,13 +624,20 @@ where
     validate_pipe_export_options(options)?;
     let ffmpeg = ffmpeg_binary()?;
     let ctx = GpuContext::new_headless()?;
-    let mut compositor = StageCompositor::new(&ctx, ctx.surface_format());
+    let target: OffscreenTarget =
+        ctx.create_offscreen_target_with_format(options.width, options.height, wgpu::TextureFormat::Rgba8Unorm);
+    let mut compositor = StageCompositor::new(&ctx, target.format);
+    let mut overlay_ui = UiBatchRenderer::new(&ctx, target.format);
+    let mut text = TextRenderer::new();
+    let mut atlas_ver = 0_u64;
 
     let total = effective_timeline_duration(manifest);
     let fps = options.fps;
-    let total_frames = ((total * fps).ceil() as usize).max(1);
+    let total_frames = compute_export_frame_count(total, fps);
     let width = options.width;
     let height = options.height;
+    let stage_w = width as f32;
+    let stage_h = height as f32;
 
     if let Some(parent) = Path::new(&options.output_path).parent() {
         if !parent.as_os_str().is_empty() {
@@ -283,7 +655,7 @@ where
     });
 
     let args = build_rawvideo_pipe_args(manifest, options);
-    let mut child = Command::new(ffmpeg)
+    let mut child = Command::new(&ffmpeg)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -306,23 +678,317 @@ where
         .take()
         .ok_or_else(|| ExportError::Ffmpeg("failed to open ffmpeg stdin pipe".to_string()))?;
 
-    let black_frame = vec![0u8; (width * height * 4) as usize];
+    let mut video_readers: HashMap<String, Option<ExportVideoReader>> = HashMap::new();
+    let mut image_cache: HashMap<PathBuf, Option<DecodedVideoFrame>> = HashMap::new();
     let mut write_err: Option<std::io::Error> = None;
 
     for frame_idx in 0..total_frames {
         let t = frame_idx as f64 / fps;
 
-        let rgba = match select_active_motion_clip(manifest, scenes, t) {
-            Some((clip, scene)) => {
-                let local_t = (t - clip.timeline_start).max(0.0);
-                let transition = active_transition_for_clip(clip, local_t);
-                let modifiers = evaluate_visual_modifiers_at(clip, local_t);
-                compositor.render_scene_with_preset_and_modifiers_to_rgba8(
-                    &ctx, scene, local_t, width, height, transition, &modifiers,
-                )?
+        // Collect all visible visual clips active at `t`, ordered bottom-to-top by channel.
+        let mut active_clips: Vec<(i32, &Clip)> = manifest
+            .clips
+            .iter()
+            .filter(|c| c.muted != Some(true) && t >= c.timeline_start && t < c.timeline_end())
+            .filter_map(|c| {
+                let track = manifest.tracks.iter().find(|tr| tr.id == c.track_id);
+                if track.is_some_and(|tr| tr.hidden) {
+                    return None;
+                }
+                let st = c.strip_type.unwrap_or_else(|| infer_strip_type(c));
+                if c.kind == TrackKind::Audio || st == StripType::Sound {
+                    return None;
+                }
+                let ch = track
+                    .map(|tr| channel_of_track(tr, &manifest.tracks))
+                    .unwrap_or(1);
+                Some((ch, c))
+            })
+            .collect();
+        active_clips.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.timeline_start.total_cmp(&b.1.timeline_start))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+
+        // Clear target frame to opaque black first.
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("export-frame-encoder"),
+            });
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("export-frame-clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+        }
+
+        // Track text overlays to draw cleanly in one pass over the rendered visuals.
+        text.begin_frame();
+        overlay_ui.begin_frame(stage_w, stage_h, 1.0, t as f32);
+        let mut has_overlay_primitives = false;
+
+        // First composite the highest-channel non-text opaque/base visual layer(s).
+        for (_, clip) in &active_clips {
+            let local_t = (t - clip.timeline_start).max(0.0);
+            let transition = active_transition_for_clip(clip, local_t);
+            let modifiers = evaluate_visual_modifiers_at(clip, local_t);
+            let st = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
+
+            match st {
+                StripType::Color => {
+                    use anakot_core::{ColorRgba, LayerKind, MotionLayer};
+                    let col = parse_hex_rgba(
+                        clip.color.as_deref().unwrap_or("#1f62b8"),
+                        [0.12, 0.38, 0.72, 1.0],
+                    );
+                    let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0) as f32;
+                    let color_scene = MotionScene {
+                        version: "1.0".to_string(),
+                        id: Some("__export_color__".to_string()),
+                        name: None,
+                        width,
+                        height,
+                        fps,
+                        duration: (local_t + 1.0).max(1.0),
+                        background: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                        layers: vec![MotionLayer {
+                            id: "__color_rect__".to_string(),
+                            name: None,
+                            kind: LayerKind::Rect,
+                            start_time: 0.0,
+                            end_time: None,
+                            x: 0.0,
+                            y: 0.0,
+                            width: stage_w as f64,
+                            height: stage_h as f64,
+                            anchor_x: 0.5,
+                            anchor_y: 0.5,
+                            scale_x: 1.0,
+                            scale_y: 1.0,
+                            rotation: 0.0,
+                            opacity: 1.0,
+                            corner_radius: 0.0,
+                            fill: Some(ColorRgba::new(col[0], col[1], col[2], col[3])),
+                            stroke: None,
+                            gradient: None,
+                            text: None,
+                            image_path: None,
+                            shader: None,
+                            blend_mode: anakot_core::BlendMode::Normal,
+                            keyframes: BTreeMap::new(),
+                        }],
+                    };
+                    compositor.render_scene_with_transform_preset_and_modifiers(
+                        &ctx,
+                        &mut encoder,
+                        &target,
+                        &color_scene,
+                        local_t,
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        op,
+                        transition,
+                        &modifiers,
+                        false,
+                    );
+                }
+                StripType::Motion => {
+                    if let Some(scene) = clip.motion_path().and_then(|p| scenes.get(p)) {
+                        let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                            .unwrap_or(clip.transform.x) as f32;
+                        let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                            .unwrap_or(clip.transform.y) as f32;
+                        let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                        let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                            .unwrap_or(clip.transform.opacity)
+                            .clamp(0.0, 1.0) as f32;
+                        compositor.render_scene_with_transform_preset_and_modifiers(
+                            &ctx,
+                            &mut encoder,
+                            &target,
+                            scene,
+                            local_t,
+                            [dx, dy],
+                            [sx as f32, sy as f32],
+                            op,
+                            transition,
+                            &modifiers,
+                            true,
+                        );
+                        draw_motion_scene_text_overlay(
+                            &mut overlay_ui,
+                            &mut text,
+                            clip,
+                            scene,
+                            local_t,
+                            transition,
+                            stage_w,
+                            stage_h,
+                        );
+                        has_overlay_primitives = true;
+                    }
+                }
+                StripType::Movie | StripType::Image => {
+                    let Some(src) = clip.source_path.as_deref().filter(|s| !s.trim().is_empty())
+                    else {
+                        continue;
+                    };
+                    let resolved = resolve_clip_path(&options.project_root, src);
+                    if !resolved.is_file() {
+                        continue;
+                    }
+                    let offset_xy = [
+                        evaluate_clip_property_at(clip, "transform.x", local_t)
+                            .unwrap_or(clip.transform.x),
+                        evaluate_clip_property_at(clip, "transform.y", local_t)
+                            .unwrap_or(clip.transform.y),
+                    ];
+                    let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                    let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                    let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                    let rotation_deg = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                        .unwrap_or(clip.transform.rotation);
+                    let opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0);
+
+                    if st == StripType::Image {
+                        let cached = image_cache.entry(resolved.clone()).or_insert_with(|| {
+                            decode_media_frame_rgba(&resolved, 0.0, true, width.max(height)).ok()
+                        });
+                        if let Some(frame) = cached {
+                            compositor.upload_media_frame(
+                                &ctx,
+                                EXPORT_MEDIA_TEX_KEY,
+                                frame.width,
+                                frame.height,
+                                &frame.rgba,
+                            );
+                            compositor.render_media_frame_with_preset_and_modifiers(
+                                &ctx,
+                                &mut encoder,
+                                &target,
+                                EXPORT_MEDIA_TEX_KEY,
+                                frame.width,
+                                frame.height,
+                                width,
+                                height,
+                                local_t,
+                                offset_xy,
+                                [sx * flip_x, sy * flip_y],
+                                rotation_deg,
+                                opacity,
+                                transition,
+                                &modifiers,
+                            );
+                        }
+                    } else {
+                        let source_t = if clip.reverse_frames == Some(true) {
+                            (clip.source_in + (clip.duration - local_t)).max(0.0)
+                        } else {
+                            (clip.source_in + local_t).max(0.0)
+                        };
+                        let uploaded = if clip.reverse_frames == Some(true) {
+                            decode_media_frame_rgba(&resolved, source_t, false, width.max(height))
+                                .ok()
+                                .map(|f| {
+                                    compositor.upload_media_frame(
+                                        &ctx,
+                                        EXPORT_MEDIA_TEX_KEY,
+                                        f.width,
+                                        f.height,
+                                        &f.rgba,
+                                    );
+                                    (f.width, f.height)
+                                })
+                        } else {
+                            let reader_opt = video_readers
+                                .entry(clip.id.clone())
+                                .or_insert_with(|| {
+                                    ExportVideoReader::spawn(
+                                        &ffmpeg,
+                                        &resolved,
+                                        clip.source_in.max(0.0),
+                                        fps,
+                                        width,
+                                        height,
+                                    )
+                                });
+                            reader_opt.as_mut().and_then(|reader| {
+                                let local_idx = (local_t * reader.fps).round().max(0.0) as usize;
+                                reader.read_frame_at(local_idx).map(|(fw, fh, rgba)| {
+                                    compositor.upload_media_frame(
+                                        &ctx,
+                                        EXPORT_MEDIA_TEX_KEY,
+                                        fw,
+                                        fh,
+                                        rgba,
+                                    );
+                                    (fw, fh)
+                                })
+                            })
+                        };
+                        if let Some((fw, fh)) = uploaded {
+                            compositor.render_media_frame_with_preset_and_modifiers(
+                                &ctx,
+                                &mut encoder,
+                                &target,
+                                EXPORT_MEDIA_TEX_KEY,
+                                fw,
+                                fh,
+                                width,
+                                height,
+                                local_t,
+                                offset_xy,
+                                [sx * flip_x, sy * flip_y],
+                                rotation_deg,
+                                opacity,
+                                transition,
+                                &modifiers,
+                            );
+                        }
+                    }
+                }
+                _ => {}
             }
-            None => black_frame.clone(),
-        };
+
+            if clip.text.is_some() {
+                draw_clip_text_overlay(
+                    &mut overlay_ui,
+                    &mut text,
+                    clip,
+                    local_t,
+                    transition,
+                    stage_w,
+                    stage_h,
+                    manifest.width,
+                    manifest.height,
+                );
+                has_overlay_primitives = true;
+            }
+        }
+
+        if has_overlay_primitives {
+            text.sync_atlas(&ctx, &mut overlay_ui, &mut atlas_ver);
+            overlay_ui.render(&ctx, &mut encoder, &target.view, None);
+        }
+
+        ctx.queue().submit(Some(encoder.finish()));
+        let rgba = ctx.readback_rgba8(&target)?;
 
         if let Err(err) = stdin.write_all(&rgba) {
             write_err = Some(err);
@@ -340,6 +1006,7 @@ where
         });
     }
 
+    drop(video_readers);
     drop(stdin);
     let status = child.wait()?;
     let stderr_output = stderr_thread.join().unwrap_or_default();
@@ -375,7 +1042,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anakot_core::{create_demo_project, TrackKind};
+    use anakot_core::{create_demo_project, TextStripData, Track};
 
     #[test]
     fn builds_rawvideo_pipe_args_for_wgpu_export() {
@@ -386,6 +1053,7 @@ mod tests {
         assert!(args.contains(&"rgba".to_string()));
         assert!(args.contains(&"pipe:0".to_string()));
         assert!(args.contains(&"-nostats".to_string()));
+        assert!(args.contains(&"-fps_mode".to_string()));
         assert!(args.contains(&"1920x1080".to_string()));
     }
 
@@ -409,8 +1077,6 @@ mod tests {
             Err(ExportError::InvalidRequest(_))
         ));
 
-        // Put a lower-channel clip BEFORE a higher-channel clip in manifest.clips
-        // and verify channel priority picks V2 (channel 4) over V1 (channel 3).
         let mut manifest = demo.manifest.clone();
         let mut lower = Clip::new("clip-lower", "track-v1", TrackKind::Video, "Lower", 0.0, 4.0);
         lower.motion_scene = Some("motion/scene-2-lower-third.motion.json".into());
@@ -421,7 +1087,6 @@ mod tests {
         let (selected, _) = select_active_motion_clip(&manifest, &demo.motion_scenes, 1.0).unwrap();
         assert_eq!(selected.id, "clip-upper", "higher channel V2 must win over V1");
 
-        // Now hide track-v2 -> must skip hidden track and select V1.
         manifest
             .tracks
             .iter_mut()
@@ -508,5 +1173,192 @@ mod tests {
         assert_eq!(path, out_mp4.to_string_lossy());
         assert!(out_mp4.is_file());
         assert!(std::fs::metadata(&out_mp4).unwrap().len() > 400);
+    }
+
+    #[test]
+    fn wgpu_pipe_exports_exact_frames_video_text_and_clean_deduped_audio() {
+        let Ok(ffmpeg) = ffmpeg_binary() else {
+            return;
+        };
+        let Ok(ffprobe) = anakot_media::probe::ffprobe_binary() else {
+            return;
+        };
+        if GpuContext::new_headless().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src_mp4 = tmp.path().join("src_clip.mp4");
+        // 1.0s solid green video at 30fps + clean 440Hz mono 44.1kHz tone at amplitude 0.25.
+        let status = Command::new(&ffmpeg)
+            .args([
+                "-v", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=green:s=320x180:d=1:r=30",
+                "-f", "lavfi", "-i", "sine=f=440:r=44100:d=1",
+                "-af", "volume=0.25",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+            ])
+            .arg(&src_mp4)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // Timeline: 3.0s @ 30fps = exact 90 frames.
+        // - [0.5s, 1.5s): Movie clip + linked Audio clip (must NOT double-mix!)
+        // - [0.5s, 1.5s): Moved Text layer on V2 ("HELLO", white, centered, moved up)
+        // - [2.0s, 3.0s): MotionScene clip (must render non-black frame)
+        // - [0.0s, 0.5s) and [1.5s, 3.0s): PURE SILENCE (zero tone/buzz!)
+        let mut demo = create_demo_project();
+        demo.manifest.width = 320;
+        demo.manifest.height = 180;
+        demo.manifest.fps = 30.0;
+        demo.manifest.tracks = vec![
+            Track {
+                id: "track-v2".into(),
+                kind: TrackKind::Video,
+                name: "V2".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 0,
+                channel: Some(3),
+            },
+            Track {
+                id: "track-v1".into(),
+                kind: TrackKind::Video,
+                name: "V1".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 1,
+                channel: Some(2),
+            },
+            Track {
+                id: "track-a1".into(),
+                kind: TrackKind::Audio,
+                name: "A1".into(),
+                muted: false,
+                hidden: false,
+                locked: false,
+                order: 2,
+                channel: Some(1),
+            },
+        ];
+
+        let mut video_clip = Clip::new("vid-1", "track-v1", TrackKind::Video, "Src", 0.5, 1.0);
+        video_clip.strip_type = Some(StripType::Movie);
+        video_clip.source_path = Some(src_mp4.to_string_lossy().into_owned());
+        video_clip.connected_group_id = Some("grp-1".into());
+
+        let mut audio_clip = Clip::new("aud-1", "track-a1", TrackKind::Audio, "Src Audio", 0.5, 1.0);
+        audio_clip.strip_type = Some(StripType::Sound);
+        audio_clip.source_path = Some(src_mp4.to_string_lossy().into_owned());
+        audio_clip.connected_group_id = Some("grp-1".into());
+
+        let mut text_clip = Clip::new("txt-1", "track-v2", TrackKind::Video, "Title", 0.5, 1.0);
+        text_clip.strip_type = Some(StripType::Text);
+        text_clip.transform.x = 0.0;
+        text_clip.transform.y = 0.0;
+        text_clip.text = Some(TextStripData {
+            text: "HELLO".into(),
+            size: 54.0,
+            color: "#ffffff".into(),
+            align: CoreTextAlign::Center,
+            valign: Some(CoreTextValign::Middle),
+            wrap_width: None,
+            outline: None,
+            shadow: None,
+            font_family: Some("Sans-Serif".into()),
+            bold: Some(true),
+            italic: Some(false),
+            box_enabled: Some(false),
+            box_color: None,
+            box_margin: None,
+        });
+
+        let mut motion_clip = Clip::new("mot-1", "track-v1", TrackKind::Video, "Hook", 2.0, 1.0);
+        motion_clip.strip_type = Some(StripType::Motion);
+        motion_clip.motion_scene = Some("motion/scene-1-hook.motion.json".into());
+
+        demo.manifest.clips = vec![video_clip, audio_clip, text_clip, motion_clip];
+
+        let out_mp4 = tmp.path().join("full_export.mp4");
+        let opts = PipeExportOptions {
+            project_root: tmp.path().to_string_lossy().into_owned(),
+            output_path: out_mp4.to_string_lossy().into_owned(),
+            width: 320,
+            height: 180,
+            fps: 30.0,
+            crf: 22,
+        };
+        export_timeline_with_wgpu_pipe(&demo.manifest, &demo.motion_scenes, &opts, |_| {})
+            .expect("full multi-layer pipe export should succeed");
+
+        // 1. Verify exact frame count = 90 (100% of frames rendered!).
+        let probe = Command::new(&ffprobe)
+            .args([
+                "-v", "error", "-count_frames",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=nb_read_frames",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(&out_mp4)
+            .output()
+            .unwrap();
+        let frame_count: usize = String::from_utf8_lossy(&probe.stdout).trim().parse().unwrap();
+        assert_eq!(frame_count, 90, "export must render all 90 frames (got {frame_count})");
+
+        // 2. Verify frame at t=1.0s has green video background AND bright white text pixels!
+        let f1 = Command::new(&ffmpeg)
+            .args([
+                "-v", "error", "-ss", "1.0", "-i",
+            ])
+            .arg(&out_mp4)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .output()
+            .unwrap();
+        assert_eq!(f1.stdout.len(), 320 * 180 * 4);
+        let green_bg_px = f1.stdout.as_chunks::<4>().0.iter().filter(|p| p[1] > 100 && p[0] < 60 && p[2] < 60).count();
+        let white_txt_px = f1.stdout.as_chunks::<4>().0.iter().filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200).count();
+        assert!(green_bg_px > 20_000, "expected green video background in exported frame, got {green_bg_px}");
+        assert!(white_txt_px > 50, "expected visible white text pixels in exported frame, got {white_txt_px}");
+
+        // 3. Verify audio cleanliness: silence regions near 0, active region clean ~440Hz, no clipping, no double-mix!
+        let wav_bytes = Command::new(&ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&out_mp4)
+            .args(["-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"])
+            .output()
+            .unwrap()
+            .stdout;
+        let samples: Vec<i16> = wav_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| i16::from_le_bytes(*p))
+            .collect();
+        let left: Vec<i16> = samples.iter().step_by(2).copied().collect();
+        assert!(left.len() >= 48_000 * 3 - 2048);
+
+        let pre_max = left[..20_000].iter().map(|s| s.unsigned_abs()).max().unwrap();
+        let post_max = left[80_000..135_000].iter().map(|s| s.unsigned_abs()).max().unwrap();
+        let active = &left[30_000..66_000];
+        let active_max = active.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        let dc_offset = (active.iter().map(|&s| s as f64).sum::<f64>() / active.len() as f64).abs();
+        let clipped = left.iter().filter(|s| s.unsigned_abs() >= 32760).count();
+        let zero_crossings = active.windows(2).filter(|w| w[0] <= 0 && w[1] > 0).count();
+        let est_hz = zero_crossings as f64 / (active.len() as f64 / 48_000.0);
+
+        assert!(pre_max <= 16, "expected pure silence before clip, got peak {pre_max}");
+        assert!(post_max <= 16, "expected pure silence after clip, got peak {post_max}");
+        // Single-source 0.25 amplitude (from FFmpeg sine=0.125 default * 0.25) -> ~1024 peak;
+        // must be audible and nowhere near clipped or doubled!
+        assert!(active_max > 200 && active_max < 20_000, "unexpected active peak {active_max}");
+        assert!(clipped == 0, "expected 0 clipped samples, got {clipped}");
+        assert!(dc_offset < 50.0, "expected near-zero DC offset, got {dc_offset}");
+        assert!(
+            (est_hz - 440.0).abs() < 8.0,
+            "expected clean 440 Hz tone without weird artifacts, got {est_hz:.1} Hz"
+        );
     }
 }

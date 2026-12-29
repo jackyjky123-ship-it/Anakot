@@ -500,16 +500,43 @@ impl StudioRenderer {
             });
 
         // Pass A: Render active MotionScene or decoded video/image frame + transitions + modifiers.
-        if let Some((_clip, scene, local_t, trans, mods)) = state.active_stage_scene() {
-            self.compositor.render_scene_with_preset_and_modifiers(
-                ctx,
-                &mut encoder,
-                &self.stage_target,
-                scene,
-                local_t,
-                trans,
-                &mods,
-            );
+        if let Some((clip, scene, local_t, trans, mods)) = state.active_stage_scene() {
+            let clip_dx = anakot_core::evaluate_clip_property_at(clip, "transform.x", local_t)
+                .unwrap_or(clip.transform.x) as f32;
+            let clip_dy = anakot_core::evaluate_clip_property_at(clip, "transform.y", local_t)
+                .unwrap_or(clip.transform.y) as f32;
+            let base_scale =
+                anakot_core::evaluate_clip_property_at(clip, "transform.scale", local_t)
+                    .unwrap_or(clip.transform.scale);
+            let clip_sx = anakot_core::evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+                .or_else(|| {
+                    anakot_core::evaluate_clip_property_at(clip, "transform.scale_x", local_t)
+                })
+                .or(clip.transform.scale_x)
+                .unwrap_or(base_scale) as f32;
+            let clip_sy = anakot_core::evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+                .or_else(|| {
+                    anakot_core::evaluate_clip_property_at(clip, "transform.scale_y", local_t)
+                })
+                .or(clip.transform.scale_y)
+                .unwrap_or(base_scale) as f32;
+            let clip_op =
+                anakot_core::evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                    .unwrap_or(clip.transform.opacity) as f32;
+            self.compositor
+                .render_scene_with_transform_preset_and_modifiers(
+                    ctx,
+                    &mut encoder,
+                    &self.stage_target,
+                    scene,
+                    local_t,
+                    [clip_dx, clip_dy],
+                    [clip_sx, clip_sy],
+                    clip_op,
+                    trans,
+                    &mods,
+                    true,
+                );
         } else if let PreparedMediaDraw::Ready {
             width,
             height,
@@ -682,6 +709,7 @@ fn finalize_drag(state: &mut EditorState) {
 
     match drag {
         ActiveDrag::MoveClips { initial_manifest, .. }
+        | ActiveDrag::MoveStageClip { initial_manifest, .. }
         | ActiveDrag::TrimClip { initial_manifest, .. }
         | ActiveDrag::TransitionHandle { initial_manifest, .. }
         | ActiveDrag::InspectorClipFloat { initial_manifest, .. }
@@ -816,8 +844,8 @@ fn render_shortcuts_modal(
     input: &InputState,
 ) {
     overlay.push_rect(win, theme::hex_alpha(0x000000, 0.55));
-    let mw = 440.0_f32.min(win.w - 40.0);
-    let mh = 360.0_f32.min(win.h - 32.0);
+    let mw = 800.0_f32.min(win.w - 32.0);
+    let mh = 436.0_f32.min(win.h - 28.0);
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
     hits.register("modal:shortcuts_backdrop", win, 55);
     hits.register("modal:shortcuts_card", mr, 58);
@@ -830,7 +858,7 @@ fn render_shortcuts_modal(
 
     text.draw_label(
         overlay,
-        UiRect::new(mr.x + 16.0, mr.y + 12.0, mr.w - 50.0, 22.0),
+        UiRect::new(mr.x + 16.0, mr.y + 11.0, mr.w - 52.0, 22.0),
         "Anakot Studio Keyboard Shortcuts",
         TextStyle::ui_bold(13.5, TEXT_PRIMARY),
     );
@@ -839,7 +867,7 @@ fn render_shortcuts_modal(
         hits,
         input,
         "modal:close_shortcuts",
-        UiRect::new(mr.x + mr.w - 34.0, mr.y + 10.0, 24.0, 24.0),
+        UiRect::new(mr.x + mr.w - 34.0, mr.y + 9.0, 24.0, 24.0),
         Icon::Close,
         ButtonTone::Subtle,
         60,
@@ -849,46 +877,121 @@ fn render_shortcuts_modal(
         state.show_shortcuts_modal = false;
         return;
     }
+    overlay.push_line(
+        [mr.x + 14.0, mr.y + 40.0],
+        [mr.x + mr.w - 14.0, mr.y + 40.0],
+        1.0,
+        BORDER_SUBTLE,
+    );
 
-    let shortcuts = [
-        ("Space / K", "Play / Pause preview"),
-        ("Left / Right", "Step 1 frame back / forward"),
-        ("V / C", "Pointer tool / Cut (Razor) tool"),
-        ("N", "Toggle magnetic snap"),
-        ("S / Ctrl+K", "Split clip at playhead"),
-        ("Q / W", "Ripple trim clip start / end to playhead"),
-        ("Del / Shift+Del", "Delete / Ripple delete selected"),
-        ("Ctrl+D", "Duplicate selected clip"),
-        ("Ctrl+Z / Shift+Z", "Undo / Redo"),
-        ("Ctrl+Shift+C / V", "Copy / Replace clip properties & modifiers"),
-        ("Alt+O / B / N", "Collision: Overwrite / Block / New Track"),
-        ("Ctrl+1 / 2 / 3", "Toggle Inspector / Timeline / AI Co-Editor"),
-        ("Ctrl+E / F", "Export modal / Fullscreen preview"),
+    let pad_x = 14.0_f32;
+    let gap = 14.0_f32;
+    let col_w = (mw - pad_x * 2.0 - gap) * 0.5;
+    let key_w = 114.0_f32.min(col_w * 0.36);
+
+    let left_sections: &[(&str, &[(&str, &str)])] = &[
+        (
+            "PLAYBACK & NAVIGATION",
+            &[
+                ("Space", "Play / Pause preview"),
+                ("K", "Play / Pause & reset speed to 1x"),
+                ("J / L", "Slow (0.5x) / Fast (2x) playback"),
+                ("1", "Reset playback speed to 1x"),
+                ("Left / Right", "Step 1 frame back / forward"),
+                ("Ctrl+Scroll", "Zoom timeline in / out"),
+                ("Shift+Scroll", "Pan timeline horizontally"),
+            ],
+        ),
+        (
+            "TOOLS & PREVIEW",
+            &[
+                ("V / C", "Pointer / Cut (Razor) tool"),
+                ("O", "Toggle Select Object region mode"),
+                ("R", "Toggle Ruler & measure overlay"),
+                ("F", "Toggle Fullscreen preview"),
+                ("N", "Toggle magnetic snap"),
+            ],
+        ),
     ];
 
-    let mut y = mr.y + 44.0;
-    for (keys, desc) in shortcuts {
-        let row = UiRect::new(mr.x + 14.0, y, mr.w - 28.0, 21.0);
-        overlay.push_rounded_rect(row, BG_ELEVATED, 4.0, BORDER_SUBTLE, 1.0);
-        text.draw_label(
-            overlay,
-            UiRect::new(row.x + 8.0, row.y, 124.0, row.h),
-            keys,
-            TextStyle::mono(11.0, ACCENT_MAUVE),
-        );
-        text.draw_label(
-            overlay,
-            UiRect::new(row.x + 136.0, row.y, row.w - 144.0, row.h),
-            desc,
-            TextStyle::ui(11.0, TEXT_SECONDARY).with_align(TextAlign::Left),
-        );
-        y += 23.0;
-    }
+    let right_sections: &[(&str, &[(&str, &str)])] = &[
+        (
+            "TIMELINE & EDITING",
+            &[
+                ("S / Ctrl+K", "Split clip at playhead"),
+                ("Q / W", "Ripple trim clip start / end"),
+                ("Del / Shift+Del", "Delete / Ripple delete selected"),
+                ("Ctrl+D", "Duplicate selected clip"),
+                ("Ctrl+Z / Y", "Undo / Redo (or Ctrl+Shift+Z)"),
+                ("Ctrl+Shift+C / V", "Copy / Replace clip properties"),
+                ("Shift+K", "Toggle Keyframes lane"),
+                ("Alt+O / B / N", "Overwrite / Block / New Track"),
+            ],
+        ),
+        (
+            "WORKSPACE & MODALS",
+            &[
+                ("Ctrl+1 / 2 / 3", "Toggle Inspector / Timeline / AI"),
+                ("Ctrl+E", "Toggle Export modal"),
+                ("Ctrl+,", "Toggle Settings modal"),
+                ("?", "Toggle Keyboard Shortcuts guide"),
+                ("Esc", "Close modal / menu / fullscreen"),
+            ],
+        ),
+    ];
+
+    let draw_column = |overlay: &mut UiBatchRenderer,
+                       text: &mut TextRenderer,
+                       x: f32,
+                       start_y: f32,
+                       sections: &[(&str, &[(&str, &str)])]| {
+        let mut y = start_y;
+        for (sec_idx, (title, rows)) in sections.iter().enumerate() {
+            if sec_idx > 0 {
+                y += 10.0;
+            }
+            text.draw_label(
+                overlay,
+                UiRect::new(x + 2.0, y, col_w - 4.0, 14.0),
+                title,
+                TextStyle::ui_bold(10.0, TEXT_SECONDARY),
+            );
+            y += 18.0;
+            for (keys, desc) in *rows {
+                let row = UiRect::new(x, y, col_w, 20.0);
+                overlay.push_rounded_rect(row, BG_ELEVATED, 4.0, BORDER_SUBTLE, 1.0);
+                text.draw_label(
+                    overlay,
+                    UiRect::new(row.x + 8.0, row.y, key_w, row.h),
+                    keys,
+                    TextStyle::mono(10.5, ACCENT_MAUVE),
+                );
+                let desc_x = row.x + key_w + 14.0;
+                text.draw_label(
+                    overlay,
+                    UiRect::new(desc_x, row.y, (row.x + row.w - desc_x - 8.0).max(40.0), row.h),
+                    desc,
+                    TextStyle::ui(10.5, TEXT_SECONDARY).with_align(TextAlign::Left),
+                );
+                y += 22.0;
+            }
+        }
+    };
+
+    let content_y = mr.y + 52.0;
+    draw_column(overlay, text, mr.x + pad_x, content_y, left_sections);
+    draw_column(
+        overlay,
+        text,
+        mr.x + pad_x + col_w + gap,
+        content_y,
+        right_sections,
+    );
 
     text.draw_label(
         overlay,
         UiRect::new(mr.x + 16.0, mr.y + mr.h - 24.0, mr.w - 32.0, 16.0),
-        "Press Esc to close",
+        "Press ? or Esc to close · Click x1 / x2 / x0.5 on the preview rail to cycle speed",
         TextStyle::ui(10.5, TEXT_MUTED).with_align(TextAlign::Center),
     );
 }

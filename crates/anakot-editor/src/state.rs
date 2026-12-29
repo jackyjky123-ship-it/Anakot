@@ -148,7 +148,17 @@ pub enum ActiveDrag {
         initial_manifest: ProjectManifest,
         clip_ids: Vec<String>,
         dragged_clip_kind: TrackKind,
+        dragged_is_text: bool,
         initial_start_sec: f64,
+        initial_duration_sec: f64,
+    },
+    MoveStageClip {
+        clip_id: String,
+        start_mouse: [f32; 2],
+        initial_x: f64,
+        initial_y: f64,
+        local_t: f64,
+        initial_manifest: ProjectManifest,
     },
     TrimClip {
         clip_id: String,
@@ -529,6 +539,21 @@ impl EditorState {
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.show_settings_modal = true;
+    }
+
+    /// Open the Keyboard Shortcuts modal (closing any other floating menu/modal first).
+    pub fn open_shortcuts_modal(&mut self) {
+        self.show_header_menu = false;
+        self.show_export_modal = false;
+        self.show_settings_modal = false;
+        self.show_mcp_modal = false;
+        self.updater.modal_open = false;
+        self.show_add_modifier_menu = false;
+        self.open_transition_picker = None;
+        self.show_blend_menu = false;
+        self.show_easing_menu = None;
+        self.show_fps_dropdown = false;
+        self.show_shortcuts_modal = true;
     }
 
     /// Open the External AI Apps (MCP) modal and refresh desktop client config statuses.
@@ -1152,14 +1177,22 @@ impl EditorState {
                 }
                 MediaImportOutcome::ImageLayer { track_id, meta } => {
                     let mut next = self.manifest.clone();
+                    let dur = meta.duration.max(4.0);
+                    let dest_track = pick_unobstructed_track(
+                        &mut next,
+                        &track_id,
+                        self.playhead_sec,
+                        dur,
+                        false,
+                    );
                     let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
                     let mut clip = Clip::new(
                         id.clone(),
-                        track_id,
+                        dest_track,
                         TrackKind::Video,
                         meta.file_name.clone(),
                         self.playhead_sec,
-                        meta.duration.max(4.0),
+                        dur,
                     );
                     clip.strip_type = Some(anakot_core::StripType::Image);
                     clip.source_path = Some(meta.relative_path.clone());
@@ -1861,7 +1894,10 @@ impl EditorState {
         resolve_media_path_with(self.project_root.as_deref(), &self.manifest.root_dir, raw)
     }
 
-    fn compute_clip_transition(clip: &Clip, local_t: f64) -> Option<ActiveTransitionPreset> {
+    pub(crate) fn compute_clip_transition(
+        clip: &Clip,
+        local_t: f64,
+    ) -> Option<ActiveTransitionPreset> {
         let tr_cfg = ClipTransitions::from_clip(clip);
         if tr_cfg.intro != TransitionPreset::None
             && tr_cfg.intro_duration > 0.001
@@ -1962,10 +1998,12 @@ impl EditorState {
                 .unwrap_or(clip.transform.y);
             let base_scale = evaluate_clip_property_at(clip, "transform.scale", local_t)
                 .unwrap_or(clip.transform.scale);
-            let sx = evaluate_clip_property_at(clip, "transform.scale_x", local_t)
+            let sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+                .or_else(|| evaluate_clip_property_at(clip, "transform.scale_x", local_t))
                 .or(clip.transform.scale_x)
                 .unwrap_or(base_scale);
-            let sy = evaluate_clip_property_at(clip, "transform.scale_y", local_t)
+            let sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+                .or_else(|| evaluate_clip_property_at(clip, "transform.scale_y", local_t))
                 .or(clip.transform.scale_y)
                 .unwrap_or(base_scale);
             let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
@@ -2120,16 +2158,23 @@ impl EditorState {
             self.show_toast("Track is locked — unlock to add text");
             return;
         }
-        let kind = if track.kind == TrackKind::Audio {
+        let mut next = self.manifest.clone();
+        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, true);
+        let kind = next
+            .tracks
+            .iter()
+            .find(|t| t.id == dest_track)
+            .map(|t| t.kind)
+            .unwrap_or(TrackKind::Video);
+        let kind = if kind == TrackKind::Audio {
             TrackKind::Caption
         } else {
-            track.kind
+            kind
         };
-        let mut next = self.manifest.clone();
         let id = format!("clip-txt-{}", uuid::Uuid::new_v4().simple());
         let mut clip = Clip::new(
             id.clone(),
-            track_id.to_string(),
+            dest_track,
             kind,
             "Text Layer",
             self.playhead_sec,
@@ -2160,14 +2205,9 @@ impl EditorState {
             box_color: None,
             box_margin: None,
         });
-        clip.intro_transition = Some(anakot_core::Transition {
-            kind: TransitionKind::Fade,
-            placement: TransitionPlacement::Intro,
-            duration: 0.35,
-            easing: EasingType::EaseOut,
-            preset: Some(TransitionPreset::Fade),
-            linked: false,
-        });
+        // Keep newly added text layers immediately visible at the playhead so
+        // users can see, style, and drag them with the Pointer (V) tool right away.
+        clip.intro_transition = None;
         next.clips.push(clip);
         self.commit_manifest(next);
         self.select_single_clip(Some(id));
@@ -2185,10 +2225,11 @@ impl EditorState {
             return;
         }
         let mut next = self.manifest.clone();
+        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, false);
         let id = format!("clip-shp-{}", uuid::Uuid::new_v4().simple());
         let mut clip = Clip::new(
             id.clone(),
-            track_id.to_string(),
+            dest_track,
             TrackKind::Video,
             "Shape Layer",
             self.playhead_sec,
@@ -2220,10 +2261,11 @@ impl EditorState {
             return;
         }
         let mut next = self.manifest.clone();
+        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, 4.0, false);
         let id = format!("clip-fx-{}", uuid::Uuid::new_v4().simple());
         let mut clip = Clip::new(
             id.clone(),
-            track_id.to_string(),
+            dest_track,
             TrackKind::Video,
             "Effect Layer",
             self.playhead_sec,
@@ -2287,14 +2329,16 @@ impl EditorState {
             return;
         };
         let mut next = self.manifest.clone();
+        let dur = meta.duration.max(4.0);
+        let dest_track = pick_unobstructed_track(&mut next, track_id, self.playhead_sec, dur, false);
         let id = format!("clip-img-{}", uuid::Uuid::new_v4().simple());
         let mut clip = Clip::new(
             id.clone(),
-            track_id.to_string(),
+            dest_track,
             TrackKind::Video,
             meta.file_name.clone(),
             self.playhead_sec,
-            meta.duration.max(4.0),
+            dur,
         );
         clip.strip_type = Some(anakot_core::StripType::Image);
         clip.source_path = Some(meta.relative_path.clone());
@@ -2398,6 +2442,13 @@ impl EditorState {
                 .map(|t| t.id.clone())
                 .unwrap_or_else(|| "track-v1".to_string()),
         };
+        let target_track = pick_unobstructed_track(
+            &mut next,
+            &target_track,
+            self.playhead_sec,
+            item.duration,
+            false,
+        );
         let id = format!("clip-{}", uuid::Uuid::new_v4().simple());
         let has_video_audio = item.kind == TrackKind::Video
             && (item.has_audio || item.waveform_peaks.as_ref().is_some_and(|p| !p.is_empty()));
@@ -2461,6 +2512,13 @@ impl EditorState {
                 });
                 tid
             };
+            let audio_track_id = pick_unobstructed_track(
+                &mut next,
+                &audio_track_id,
+                self.playhead_sec,
+                item.duration,
+                false,
+            );
             let audio_id = format!("clip-{}", uuid::Uuid::new_v4().simple());
             let mut audio_clip = Clip::new(
                 audio_id,
@@ -2957,6 +3015,68 @@ impl EditorState {
         res.snapped_time
     }
 
+    /// Snap a dragged clip using BOTH its start edge and end edge, picking
+    /// whichever magnetic target is closest within threshold.
+    pub fn snap_clip_range(
+        &mut self,
+        raw_start: f64,
+        duration: f64,
+        exclude_ids: &[String],
+    ) -> f64 {
+        let threshold_sec = (10.0 / self.pixels_per_sec.max(10.0)).clamp(0.03, 0.35);
+        if !self.magnet_snap || !duration.is_finite() || duration <= 0.0 {
+            self.active_snap_guide = None;
+            return raw_start.max(0.0);
+        }
+        let start_res = compute_snap(
+            &self.manifest,
+            &SnapQuery {
+                time_sec: raw_start.max(0.0),
+                threshold_sec,
+                playhead_sec: self.playhead_sec,
+                exclude_clip_ids: exclude_ids.to_vec(),
+                snap_to_grid_fps: Some(self.manifest.fps),
+                enabled: true,
+            },
+        );
+        let end_res = compute_snap(
+            &self.manifest,
+            &SnapQuery {
+                time_sec: (raw_start + duration).max(0.0),
+                threshold_sec,
+                playhead_sec: self.playhead_sec,
+                exclude_clip_ids: exclude_ids.to_vec(),
+                snap_to_grid_fps: Some(self.manifest.fps),
+                enabled: true,
+            },
+        );
+        match (start_res.did_snap, end_res.did_snap) {
+            (true, false) => {
+                self.active_snap_guide = start_res.guide_time;
+                start_res.snapped_time.max(0.0)
+            }
+            (false, true) => {
+                self.active_snap_guide = end_res.guide_time;
+                (end_res.snapped_time - duration).max(0.0)
+            }
+            (true, true) => {
+                let d_start = (start_res.snapped_time - raw_start.max(0.0)).abs();
+                let d_end = (end_res.snapped_time - (raw_start + duration).max(0.0)).abs();
+                if d_end < d_start {
+                    self.active_snap_guide = end_res.guide_time;
+                    (end_res.snapped_time - duration).max(0.0)
+                } else {
+                    self.active_snap_guide = start_res.guide_time;
+                    start_res.snapped_time.max(0.0)
+                }
+            }
+            (false, false) => {
+                self.active_snap_guide = None;
+                raw_start.max(0.0)
+            }
+        }
+    }
+
     /// Helper invoked by timeline drag update.
     /// In `CollisionMode::Block`, smoothly edge-clamps dragged clips flush against
     /// adjacent clips on the same track (zero overlap, never feels frozen/stuck!).
@@ -3082,39 +3202,40 @@ pub fn clamp_move_delta_non_overlapping(
     // Cross-track single-clip landing: if desired placement overlaps a neighbor on `dest_tid`,
     // snap flush to the closest valid edge on `dest_tid`.
     if moving_clips.len() == 1 {
-        if let Some(dest_tid) = target_track {
-            let c = moving_clips[0];
-            if dest_tid != c.track_id {
-                let desired_start = (c.timeline_start + clamped).max(0.0);
-                let desired_end = desired_start + c.duration;
-                let others: Vec<&Clip> = initial
-                    .clips
-                    .iter()
-                    .filter(|o| o.track_id == dest_tid && !moving_set.contains(o.id.as_str()))
-                    .collect();
-                let overlaps = |s: f64, e: f64| -> bool {
-                    others
-                        .iter()
-                        .any(|o| s < o.timeline_end() - 1e-6 && e > o.timeline_start + 1e-6)
-                };
-                if overlaps(desired_start, desired_end) {
-                    let mut best_start: Option<(f64, f64)> = None;
-                    for o in &others {
-                        for cand_s in [o.timeline_end(), (o.timeline_start - c.duration).max(0.0)] {
-                            if cand_s >= 0.0 && !overlaps(cand_s, cand_s + c.duration) {
-                                let dist = (cand_s - desired_start).abs();
-                                if best_start.is_none_or(|(bd, _)| dist < bd) {
-                                    best_start = Some((dist, cand_s));
-                                }
+        let c = moving_clips[0];
+        let dest_tid = target_track.unwrap_or(c.track_id.as_str());
+        let desired_start = (c.timeline_start + clamped).max(0.0);
+        let desired_end = desired_start + c.duration;
+        let others: Vec<&Clip> = initial
+            .clips
+            .iter()
+            .filter(|o| o.track_id == dest_tid && !moving_set.contains(o.id.as_str()))
+            .collect();
+        let overlaps = |s: f64, e: f64| -> bool {
+            others
+                .iter()
+                .any(|o| s < o.timeline_end() - 1e-6 && e > o.timeline_start + 1e-6)
+        };
+        let started_overlapping = dest_tid == c.track_id && overlaps(c.timeline_start, c.timeline_end());
+
+        if dest_tid != c.track_id || started_overlapping {
+            if overlaps(desired_start, desired_end) {
+                let mut best_start: Option<(f64, f64)> = None;
+                for o in &others {
+                    for cand_s in [o.timeline_end(), (o.timeline_start - c.duration).max(0.0)] {
+                        if cand_s >= 0.0 && !overlaps(cand_s, cand_s + c.duration) {
+                            let dist = (cand_s - desired_start).abs();
+                            if best_start.is_none_or(|(bd, _)| dist < bd) {
+                                best_start = Some((dist, cand_s));
                             }
                         }
                     }
-                    if let Some((_, snap_s)) = best_start {
-                        return snap_s - c.timeline_start;
-                    }
                 }
-                return clamped;
+                if let Some((_, snap_s)) = best_start {
+                    return snap_s - c.timeline_start;
+                }
             }
+            return clamped;
         }
     }
 
@@ -3180,6 +3301,105 @@ pub fn clamp_trim_target_non_overlapping(
             target_time.clamp(min_t, max_t.max(min_t))
         }
     }
+}
+
+/// Choose an unlocked track without any clip overlapping `[start, start + duration)`.
+/// Prefers `preferred_track_id`, then other compatible tracks (Video/Caption when
+/// `allow_caption_and_video` is true, otherwise same `TrackKind`), and finally
+/// allocates a fresh overflow track (`V3`, `V4`, `A2`, ...) if all are occupied.
+pub fn pick_unobstructed_track(
+    manifest: &mut ProjectManifest,
+    preferred_track_id: &str,
+    start: f64,
+    duration: f64,
+    allow_caption_and_video: bool,
+) -> String {
+    let end = start + duration.max(0.05);
+    let has_overlap = |m: &ProjectManifest, tid: &str| -> bool {
+        m.clips.iter().any(|c| {
+            c.track_id == tid
+                && start < c.timeline_end() - 1e-6
+                && end > c.timeline_start + 1e-6
+        })
+    };
+
+    let preferred_kind = manifest
+        .tracks
+        .iter()
+        .find(|t| t.id == preferred_track_id)
+        .map(|t| t.kind)
+        .unwrap_or(TrackKind::Video);
+
+    if manifest
+        .tracks
+        .iter()
+        .any(|t| t.id == preferred_track_id && !t.locked)
+        && !has_overlap(manifest, preferred_track_id)
+    {
+        return preferred_track_id.to_string();
+    }
+
+    let is_compatible = |kind: TrackKind| -> bool {
+        if allow_caption_and_video {
+            matches!(kind, TrackKind::Video | TrackKind::Caption)
+        } else {
+            kind == preferred_kind
+        }
+    };
+
+    // Prefer higher-channel (smaller `order`) unlocked compatible tracks with room.
+    let mut candidates: Vec<(i32, String)> = manifest
+        .tracks
+        .iter()
+        .filter(|t| !t.locked && is_compatible(t.kind) && t.id != preferred_track_id)
+        .map(|t| (t.order, t.id.clone()))
+        .collect();
+    candidates.sort_by_key(|(order, _)| *order);
+    for (_, tid) in candidates {
+        if !has_overlap(manifest, &tid) {
+            return tid;
+        }
+    }
+
+    // All compatible unlocked tracks are occupied at the playhead: create a fresh overflow track.
+    let new_kind = if allow_caption_and_video && preferred_kind == TrackKind::Audio {
+        TrackKind::Caption
+    } else {
+        preferred_kind
+    };
+    let prefix = match new_kind {
+        TrackKind::Video => "V",
+        TrackKind::Audio => "A",
+        TrackKind::Caption => "T",
+        TrackKind::Comment => "C",
+    };
+    let existing_ids: HashSet<String> = manifest.tracks.iter().map(|t| t.id.clone()).collect();
+    let existing_names: HashSet<String> = manifest.tracks.iter().map(|t| t.name.clone()).collect();
+    let mut idx = manifest.tracks.iter().filter(|t| t.kind == new_kind).count() + 1;
+    let (track_id, track_name) = loop {
+        let cand_id = format!("track-{}-{idx}", prefix.to_ascii_lowercase());
+        let cand_name = format!("{prefix}{idx}");
+        if !existing_ids.contains(&cand_id) && !existing_names.contains(&cand_name) {
+            break (cand_id, cand_name);
+        }
+        idx += 1;
+    };
+    let order = if new_kind == TrackKind::Audio {
+        manifest.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1
+    } else {
+        manifest.tracks.iter().map(|t| t.order).min().unwrap_or(0) - 1
+    };
+    manifest.tracks.push(Track {
+        id: track_id.clone(),
+        kind: new_kind,
+        name: track_name,
+        muted: false,
+        hidden: false,
+        locked: false,
+        order,
+        channel: None,
+    });
+    track_id
 }
 
 fn run_non_blocking_file_dialog(

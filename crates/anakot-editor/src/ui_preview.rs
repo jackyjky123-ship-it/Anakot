@@ -8,8 +8,8 @@
 
 use crate::state::{ActiveDrag, EditorState, StageMediaStatus, StageObjectSelection};
 use anakot_core::{
-    evaluate_clip_property_at, evaluate_scene, CollisionMode, EvaluatedPrimitiveKind,
-    TextAlign as CoreTextAlign, TimelineTool,
+    channel_of_track, evaluate_clip_property_at, evaluate_scene, CollisionMode, EasingType,
+    EvaluatedPrimitiveKind, TextAlign as CoreTextAlign, TextValign as CoreTextValign, TimelineTool,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
@@ -53,8 +53,10 @@ pub fn render_preview_chrome(
         );
     }
 
+    // Pointer (V) direct stage drag for text, media, and motion clips.
+    handle_stage_pointer_move(state, layout.preview_stage, text, input);
     // Object-selection drag interaction directly on the preview stage.
-    handle_stage_object_selection(state, layout.preview_stage, hits, input);
+    handle_stage_object_selection(state, layout.preview_stage, text, hits, input);
     // Ruler & Measure drag interaction when Ruler mode is active.
     handle_stage_ruler_measure(state, layout.preview_stage, overlay, text, input);
 
@@ -181,6 +183,8 @@ fn render_tool_rail(
     if resp3.clicked {
         state.active_tool = TimelineTool::Pointer;
         state.select_object_mode = false;
+        state.show_ruler = false;
+        state.ruler_measure = None;
     }
     y += btn_s + gap;
 
@@ -207,6 +211,8 @@ fn render_tool_rail(
         state.select_object_mode = !state.select_object_mode;
         if state.select_object_mode {
             state.active_tool = TimelineTool::Pointer;
+            state.show_ruler = false;
+            state.ruler_measure = None;
             state.show_toast("Select Object — drag a region over the preview");
         }
     }
@@ -234,6 +240,8 @@ fn render_tool_rail(
     if resp4.clicked {
         state.active_tool = TimelineTool::Cut;
         state.select_object_mode = false;
+        state.show_ruler = false;
+        state.ruler_measure = None;
     }
     y += btn_s + gap + 2.0;
 
@@ -390,17 +398,28 @@ fn render_preview_rail(
     );
     y += 28.0;
 
-    // 3. Playback speed button (cycles x0.5 -> x1 -> x2)
+    // 3. Playback speed button (cycles x0.5 -> x1 -> x2; highlighted when non-1x)
     let speed_r = UiRect::new(bx, y, btn_w, 26.0);
     hits.register("preview:speed", speed_r, 8);
     let speed_hov = speed_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    ui.push_rounded_rect(
-        speed_r,
-        if speed_hov { BG_INPUT } else { [0.0; 4] },
-        RADIUS_CONTROL,
-        if speed_hov { BORDER } else { [0.0; 4] },
-        if speed_hov { 1.0 } else { 0.0 },
-    );
+    let non_normal = (state.playback_speed - 1.0).abs() >= 0.05;
+    let (speed_bg, speed_border, speed_bw, speed_fg) = if non_normal {
+        (
+            if speed_hov { BG_INPUT } else { ACCENT_SOFT },
+            ACCENT_MAUVE,
+            1.0,
+            if speed_hov {
+                TEXT_PRIMARY
+            } else {
+                ACCENT_LAVENDER
+            },
+        )
+    } else if speed_hov {
+        (BG_INPUT, BORDER, 1.0, TEXT_PRIMARY)
+    } else {
+        ([0.0; 4], [0.0; 4], 0.0, TEXT_SECONDARY)
+    };
+    ui.push_rounded_rect(speed_r, speed_bg, RADIUS_CONTROL, speed_border, speed_bw);
     let speed_label = if (state.playback_speed - 0.5).abs() < 0.05 {
         "x0.5"
     } else if (state.playback_speed - 2.0).abs() < 0.05 {
@@ -412,8 +431,7 @@ fn render_preview_rail(
         ui,
         speed_r,
         speed_label,
-        TextStyle::mono(11.0, if speed_hov { TEXT_PRIMARY } else { TEXT_SECONDARY })
-            .with_align(TextAlign::Center),
+        TextStyle::mono(11.0, speed_fg).with_align(TextAlign::Center),
     );
     if speed_hov && input.mouse_pressed {
         state.playback_speed = if (state.playback_speed - 1.0).abs() < 0.05 {
@@ -521,11 +539,332 @@ fn render_preview_rail(
 }
 
 
+struct TextClipStageLayout {
+    box_r: UiRect,
+    hit_r: UiRect,
+    style: TextStyle,
+    clip_op: f32,
+    local_t: f64,
+    is_locked: bool,
+}
+
+fn is_clip_or_track_locked(state: &EditorState, clip: &anakot_core::Clip) -> bool {
+    clip.locked == Some(true)
+        || state
+            .manifest
+            .tracks
+            .iter()
+            .find(|tr| tr.id == clip.track_id)
+            .is_some_and(|tr| tr.locked)
+}
+
+fn eval_clip_scale_xy(clip: &anakot_core::Clip, local_t: f64) -> (f32, f32) {
+    let base_scale = evaluate_clip_property_at(clip, "transform.scale", local_t)
+        .unwrap_or(clip.transform.scale);
+    let sx = evaluate_clip_property_at(clip, "transform.scaleX", local_t)
+        .or_else(|| evaluate_clip_property_at(clip, "transform.scale_x", local_t))
+        .or(clip.transform.scale_x)
+        .unwrap_or(base_scale) as f32;
+    let sy = evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+        .or_else(|| evaluate_clip_property_at(clip, "transform.scale_y", local_t))
+        .or(clip.transform.scale_y)
+        .unwrap_or(base_scale) as f32;
+    (sx.max(0.05), sy.max(0.05))
+}
+
+fn compute_text_clip_stage_layout(
+    state: &EditorState,
+    clip: &anakot_core::Clip,
+    stage: UiRect,
+    text: &mut TextRenderer,
+) -> Option<TextClipStageLayout> {
+    let txt = clip.text.as_ref()?;
+    if txt.text.trim().is_empty() || clip.muted == Some(true) {
+        return None;
+    }
+    let t = state.playhead_sec;
+    if t < clip.timeline_start || t > clip.timeline_end() {
+        return None;
+    }
+    let track_visible = state
+        .manifest
+        .tracks
+        .iter()
+        .find(|tr| tr.id == clip.track_id)
+        .is_none_or(|tr| !tr.hidden && !tr.muted);
+    if !track_visible {
+        return None;
+    }
+    let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
+    let base_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+        .unwrap_or(clip.transform.opacity) as f32;
+    let (trans_alpha, trans_dx, trans_dy) = match EditorState::compute_clip_transition(clip, local_t) {
+        None => (1.0_f32, 0.0_f32, 0.0_f32),
+        Some(tr) => tr
+            .preset
+            .evaluate_overlay_transform(tr.progress, stage.w, stage.h),
+    };
+    let clip_op = (base_op * trans_alpha).clamp(0.0, 1.0);
+    if clip_op <= 0.01 {
+        return None;
+    }
+
+    let sx_stage = stage.w / state.manifest.width.max(1) as f32;
+    let sy_stage = stage.h / state.manifest.height.max(1) as f32;
+    let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
+        .unwrap_or(clip.transform.x) as f32)
+        * sx_stage
+        + trans_dx;
+    let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
+        .unwrap_or(clip.transform.y) as f32)
+        * sy_stage
+        + trans_dy;
+    let (_, scale_y) = eval_clip_scale_xy(clip, local_t);
+    let scaled_fs = (txt.size as f32 * sy_stage * scale_y).clamp(11.0, 140.0);
+    let scaled_lh = (scaled_fs * state.text_line_height.clamp(0.8, 2.4)).max(scaled_fs + 2.0);
+    let ui_align = match txt.align {
+        CoreTextAlign::Left => TextAlign::Left,
+        CoreTextAlign::Center => TextAlign::Center,
+        CoreTextAlign::Right => TextAlign::Right,
+    };
+    let is_mono = txt
+        .font_family
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("monospace"));
+    let is_bold = txt.bold.unwrap_or(true);
+    let mut fg = parse_hex_rgba(&txt.color, TEXT_PRIMARY);
+    fg[3] *= clip_op;
+
+    let y_frac = match txt.valign {
+        Some(CoreTextValign::Top) => 0.08,
+        Some(CoreTextValign::Middle) => 0.42,
+        Some(CoreTextValign::Bottom) | None => 0.72,
+    };
+    let box_w = (stage.w * 0.84).max(40.0);
+    let box_h = (stage.h * 0.24).max(scaled_lh + 8.0);
+    let box_r = UiRect::new(
+        stage.x + stage.w * 0.08 + dx,
+        stage.y + stage.h * y_frac + dy,
+        box_w,
+        box_h,
+    );
+    let style = TextStyle {
+        font_size: scaled_fs,
+        line_height: scaled_lh,
+        color: fg,
+        bold: is_bold,
+        monospace: is_mono,
+        align: ui_align,
+    };
+
+    // Tight interactive hit-box aligned to the rendered text lines so clicking
+    // anywhere on the text grabs it accurately.
+    let mut max_line_w = 0.0_f32;
+    for line in txt.text.split('\n') {
+        let (lw, _) = text.measure_line(line, style);
+        max_line_w = max_line_w.max(lw);
+    }
+    let hit_w = (max_line_w + 24.0).clamp(72.0_f32.min(box_w), box_w);
+    let measured_h = text.measure_wrapped_height(&txt.text, box_w, style);
+    let hit_h = (measured_h + 18.0).clamp(32.0, box_h.max(40.0));
+    let hit_x = match txt.align {
+        CoreTextAlign::Left => box_r.x - 6.0,
+        CoreTextAlign::Center => box_r.x + (box_r.w - hit_w) * 0.5,
+        CoreTextAlign::Right => box_r.x + box_r.w - hit_w + 6.0,
+    };
+    let hit_r = UiRect::new(hit_x, box_r.y - 6.0, hit_w, hit_h);
+
+    Some(TextClipStageLayout {
+        box_r,
+        hit_r,
+        style,
+        clip_op,
+        local_t,
+        is_locked: is_clip_or_track_locked(state, clip),
+    })
+}
+
+fn upsert_keyframe_at_time(
+    clip: &mut anakot_core::Clip,
+    path: &str,
+    local_t: f64,
+    value: f64,
+) {
+    let clamped_t = local_t.clamp(0.0, clip.duration.max(0.0));
+    if let Some(list) = clip.keyframes.as_mut().and_then(|m| m.get_mut(path)) {
+        if !list.is_empty() {
+            const EPS_TIME: f64 = 0.005;
+            if let Some(existing) = list.iter_mut().find(|k| (k.time - clamped_t).abs() <= EPS_TIME) {
+                existing.value = value;
+            } else {
+                let id = format!("kf-{path}-{}", uuid::Uuid::new_v4().simple());
+                list.push(anakot_core::Keyframe {
+                    id,
+                    time: clamped_t,
+                    value,
+                    easing: EasingType::EaseInOut,
+                });
+                list.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+        }
+    }
+}
+
+/// Handle direct Pointer (`V`) click-and-drag positioning on the preview stage
+/// for text layers, media clips, and MotionScenes.
+fn handle_stage_pointer_move(
+    state: &mut EditorState,
+    stage: UiRect,
+    text: &mut TextRenderer,
+    input: &InputState,
+) {
+    if stage.w <= 2.0 || stage.h <= 2.0 {
+        return;
+    }
+
+    // Update an active stage clip drag even if cursor leaves the stage slightly.
+    if let Some(ActiveDrag::MoveStageClip {
+        clip_id,
+        start_mouse,
+        initial_x,
+        initial_y,
+        local_t,
+        ..
+    }) = state.active_drag.clone()
+    {
+        if input.mouse_down {
+            let proj_w = state.manifest.width.max(1) as f64;
+            let proj_h = state.manifest.height.max(1) as f64;
+            let dx_proj = (input.mouse_pos[0] - start_mouse[0]) as f64 * (proj_w / stage.w as f64);
+            let dy_proj = (input.mouse_pos[1] - start_mouse[1]) as f64 * (proj_h / stage.h as f64);
+            let next_x = (initial_x + dx_proj).clamp(-proj_w * 1.5, proj_w * 1.5);
+            let next_y = (initial_y + dy_proj).clamp(-proj_h * 1.5, proj_h * 1.5);
+            if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip_id) {
+                c.transform.x = next_x;
+                c.transform.y = next_y;
+                upsert_keyframe_at_time(c, "transform.x", local_t, next_x);
+                upsert_keyframe_at_time(c, "transform.y", local_t, next_y);
+            }
+        }
+        return;
+    }
+
+    if state.active_tool != TimelineTool::Pointer
+        || state.select_object_mode
+        || state.show_ruler
+        || state.welcome_active
+        || !input.mouse_pressed
+        || state.active_drag.is_some()
+        || !stage.contains(input.mouse_pos[0], input.mouse_pos[1])
+    {
+        return;
+    }
+
+    let mx = input.mouse_pos[0];
+    let my = input.mouse_pos[1];
+
+    // 1. Hit-test visible unlocked text clips (currently selected first, then highest channel).
+    let primary_id = state.selected_clip_ids.first().cloned();
+    let mut text_hits: Vec<(bool, i32, String, f64, f64, f64)> = Vec::new();
+    for clip in &state.manifest.clips {
+        let Some(layout) = compute_text_clip_stage_layout(state, clip, stage, text) else {
+            continue;
+        };
+        if layout.is_locked || !layout.hit_r.contains(mx, my) {
+            continue;
+        }
+        let ch = state
+            .manifest
+            .tracks
+            .iter()
+            .find(|tr| tr.id == clip.track_id)
+            .map(|tr| channel_of_track(tr, &state.manifest.tracks))
+            .unwrap_or(1);
+        let init_x = evaluate_clip_property_at(clip, "transform.x", layout.local_t)
+            .unwrap_or(clip.transform.x);
+        let init_y = evaluate_clip_property_at(clip, "transform.y", layout.local_t)
+            .unwrap_or(clip.transform.y);
+        let is_selected = primary_id.as_deref() == Some(clip.id.as_str());
+        text_hits.push((is_selected, ch, clip.id.clone(), init_x, init_y, layout.local_t));
+    }
+    text_hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    if let Some((_, _, clip_id, init_x, init_y, local_t)) = text_hits.pop() {
+        if primary_id.as_deref() != Some(clip_id.as_str()) {
+            state.select_single_clip(Some(clip_id.clone()));
+        }
+        state.active_drag = Some(ActiveDrag::MoveStageClip {
+            clip_id,
+            start_mouse: input.mouse_pos,
+            initial_x: init_x,
+            initial_y: init_y,
+            local_t,
+            initial_manifest: state.manifest.clone(),
+        });
+        return;
+    }
+
+    // 2. Fallback: allow dragging the active unlocked MotionScene or Media visual clip on stage.
+    let active_target = state
+        .active_stage_scene()
+        .map(|(clip, _, local_t, _, _)| (clip.id.clone(), local_t))
+        .or_else(|| {
+            let t = state.playhead_sec;
+            state
+                .manifest
+                .clips
+                .iter()
+                .filter(|c| {
+                    c.kind == anakot_core::TrackKind::Video
+                        && c.muted != Some(true)
+                        && c.text.is_none()
+                        && t >= c.timeline_start
+                        && t <= c.timeline_end()
+                        && c.source_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+                })
+                .filter_map(|c| {
+                    let tr = state.manifest.tracks.iter().find(|tr| tr.id == c.track_id)?;
+                    if tr.hidden || tr.muted {
+                        return None;
+                    }
+                    let ch = channel_of_track(tr, &state.manifest.tracks);
+                    Some((ch, c.id.clone(), (t - c.timeline_start).clamp(0.0, c.duration)))
+                })
+                .max_by_key(|(ch, _, _)| *ch)
+                .map(|(_, id, lt)| (id, lt))
+        });
+
+    if let Some((clip_id, local_t)) = active_target {
+        let Some(clip) = state.manifest.clips.iter().find(|c| c.id == clip_id) else {
+            return;
+        };
+        if is_clip_or_track_locked(state, clip) {
+            return;
+        }
+        let init_x = evaluate_clip_property_at(clip, "transform.x", local_t)
+            .unwrap_or(clip.transform.x);
+        let init_y = evaluate_clip_property_at(clip, "transform.y", local_t)
+            .unwrap_or(clip.transform.y);
+        if primary_id.as_deref() != Some(clip_id.as_str()) {
+            state.select_single_clip(Some(clip_id.clone()));
+        }
+        state.active_drag = Some(ActiveDrag::MoveStageClip {
+            clip_id,
+            start_mouse: input.mouse_pos,
+            initial_x: init_x,
+            initial_y: init_y,
+            local_t,
+            initial_manifest: state.manifest.clone(),
+        });
+    }
+}
+
 /// Handle click-drag object selection directly on the preview stage while the
 /// Adobe-style Select Object tool is active.
 fn handle_stage_object_selection(
     state: &mut EditorState,
     stage: UiRect,
+    text: &mut TextRenderer,
     _hits: &mut HitMap,
     input: &mut InputState,
 ) {
@@ -554,7 +893,7 @@ fn handle_stage_object_selection(
         let drag_rect = selection_rect_from_drag(origin, input.mouse_pos, stage);
         state.stage_selection_rect = Some(drag_rect);
         if input.mouse_released {
-            finish_stage_object_selection(state, stage, drag_rect);
+            finish_stage_object_selection(state, stage, drag_rect, text);
             if matches!(state.active_drag, Some(ActiveDrag::StageObjectSelect { .. })) {
                 state.active_drag = None;
             }
@@ -585,7 +924,11 @@ fn selection_rect_from_drag(origin: [f32; 2], current: [f32; 2], stage: UiRect) 
 }
 
 /// Build selectable preview-stage objects mapped into screen-space rects.
-fn stage_object_candidates(state: &EditorState, stage: UiRect) -> Vec<(StageObjectSelection, UiRect)> {
+fn stage_object_candidates(
+    state: &EditorState,
+    stage: UiRect,
+    text: &mut TextRenderer,
+) -> Vec<(StageObjectSelection, UiRect)> {
     let mut out = Vec::new();
     if stage.w <= 2.0 || stage.h <= 2.0 {
         return out;
@@ -653,43 +996,11 @@ fn stage_object_candidates(state: &EditorState, stage: UiRect) -> Vec<(StageObje
     }
 
     // Clip-level text overlays (caption/text strips rendered outside MotionScenes).
-    let t = state.playhead_sec;
-    let sy_stage = stage.h / state.manifest.height.max(1) as f32;
-    let sx_stage = stage.w / state.manifest.width.max(1) as f32;
     for clip in &state.manifest.clips {
-        let Some(txt) = &clip.text else {
+        let Some(layout) = compute_text_clip_stage_layout(state, clip, stage, text) else {
             continue;
         };
-        if txt.text.trim().is_empty() || clip.muted == Some(true) || t < clip.timeline_start || t > clip.timeline_end() {
-            continue;
-        }
-        let track_visible = state
-            .manifest
-            .tracks
-            .iter()
-            .find(|tr| tr.id == clip.track_id)
-            .is_none_or(|tr| !tr.hidden && !tr.muted);
-        if !track_visible {
-            continue;
-        }
-        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
-        let clip_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
-            .unwrap_or(clip.transform.opacity) as f32;
-        if clip_op <= 0.01 {
-            continue;
-        }
-        let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
-            .unwrap_or(clip.transform.x) as f32)
-            * sx_stage;
-        let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
-            .unwrap_or(clip.transform.y) as f32)
-            * sy_stage;
-        let screen_rect = UiRect::new(
-            stage.x + stage.w * 0.08 + dx,
-            stage.y + stage.h * 0.72 + dy,
-            stage.w * 0.84,
-            stage.h * 0.24,
-        );
+        let screen_rect = layout.hit_r;
         let norm_bounds = [
             ((screen_rect.x - stage.x) / stage.w).clamp(0.0, 1.0),
             ((screen_rect.y - stage.y) / stage.h).clamp(0.0, 1.0),
@@ -711,25 +1022,38 @@ fn stage_object_candidates(state: &EditorState, stage: UiRect) -> Vec<(StageObje
     out
 }
 
-fn finish_stage_object_selection(state: &mut EditorState, stage: UiRect, selection_rect: UiRect) {
-    let candidates = stage_object_candidates(state, stage);
-    let mut best: Option<(f32, StageObjectSelection)> = None;
+fn finish_stage_object_selection(
+    state: &mut EditorState,
+    stage: UiRect,
+    selection_rect: UiRect,
+    text: &mut TextRenderer,
+) {
+    let candidates = stage_object_candidates(state, stage, text);
+    let mut best: Option<(bool, f32, f32, StageObjectSelection)> = None;
     for (candidate, screen_rect) in candidates {
         let inter = screen_rect.intersect(selection_rect);
         let area = inter.w.max(0.0) * inter.h.max(0.0);
         if area <= 0.01 {
             continue;
         }
+        let cand_area = (screen_rect.w * screen_rect.h).max(1.0);
+        let coverage = area / cand_area;
+        let is_foreground = candidate.norm_bounds[2] * candidate.norm_bounds[3] < 0.85;
         let replace = match &best {
             None => true,
-            Some((best_area, _)) => area >= *best_area - 1e-4,
+            Some((best_fg, best_cov, best_area, _)) => {
+                (is_foreground && !best_fg)
+                    || (is_foreground == *best_fg
+                        && (coverage > *best_cov + 1e-4
+                            || ((coverage - *best_cov).abs() <= 1e-4 && area >= *best_area - 1e-4)))
+            }
         };
         if replace {
-            best = Some((area, candidate));
+            best = Some((is_foreground, coverage, area, candidate));
         }
     }
     match best {
-        Some((_, selection)) => {
+        Some((_, _, _, selection)) => {
             state.select_stage_object(selection);
         }
         None => {
@@ -1061,73 +1385,45 @@ pub fn render_preview_stage_overlay(
         }
     }
 
-    // Render all visible clip-level `TextStripData` overlays at playhead (works both over
-    // MotionScenes AND standalone caption/text clips when no MotionScene is active).
-    let t = state.playhead_sec;
+    // Render all visible clip-level `TextStripData` overlays at playhead sorted bottom-to-top
+    // by sequencer channel (works both over MotionScenes AND standalone caption/text clips).
     let sy_stage = stage.h / state.manifest.height.max(1) as f32;
     let sx_stage = stage.w / state.manifest.width.max(1) as f32;
-    for clip in &state.manifest.clips {
+    let primary_sel_id = state.selected_clip_ids.first().map(String::as_str);
+    let mut text_clips: Vec<(i32, &anakot_core::Clip)> = state
+        .manifest
+        .clips
+        .iter()
+        .filter(|c| c.text.is_some())
+        .map(|c| {
+            let ch = state
+                .manifest
+                .tracks
+                .iter()
+                .find(|tr| tr.id == c.track_id)
+                .map(|tr| channel_of_track(tr, &state.manifest.tracks))
+                .unwrap_or(1);
+            (ch, c)
+        })
+        .collect();
+    text_clips.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.timeline_start.total_cmp(&b.1.timeline_start))
+            .then_with(|| a.1.id.cmp(&b.1.id))
+    });
+
+    let mut selected_text_bounds: Option<(UiRect, f64, f64)> = None;
+    for (_, clip) in text_clips {
         let Some(txt) = &clip.text else {
             continue;
         };
-        if txt.text.trim().is_empty()
-            || clip.muted == Some(true)
-            || t < clip.timeline_start
-            || t > clip.timeline_end()
-        {
+        let Some(tlayout) = compute_text_clip_stage_layout(state, clip, stage, text) else {
             continue;
-        }
-        let track_visible = state
-            .manifest
-            .tracks
-            .iter()
-            .find(|tr| tr.id == clip.track_id)
-            .is_none_or(|tr| !tr.hidden && !tr.muted);
-        if !track_visible {
-            continue;
-        }
+        };
         drew_stage_content = true;
-        let local_t = (t - clip.timeline_start).clamp(0.0, clip.duration);
-        let clip_op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
-            .unwrap_or(clip.transform.opacity) as f32;
-        if clip_op <= 0.01 {
-            continue;
-        }
-        let dx = (evaluate_clip_property_at(clip, "transform.x", local_t)
-            .unwrap_or(clip.transform.x) as f32)
-            * sx_stage;
-        let dy = (evaluate_clip_property_at(clip, "transform.y", local_t)
-            .unwrap_or(clip.transform.y) as f32)
-            * sy_stage;
-        let scaled_fs = (txt.size as f32 * sy_stage).clamp(11.0, 96.0);
-        let scaled_lh = (scaled_fs * state.text_line_height.clamp(0.8, 2.4)).max(scaled_fs + 2.0);
-        let ui_align = match txt.align {
-            CoreTextAlign::Left => TextAlign::Left,
-            CoreTextAlign::Center => TextAlign::Center,
-            CoreTextAlign::Right => TextAlign::Right,
-        };
-        let is_mono = txt
-            .font_family
-            .as_deref()
-            .is_some_and(|f| f.eq_ignore_ascii_case("monospace"));
-        let is_bold = txt.bold.unwrap_or(true);
-        let mut fg = parse_hex_rgba(&txt.color, TEXT_PRIMARY);
-        fg[3] *= clip_op;
-
-        let box_r = UiRect::new(
-            stage.x + stage.w * 0.08 + dx,
-            stage.y + stage.h * 0.72 + dy,
-            stage.w * 0.84,
-            stage.h * 0.24,
-        );
-        let style = TextStyle {
-            font_size: scaled_fs,
-            line_height: scaled_lh,
-            color: fg,
-            bold: is_bold,
-            monospace: is_mono,
-            align: ui_align,
-        };
+        let box_r = tlayout.box_r;
+        let style = tlayout.style;
+        let clip_op = tlayout.clip_op;
 
         // Optional background box behind text
         if txt.box_enabled.unwrap_or(false) {
@@ -1184,6 +1480,60 @@ pub fn render_preview_stage_overlay(
         }
 
         text.draw_stage_text(overlay, box_r, &txt.text, style);
+
+        if primary_sel_id == Some(clip.id.as_str()) {
+            let px = evaluate_clip_property_at(clip, "transform.x", tlayout.local_t)
+                .unwrap_or(clip.transform.x);
+            let py = evaluate_clip_property_at(clip, "transform.y", tlayout.local_t)
+                .unwrap_or(clip.transform.y);
+            selected_text_bounds = Some((tlayout.hit_r, px, py));
+        }
+    }
+
+    // Draw interactive move frame around selected text layer in Pointer (V) mode.
+    if state.active_tool == TimelineTool::Pointer
+        && !state.select_object_mode
+        && !state.show_ruler
+    {
+        if let Some((hr, px, py)) = selected_text_bounds {
+            overlay.push_rounded_rect(
+                hr,
+                [0.0; 4],
+                4.0,
+                theme::with_alpha(ACCENT_LAVENDER, 0.85),
+                1.25,
+            );
+            for (cx, cy) in [
+                (hr.x, hr.y),
+                (hr.x + hr.w, hr.y),
+                (hr.x, hr.y + hr.h),
+                (hr.x + hr.w, hr.y + hr.h),
+            ] {
+                overlay.push_circle(cx, cy, 3.5, ACCENT_LAVENDER, theme::hex(0x11111b), 1.0);
+            }
+            if matches!(state.active_drag, Some(ActiveDrag::MoveStageClip { .. })) {
+                let badge_txt = format!("X: {px:.0} px · Y: {py:.0} px");
+                let bstyle = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+                let (tw, _) = text.measure_line(&badge_txt, bstyle);
+                let bw = (tw + 14.0).clamp(96.0, (stage.w - 16.0).max(96.0));
+                let by = if hr.y - 24.0 >= stage.y + 4.0 {
+                    hr.y - 24.0
+                } else {
+                    (hr.y + hr.h + 4.0).min(stage.y + stage.h - 24.0)
+                };
+                let bx = (hr.x + (hr.w - bw) * 0.5)
+                    .clamp(stage.x + 4.0, (stage.x + stage.w - bw - 4.0).max(stage.x + 4.0));
+                let br = UiRect::new(bx, by, bw, 20.0);
+                overlay.push_rounded_rect(
+                    br,
+                    theme::hex_alpha(0x11111b, 0.92),
+                    5.0,
+                    ACCENT_MAUVE,
+                    1.0,
+                );
+                text.draw_label(overlay, br, &badge_txt, bstyle);
+            }
+        }
     }
 
     match &state.stage_media_status {

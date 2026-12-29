@@ -809,19 +809,52 @@ impl StageCompositor {
     }
 
     /// Evaluate and render a [`MotionScene`] into `target` with full 29-preset
-    /// [`ActiveTransitionPreset`] support and live GPU [`VisualModifier`] post-processing.
+    /// [`ActiveTransitionPreset`] support, clip-level transform (`offset_xy`,
+    /// `scale_xy`, `opacity`), and live GPU [`VisualModifier`] post-processing.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_scene_with_preset_and_modifiers(
+    pub fn render_scene_with_transform_preset_and_modifiers(
         &mut self,
         ctx: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         target: &OffscreenTarget,
         scene: &MotionScene,
         time_sec: f64,
+        offset_xy: [f32; 2],
+        scale_xy: [f32; 2],
+        opacity: f32,
         transition: Option<ActiveTransitionPreset>,
         modifiers: &[VisualModifier],
+        clear_background: bool,
     ) {
         let safe_time_sec = if time_sec.is_finite() { time_sec } else { 0.0 };
+        let mut frame = evaluate_scene(scene, safe_time_sec);
+        let safe_op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let has_offset = offset_xy[0].abs() > 1e-4 || offset_xy[1].abs() > 1e-4;
+        let has_scale = (scale_xy[0] - 1.0).abs() > 1e-4 || (scale_xy[1] - 1.0).abs() > 1e-4;
+        if has_offset || has_scale || (safe_op - 1.0).abs() > 1e-4 {
+            let cx = frame.width.max(1) as f32 * 0.5;
+            let cy = frame.height.max(1) as f32 * 0.5;
+            for prim in &mut frame.primitives {
+                if has_scale {
+                    let px = prim.bounds[0] + prim.bounds[2] * prim.anchor[0];
+                    let py = prim.bounds[1] + prim.bounds[3] * prim.anchor[1];
+                    let nx = cx + (px - cx) * scale_xy[0];
+                    let ny = cy + (py - cy) * scale_xy[1];
+                    prim.bounds[0] = nx - prim.bounds[2] * prim.anchor[0];
+                    prim.bounds[1] = ny - prim.bounds[3] * prim.anchor[1];
+                    prim.scale[0] *= scale_xy[0];
+                    prim.scale[1] *= scale_xy[1];
+                }
+                prim.bounds[0] += offset_xy[0];
+                prim.bounds[1] += offset_xy[1];
+                prim.opacity *= safe_op;
+            }
+        }
+
         let mut combined_mods: Vec<VisualModifier> = modifiers
             .iter()
             .filter(|m| m.enabled)
@@ -849,7 +882,15 @@ impl StageCompositor {
         });
 
         if combined_mods.is_empty() {
-            self.render_scene(ctx, encoder, &target.view, scene, safe_time_sec, legacy_tr);
+            self.render_evaluated_frame_in_viewport(
+                ctx,
+                encoder,
+                &target.view,
+                &frame,
+                legacy_tr,
+                None,
+                clear_background,
+            );
             return;
         }
 
@@ -864,7 +905,15 @@ impl StageCompositor {
         }
 
         let scratch = self.scratch_target.take().unwrap();
-        self.render_scene(ctx, encoder, &scratch.view, scene, safe_time_sec, legacy_tr);
+        self.render_evaluated_frame_in_viewport(
+            ctx,
+            encoder,
+            &scratch.view,
+            &frame,
+            legacy_tr,
+            None,
+            true,
+        );
         self.modifier_pipeline.apply(
             ctx,
             encoder,
@@ -876,6 +925,34 @@ impl StageCompositor {
             safe_time_sec as f32,
         );
         self.scratch_target = Some(scratch);
+    }
+
+    /// Evaluate and render a [`MotionScene`] into `target` with full 29-preset
+    /// [`ActiveTransitionPreset`] support and live GPU [`VisualModifier`] post-processing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_scene_with_preset_and_modifiers(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &OffscreenTarget,
+        scene: &MotionScene,
+        time_sec: f64,
+        transition: Option<ActiveTransitionPreset>,
+        modifiers: &[VisualModifier],
+    ) {
+        self.render_scene_with_transform_preset_and_modifiers(
+            ctx,
+            encoder,
+            target,
+            scene,
+            time_sec,
+            [0.0, 0.0],
+            [1.0, 1.0],
+            1.0,
+            transition,
+            modifiers,
+            true,
+        );
     }
 
     /// Headlessly render a [`MotionScene`] frame to tightly-packed RGBA8 bytes

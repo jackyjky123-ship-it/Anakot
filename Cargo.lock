@@ -101,8 +101,10 @@ dependencies = [
  "anakot-core",
  "anakot-gpu",
  "anakot-media",
+ "anakot-ui",
  "tempfile",
  "thiserror 2.0.24",
+ "wgpu",
 ]
 
 [[package]]

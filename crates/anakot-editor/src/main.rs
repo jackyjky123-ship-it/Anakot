@@ -40,6 +40,7 @@ struct CliArgs {
     demo_media_folders: bool,
     demo_settings: bool,
     demo_mcp: bool,
+    demo_shortcuts: bool,
     welcome: bool,
 }
 
@@ -79,6 +80,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_media_folders: false,
         demo_settings: false,
         demo_mcp: false,
+        demo_shortcuts: false,
         welcome: false,
     };
 
@@ -122,6 +124,9 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-mcp" => {
                 cli.demo_mcp = true;
             }
+            "--demo-shortcuts" => {
+                cli.demo_shortcuts = true;
+            }
             "--welcome" => {
                 cli.welcome = true;
             }
@@ -131,7 +136,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--welcome] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp]\n\
+                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp] [--demo-shortcuts]\n\
                        anakot --mcp [--project <dir>]\n\
                        anakot --mcp-install <antigravity|claude|codex|opencode|all>\n\
                        anakot --mcp-status\n\
@@ -231,6 +236,10 @@ fn main() {
 
     if cli.demo_mcp {
         state.open_mcp_modal();
+    }
+
+    if cli.demo_shortcuts {
+        state.open_shortcuts_modal();
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -2286,5 +2295,206 @@ mod tests {
         let mut small_in = InputState::new();
         small_r.render_frame(&ctx, &small.view, &mut state, &mut small_in, 960.0, 600.0, 1.0);
         assert!(small_r.hits.rect_of("modal:mcp_card").is_some());
+    }
+
+    #[test]
+    fn add_text_and_v_move_tool_moves_text_on_stage_with_undo_redo_and_keyframes() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.playhead_sec = 1.0;
+
+        // 1. Add a text layer on track-v2 while clip-scene-1 ALREADY occupies t=1.0s on track-v2!
+        // It must auto-place on an unobstructed track (no overlap on track-v2).
+        state.add_text_layer_on_track("track-v2");
+        let txt_id = state.primary_selected_clip().unwrap().id.clone();
+        let txt_track = state.primary_selected_clip().unwrap().track_id.clone();
+        assert_ne!(
+            txt_track, "track-v2",
+            "adding text over an occupied track must pick an unobstructed track or overflow track"
+        );
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Text);
+
+        // 2. Activate Pointer (V) tool (clearing any ruler or select-object mode).
+        state.show_ruler = true;
+        state.select_object_mode = true;
+        let mut key_v = InputState::new();
+        key_v.keys_pressed.push(anakot_ui::KeyAction::Character("v".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut key_v);
+        assert_eq!(state.active_tool, anakot_core::TimelineTool::Pointer);
+        assert!(!state.show_ruler);
+        assert!(!state.select_object_mode);
+
+        // 3. Render one frame to get stage rect; text has valign=Middle -> y_frac=0.42, centered X.
+        let mut warm = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let stage = layout.preview_stage;
+        let start_x = stage.x + stage.w * 0.5;
+        let start_y = stage.y + stage.h * 0.45;
+
+        // Press on the text layer and drag by (+120, -60) logical px.
+        let mut press = InputState::new();
+        press.mouse_pos = [start_x, start_y];
+        press.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut press, 1440.0, 900.0, 1.0);
+        assert!(
+            matches!(&state.active_drag, Some(state::ActiveDrag::MoveStageClip { clip_id, .. }) if clip_id == &txt_id),
+            "clicking text on preview stage in Pointer (V) mode must grab the text clip itself, got {:?}",
+            state.active_drag
+        );
+
+        let mut drag = InputState::new();
+        drag.mouse_pos = [start_x + 120.0, start_y - 60.0];
+        drag.mouse_down = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut drag, 1440.0, 900.0, 1.0);
+
+        let mut release = InputState::new();
+        release.mouse_pos = drag.mouse_pos;
+        release.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut release, 1440.0, 900.0, 1.0);
+
+        let moved_clip = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        let expected_dx = 120.0 * (state.manifest.width as f64 / stage.w as f64);
+        let expected_dy = -60.0 * (state.manifest.height as f64 / stage.h as f64);
+        assert!(
+            (moved_clip.transform.x - expected_dx).abs() < 2.0,
+            "expected transform.x ~{expected_dx:.1}, got {:.1}",
+            moved_clip.transform.x
+        );
+        assert!(
+            (moved_clip.transform.y - expected_dy).abs() < 2.0,
+            "expected transform.y ~{expected_dy:.1}, got {:.1}",
+            moved_clip.transform.y
+        );
+
+        // 4. Undo restores (0, 0); Redo restores the moved position!
+        state.undo();
+        let undone = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        assert!(undone.transform.x.abs() < 1e-4 && undone.transform.y.abs() < 1e-4);
+        state.redo();
+        let redone = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        assert!((redone.transform.x - expected_dx).abs() < 2.0);
+        assert!((redone.transform.y - expected_dy).abs() < 2.0);
+
+        // 5. Keyframe Position (syncs X & Y), scrub to t=2.5s, drag on stage -> auto-keys BOTH X & Y!
+        state.clip_tab = state::InspectorClipTab::Effect;
+        let mut warm_fx = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_fx, 1440.0, 900.0, 1.0);
+        let sw_pos = renderer
+            .hits
+            .rect_of("inspector:stopwatch:transform.x")
+            .expect("Position stopwatch");
+        let mut click_sw = InputState::new();
+        click_sw.mouse_pos = [sw_pos.x + 8.0, sw_pos.y + 8.0];
+        click_sw.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_sw, 1440.0, 900.0, 1.0);
+
+        let kf_clip = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        assert!(anakot_core::has_keyframe_at(kf_clip, "transform.x", 0.0));
+        assert!(
+            anakot_core::has_keyframe_at(kf_clip, "transform.y", 0.0),
+            "Position stopwatch must also keyframe transform.y in sync"
+        );
+
+        state.playhead_sec = 2.5;
+        let drag_start_x = start_x + 120.0;
+        let drag_start_y = start_y - 60.0;
+        let mut p2 = InputState::new();
+        p2.mouse_pos = [drag_start_x, drag_start_y];
+        p2.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut p2, 1440.0, 900.0, 1.0);
+        let mut d2 = InputState::new();
+        d2.mouse_pos = [drag_start_x - 80.0, drag_start_y + 40.0];
+        d2.mouse_down = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut d2, 1440.0, 900.0, 1.0);
+        let mut r2 = InputState::new();
+        r2.mouse_pos = d2.mouse_pos;
+        r2.on_left_release();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut r2, 1440.0, 900.0, 1.0);
+
+        let kf_clip2 = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        assert_eq!(kf_clip2.keyframes.as_ref().unwrap()["transform.x"].len(), 2);
+        assert_eq!(kf_clip2.keyframes.as_ref().unwrap()["transform.y"].len(), 2);
+    }
+
+    #[test]
+    fn text_blur_commit_tool_mutual_exclusion_magnet_end_snap_and_text_track_drag() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // 1. Typing in Text Inspector input and blurring commits text instead of losing it.
+        state.add_text_layer_on_track("track-v2");
+        let txt_id = state.primary_selected_clip().unwrap().id.clone();
+        state.clip_text_edit.set_text("Committed Title");
+        state.prev_focused_field = Some("inspector:clip_text_input".to_string());
+        let mut blur_in = InputState::new();
+        blur_in.blur();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut blur_in, 1440.0, 900.0, 1.0);
+        let txt_clip = state.manifest.clips.iter().find(|c| c.id == txt_id).unwrap();
+        assert_eq!(
+            txt_clip.text.as_ref().unwrap().text,
+            "Committed Title",
+            "blurring inspector:clip_text_input must commit edited text"
+        );
+
+        // 2. Cut tool (C) disables Ruler & Select Object and does NOT start MarqueeSelect on empty click.
+        state.show_ruler = true;
+        state.select_object_mode = true;
+        let mut key_c = InputState::new();
+        key_c.keys_pressed.push(anakot_ui::KeyAction::Character("c".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut key_c);
+        assert_eq!(state.active_tool, anakot_core::TimelineTool::Cut);
+        assert!(!state.show_ruler);
+        assert!(!state.select_object_mode);
+
+        let mut warm = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let tl_tracks = layout.timeline_tracks.unwrap();
+        let mut empty_click = InputState::new();
+        empty_click.mouse_pos = [tl_tracks.x + tl_tracks.w - 20.0, tl_tracks.y + tl_tracks.h - 10.0];
+        empty_click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut empty_click, 1440.0, 900.0, 1.0);
+        assert!(
+            !matches!(state.active_drag, Some(state::ActiveDrag::MarqueeSelect { .. })),
+            "Cut tool must not start MarqueeSelect on empty timeline click"
+        );
+
+        // 3. Magnet Snap snaps BOTH start edge AND end edge of a dragged clip.
+        state.magnet_snap = true;
+        state.playhead_sec = 10.0;
+        let snapped = state.snap_clip_range(7.96, 2.0, &[]); // end = 9.96 -> snaps to playhead 10.0!
+        assert!(
+            ((snapped + 2.0) - 10.0).abs() < 1e-4,
+            "expected end edge to snap to 10.0, got end {}",
+            snapped + 2.0
+        );
+
+        // 4. Text clips can be dragged between Video and Caption tracks, while Video->Audio stays blocked.
+        let tracks = vec![
+            ("v2".to_string(), anakot_core::TrackKind::Video, anakot_gpu::UiRect::new(0.0, 0.0, 500.0, 40.0)),
+            ("t1".to_string(), anakot_core::TrackKind::Caption, anakot_gpu::UiRect::new(0.0, 44.0, 500.0, 40.0)),
+            ("a1".to_string(), anakot_core::TrackKind::Audio, anakot_gpu::UiRect::new(0.0, 88.0, 500.0, 40.0)),
+        ];
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track_for_clip(&tracks, 60.0, 1, anakot_core::TrackKind::Video, true).as_deref(),
+            Some("t1")
+        );
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track_for_clip(&tracks, 100.0, 1, anakot_core::TrackKind::Video, true),
+            None
+        );
+        assert_eq!(
+            ui_timeline::resolve_drag_target_track_for_clip(&tracks, 60.0, 1, anakot_core::TrackKind::Video, false),
+            None
+        );
     }
 }

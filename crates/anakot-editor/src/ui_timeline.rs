@@ -1264,56 +1264,66 @@ fn render_tracks_and_clips(
             } else if state.active_tool == TimelineTool::Cut {
                 split_request = Some((clip.id.clone(), cursor_t));
             } else {
+                let mut toggled_off = false;
                 if input.modifiers.shift {
                     if !selected {
                         state.selected_clip_ids.push(clip.id.clone());
+                    } else if state.selected_clip_ids.len() > 1 {
+                        state.selected_clip_ids.retain(|id| id != &clip.id);
+                        toggled_off = true;
                     }
                 } else if !selected {
                     state.select_single_clip(Some(clip.id.clone()));
                 }
+                if !toggled_off {
+                    let allow_trans_handles = clip_r.w >= MIN_TRANSITION_HANDLE_CLIP_W;
+                    let handle_size = 11.0_f32;
+                    let top_corner = my <= clip_r.y + handle_size;
+                    let trim_zone = 7.0_f32.min(clip_r.w * 0.28);
+                    let left_edge = mx <= clip_r.x + trim_zone;
+                    let right_edge = mx >= clip_r.x + clip_r.w - trim_zone;
 
-                let allow_trans_handles = clip_r.w >= MIN_TRANSITION_HANDLE_CLIP_W;
-                let handle_size = 11.0_f32;
-                let top_corner = my <= clip_r.y + handle_size;
-                let trim_zone = 7.0_f32.min(clip_r.w * 0.28);
-                let left_edge = mx <= clip_r.x + trim_zone;
-                let right_edge = mx >= clip_r.x + clip_r.w - trim_zone;
-
-                if allow_trans_handles && top_corner && mx <= clip_r.x + handle_size + 4.0 {
-                    state.active_drag = Some(ActiveDrag::TransitionHandle {
-                        clip_id: clip.id.clone(),
-                        placement: TransitionPlacement::Intro,
-                        initial_manifest: state.manifest.clone(),
-                    });
-                } else if allow_trans_handles
-                    && top_corner
-                    && mx >= clip_r.x + clip_r.w - handle_size - 4.0
-                {
-                    state.active_drag = Some(ActiveDrag::TransitionHandle {
-                        clip_id: clip.id.clone(),
-                        placement: TransitionPlacement::Outro,
-                        initial_manifest: state.manifest.clone(),
-                    });
-                } else if left_edge {
-                    state.active_drag = Some(ActiveDrag::TrimClip {
-                        clip_id: clip.id.clone(),
-                        edge: TrimEdge::Start,
-                        initial_manifest: state.manifest.clone(),
-                    });
-                } else if right_edge {
-                    state.active_drag = Some(ActiveDrag::TrimClip {
-                        clip_id: clip.id.clone(),
-                        edge: TrimEdge::End,
-                        initial_manifest: state.manifest.clone(),
-                    });
-                } else {
-                    state.active_drag = Some(ActiveDrag::MoveClips {
-                        anchor_mouse_x: mx,
-                        initial_manifest: state.manifest.clone(),
-                        clip_ids: state.selected_clip_ids.clone(),
-                        dragged_clip_kind: clip.kind,
-                        initial_start_sec: clip.timeline_start,
-                    });
+                    if allow_trans_handles && top_corner && mx <= clip_r.x + handle_size + 4.0 {
+                        state.active_drag = Some(ActiveDrag::TransitionHandle {
+                            clip_id: clip.id.clone(),
+                            placement: TransitionPlacement::Intro,
+                            initial_manifest: state.manifest.clone(),
+                        });
+                    } else if allow_trans_handles
+                        && top_corner
+                        && mx >= clip_r.x + clip_r.w - handle_size - 4.0
+                    {
+                        state.active_drag = Some(ActiveDrag::TransitionHandle {
+                            clip_id: clip.id.clone(),
+                            placement: TransitionPlacement::Outro,
+                            initial_manifest: state.manifest.clone(),
+                        });
+                    } else if left_edge {
+                        state.active_drag = Some(ActiveDrag::TrimClip {
+                            clip_id: clip.id.clone(),
+                            edge: TrimEdge::Start,
+                            initial_manifest: state.manifest.clone(),
+                        });
+                    } else if right_edge {
+                        state.active_drag = Some(ActiveDrag::TrimClip {
+                            clip_id: clip.id.clone(),
+                            edge: TrimEdge::End,
+                            initial_manifest: state.manifest.clone(),
+                        });
+                    } else {
+                        let is_text = clip.text.is_some()
+                            || clip.strip_type == Some(StripType::Text)
+                            || clip.kind == TrackKind::Caption;
+                        state.active_drag = Some(ActiveDrag::MoveClips {
+                            anchor_mouse_x: mx,
+                            initial_manifest: state.manifest.clone(),
+                            clip_ids: state.selected_clip_ids.clone(),
+                            dragged_clip_kind: clip.kind,
+                            dragged_is_text: is_text,
+                            initial_start_sec: clip.timeline_start,
+                            initial_duration_sec: clip.duration,
+                        });
+                    }
                 }
             }
         }
@@ -1346,8 +1356,13 @@ fn render_tracks_and_clips(
         }
     }
 
-    // Empty timeline click starts marquee box-select
-    if !clicked_any_clip && pointer_in_tracks && input.mouse_pressed && state.active_drag.is_none() {
+    // Empty timeline click starts marquee box-select (only in Pointer mode!)
+    if !clicked_any_clip
+        && pointer_in_tracks
+        && input.mouse_pressed
+        && state.active_drag.is_none()
+        && state.active_tool == TimelineTool::Pointer
+    {
         state.select_single_clip(None);
         state.active_drag = Some(ActiveDrag::MarqueeSelect {
             origin: input.mouse_pos,
@@ -1363,17 +1378,23 @@ fn render_tracks_and_clips(
                     initial_manifest,
                     clip_ids,
                     dragged_clip_kind,
+                    dragged_is_text,
                     initial_start_sec,
+                    initial_duration_sec,
                 } => {
                     let raw_delta = (input.mouse_pos[0] - anchor_mouse_x) as f64 / pps;
-                    let snapped_start =
-                        state.snap_time((initial_start_sec + raw_delta).max(0.0), &clip_ids);
+                    let snapped_start = state.snap_clip_range(
+                        (initial_start_sec + raw_delta).max(0.0),
+                        initial_duration_sec,
+                        &clip_ids,
+                    );
                     let delta = snapped_start - initial_start_sec;
-                    let target_track = resolve_drag_target_track(
+                    let target_track = resolve_drag_target_track_for_clip(
                         &track_rects,
                         input.mouse_pos[1],
                         clip_ids.len(),
                         dragged_clip_kind,
+                        dragged_is_text,
                     )
                     .filter(|tid| {
                         !state
@@ -1693,6 +1714,32 @@ pub fn resolve_drag_target_track(
     track_rects
         .iter()
         .find(|(_, kind, r)| *kind == dragged_kind && mouse_y >= r.y && mouse_y <= r.y + r.h)
+        .map(|(id, _, _)| id.clone())
+}
+
+/// Resolve the compatible target track during a clip drag, allowing text clips
+/// to move smoothly between `Video` and `Caption` tracks while keeping video
+/// and audio strictly separated.
+pub fn resolve_drag_target_track_for_clip(
+    track_rects: &[(String, TrackKind, UiRect)],
+    mouse_y: f32,
+    selected_count: usize,
+    dragged_kind: TrackKind,
+    is_text: bool,
+) -> Option<String> {
+    if selected_count > 1 {
+        return None;
+    }
+    track_rects
+        .iter()
+        .find(|(_, kind, r)| {
+            let compat = if is_text {
+                matches!(*kind, TrackKind::Video | TrackKind::Caption)
+            } else {
+                *kind == dragged_kind
+            };
+            compat && mouse_y >= r.y && mouse_y <= r.y + r.h
+        })
         .map(|(id, _, _)| id.clone())
 }
 

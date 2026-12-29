@@ -9,7 +9,9 @@ description = "Tauri-free multi-track FFmpeg exporter with offscreen wgpu RGBA f
 anakot-core.workspace = true
 anakot-gpu.workspace = true
 anakot-media.workspace = true
+anakot-ui.workspace = true
 thiserror.workspace = true
+wgpu.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

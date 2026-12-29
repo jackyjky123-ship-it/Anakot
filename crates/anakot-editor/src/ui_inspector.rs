@@ -844,6 +844,27 @@ pub fn commit_blurred_inspector_field(state: &mut EditorState, field_id: &str) {
                 }
             }
         }
+        "inspector:clip_text_input" => {
+            if let Some(clip) = state.primary_selected_clip().cloned() {
+                let content = state.clip_text_edit.text.trim().to_string();
+                let current = clip
+                    .text
+                    .as_ref()
+                    .map(|t| t.text.clone())
+                    .unwrap_or_default();
+                if content != current {
+                    let mut next = state.manifest.clone();
+                    if let Some(c) = next.clips.iter_mut().find(|c| c.id == clip.id) {
+                        if content.is_empty() {
+                            c.text = None;
+                        } else {
+                            ensure_text_data(c).text = content;
+                        }
+                    }
+                    state.commit_manifest(next);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1131,7 +1152,7 @@ pub fn render_inspector(
                 }
             }
             InspectorClipTab::Source => {
-                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, ui, text, hits, body_input)
+                render_clip_source_tab(state, &clip, inner_x, start_y, content_w, scroll_view, ui, text, hits, body_input)
             }
             InspectorClipTab::Info => {
                 render_clip_info_tab(state, &clip, inner_x, start_y, content_w, ui, text)
@@ -3085,9 +3106,35 @@ fn draw_right_clock_and_expr(
         },
     );
     if sw_hov && input.mouse_pressed {
+        let paired_prop = match path {
+            "transform.x" => Some((
+                "transform.y",
+                evaluate_clip_property_at(clip, "transform.y", local_t)
+                    .unwrap_or(clip.transform.y),
+            )),
+            "transform.originX" => Some((
+                "transform.originY",
+                evaluate_clip_property_at(clip, "transform.originY", local_t)
+                    .unwrap_or(clip.transform.origin_y.unwrap_or(0.0)),
+            )),
+            "transform.scaleX" => Some((
+                "transform.scaleY",
+                evaluate_clip_property_at(clip, "transform.scaleY", local_t)
+                    .unwrap_or(clip.transform.scale_y.unwrap_or(clip.transform.scale)),
+            )),
+            "transform.shearX" => Some((
+                "transform.shearY",
+                evaluate_clip_property_at(clip, "transform.shearY", local_t)
+                    .unwrap_or(clip.transform.shear_y.unwrap_or(0.0)),
+            )),
+            _ => None,
+        };
         let mut next = state.manifest.clone();
         if track_active {
             disable_property_animation(&mut next, &clip.id, path, current_value);
+            if let Some((pair_path, pair_val)) = paired_prop {
+                disable_property_animation(&mut next, &clip.id, pair_path, pair_val);
+            }
         } else {
             let _ = toggle_property_keyframe(
                 &mut next,
@@ -3097,6 +3144,16 @@ fn draw_right_clock_and_expr(
                 current_value,
                 EasingType::EaseInOut,
             );
+            if let Some((pair_path, pair_val)) = paired_prop {
+                let _ = toggle_property_keyframe(
+                    &mut next,
+                    &clip.id,
+                    pair_path,
+                    local_t,
+                    pair_val,
+                    EasingType::EaseInOut,
+                );
+            }
             state.expanded_kf_props.insert(path.to_string());
         }
         state.commit_manifest(next);
@@ -4205,6 +4262,7 @@ fn render_clip_source_tab(
     x: f32,
     mut y: f32,
     w: f32,
+    scroll_view: UiRect,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
@@ -4259,7 +4317,6 @@ fn render_clip_source_tab(
     }
 
     y += 6.0;
-    let dummy_view = UiRect::new(x - 12.0, y - 500.0, w + 24.0, 2000.0);
     y = draw_keyframeable_clip_slider(
         state,
         clip,
@@ -4267,7 +4324,7 @@ fn render_clip_source_tab(
         x,
         y,
         w,
-        dummy_view,
+        scroll_view,
         "Volume",
         InspectorFloatProp::Volume,
         Some("volume"),
@@ -4453,6 +4510,12 @@ fn render_clip_text_tab(
         RADIUS_CONTROL,
         6,
     );
+    if txt_res.changed {
+        let live_text = state.clip_text_edit.text.clone();
+        if let Some(c) = state.manifest.clips.iter_mut().find(|c| c.id == clip.id) {
+            ensure_text_data(c).text = live_text;
+        }
+    }
     if txt_res.submitted || apply.clicked {
         let content = state.clip_text_edit.text.trim().to_string();
         let mut next = state.manifest.clone();

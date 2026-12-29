@@ -465,6 +465,7 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
     let mut mixer_time = 0.0_f64;
     let mut last_seek_seq = 0_u64;
     let block_dur = Duration::from_secs_f64(MIX_BLOCK_FRAMES as f64 / f64::from(AUDIO_SAMPLE_RATE));
+    let mut next_block_deadline: Option<Instant> = None;
 
     loop {
         // Drain newly decoded PCM buffers without blocking.
@@ -489,6 +490,7 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
                     }
                 }
                 if !guard.is_playing {
+                    next_block_deadline = None;
                     // Drop any active audio sink OUTSIDE the mutex so killing/waiting
                     // on pw-cat/paplay/aplay can never stall the main UI thread!
                     if let Some(old_sink) = sink.take() {
@@ -523,11 +525,12 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
             }
         }
 
-        // Sync mixer time on explicit seek or drift > 120ms.
+        // Sync mixer time on explicit seek or significant drift > 250ms.
         let drift = (snap.playhead_sec - mixer_time).abs();
-        if snap.seek_seq != last_seek_seq || drift > 0.12 {
+        if snap.seek_seq != last_seek_seq || drift > 0.25 {
             last_seek_seq = snap.seek_seq;
             mixer_time = snap.playhead_sec;
+            next_block_deadline = Some(Instant::now());
         }
 
         // Lazily open PipeWire / PulseAudio / ALSA sink when playing.
@@ -535,6 +538,7 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
             if let Some((s, idx)) = AudioSink::spawn_from(next_backend_idx) {
                 sink = Some(s);
                 active_backend_idx = idx;
+                next_block_deadline = Some(Instant::now());
             }
         }
 
@@ -546,7 +550,6 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
             }
         }
 
-        let block_start = Instant::now();
         let (peak_l, peak_r) = mix_audio_block(
             &active,
             mixer_time,
@@ -567,15 +570,19 @@ fn audio_mixer_loop(shared: Arc<SharedAudioState>, meta_tx: Sender<DecodedAudioM
                 // Rotate to the next backend so a broken/unsupported sink never loops forever.
                 sink = None;
                 next_backend_idx = (active_backend_idx + 1) % AUDIO_BACKENDS.len();
+                next_block_deadline = Some(Instant::now());
             }
-        } else {
-            // Pace gently when no audio daemon is reachable so CPU stays near 0%.
-            thread::sleep(block_dur);
         }
 
-        let elapsed = block_start.elapsed();
-        if sink.is_some() && elapsed < block_dur / 2 {
-            thread::sleep(Duration::from_millis(2));
+        // Pace strictly to the 20ms wall-clock quantum so we never flood the
+        // PipeWire/PulseAudio pipe buffer and cause backward-jump stutter/buzz.
+        let now = Instant::now();
+        let deadline = next_block_deadline.unwrap_or(now) + block_dur;
+        if deadline > now {
+            thread::sleep(deadline - now);
+            next_block_deadline = Some(deadline);
+        } else {
+            next_block_deadline = Some(now);
         }
 
         let speed = if snap.playback_speed.is_finite() {

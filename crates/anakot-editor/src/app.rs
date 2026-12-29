@@ -54,167 +54,203 @@ impl AnakotApp {
 
     /// Dispatch global studio keyboard shortcuts when no text field has focus.
     fn handle_global_shortcuts(&mut self) {
-        if self.state.welcome_active {
-            self.input.keys_pressed.clear();
-            return;
-        }
-        if self.input.focused_field.is_some() {
-            return;
-        }
-        let mods = self.input.modifiers;
-        let keys = std::mem::take(&mut self.input.keys_pressed);
+        dispatch_global_shortcuts(&mut self.state, &mut self.input);
+    }
+}
 
-        for key in keys {
-            match key {
-                KeyAction::Escape => {
-                    if self.state.updater.modal_open {
-                        match self.state.updater.phase {
-                            UpdaterUiPhase::Downloading { .. } => {
-                                self.state.updater.cancel_download();
-                                self.state.updater.dismiss_later();
-                            }
-                            UpdaterUiPhase::Verifying { .. }
-                            | UpdaterUiPhase::Installing { .. } => {}
-                            _ => {
-                                self.state.updater.dismiss_later();
-                            }
+/// Dispatch global studio keyboard shortcuts when no text field has focus.
+pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut InputState) {
+    if state.welcome_active {
+        input.keys_pressed.clear();
+        return;
+    }
+    if input.focused_field.is_some() {
+        return;
+    }
+    let mods = input.modifiers;
+    let keys = std::mem::take(&mut input.keys_pressed);
+
+    for key in keys {
+        match key {
+            KeyAction::Escape => {
+                if state.updater.modal_open {
+                    match state.updater.phase {
+                        UpdaterUiPhase::Downloading { .. } => {
+                            state.updater.cancel_download();
+                            state.updater.dismiss_later();
                         }
-                    }
-                    self.state.show_export_modal = false;
-                    self.state.show_shortcuts_modal = false;
-                    self.state.show_settings_modal = false;
-                    self.state.show_mcp_modal = false;
-                    self.state.show_header_menu = false;
-                    self.state.show_add_modifier_menu = false;
-                    self.state.open_transition_picker = None;
-                    self.state.show_blend_menu = false;
-                    self.state.show_easing_menu = None;
-                    self.state.chat.show_provider_menu = false;
-                    self.state.chat.show_model_menu = false;
-                    self.state.chat.show_thinking_menu = false;
-                    self.state.show_fps_dropdown = false;
-                    self.state.select_object_mode = false;
-                    if self.state.layout_cfg.fullscreen_preview {
-                        self.state.layout_cfg.fullscreen_preview = false;
-                    }
-                }
-                KeyAction::Space => {
-                    self.state.is_playing = !self.state.is_playing;
-                }
-                KeyAction::ArrowLeft => {
-                    let frame = RationalTime::from_frames(1, self.state.manifest.fps).to_seconds();
-                    let next = (self.state.playhead_sec - frame).max(0.0);
-                    self.state.user_scrub_to(next);
-                }
-                KeyAction::ArrowRight => {
-                    let frame = RationalTime::from_frames(1, self.state.manifest.fps).to_seconds();
-                    let next = (self.state.playhead_sec + frame).min(self.state.total_duration_sec());
-                    self.state.user_scrub_to(next);
-                }
-                KeyAction::Delete | KeyAction::Backspace => {
-                    self.state.delete_selected(mods.shift);
-                }
-                KeyAction::Character(ref ch) => {
-                    let lower = ch.to_ascii_lowercase();
-                    if mods.primary() {
-                        match lower.as_str() {
-                            "1" => {
-                                self.state.layout_cfg.show_inspector =
-                                    !self.state.layout_cfg.show_inspector;
-                            }
-                            "2" => {
-                                self.state.layout_cfg.show_timeline =
-                                    !self.state.layout_cfg.show_timeline;
-                            }
-                            "3" => {
-                                self.state.layout_cfg.show_ai_panel =
-                                    !self.state.layout_cfg.show_ai_panel;
-                            }
-                            "e" => {
-                                self.state.show_export_modal = !self.state.show_export_modal;
-                                self.state.show_shortcuts_modal = false;
-                                self.state.show_settings_modal = false;
-                                self.state.show_mcp_modal = false;
-                            }
-                            "," => {
-                                if self.state.show_settings_modal {
-                                    self.state.show_settings_modal = false;
-                                } else {
-                                    self.state.open_settings();
-                                }
-                            }
-                            "k" => self.state.split_at_current_playhead(),
-                            "d" => self.state.duplicate_selected(),
-                            "c" if mods.shift => self.state.copy_selected_modifiers(),
-                            "v" if mods.shift => self.state.replace_selected_clip_properties(),
-                            "z" if mods.shift => self.state.redo(),
-                            "z" => self.state.undo(),
-                            "y" => self.state.redo(),
-                            _ => {}
-                        }
-                    } else if mods.alt {
-                        match lower.as_str() {
-                            "o" => self.state.collision_mode = CollisionMode::Overwrite,
-                            "b" => self.state.collision_mode = CollisionMode::Block,
-                            "n" => self.state.collision_mode = CollisionMode::NewTrack,
-                            _ => {}
-                        }
-                    } else {
-                        match lower.as_str() {
-                            "v" => {
-                                self.state.active_tool = TimelineTool::Pointer;
-                                self.state.select_object_mode = false;
-                            }
-                            "c" => {
-                                self.state.active_tool = TimelineTool::Cut;
-                                self.state.select_object_mode = false;
-                            }
-                            "o" => {
-                                self.state.select_object_mode = !self.state.select_object_mode;
-                                if self.state.select_object_mode {
-                                    self.state.active_tool = TimelineTool::Pointer;
-                                    self.state
-                                        .show_toast("Select Object — drag a region over the preview");
-                                }
-                            }
-                            "n" => self.state.magnet_snap = !self.state.magnet_snap,
-                            "s" => self.state.split_at_current_playhead(),
-                            "q" => self.state.ripple_trim_selected(RippleTrimSide::Start),
-                            "w" => self.state.ripple_trim_selected(RippleTrimSide::End),
-                            "f" => {
-                                self.state.layout_cfg.fullscreen_preview =
-                                    !self.state.layout_cfg.fullscreen_preview;
-                            }
-                            "r" => {
-                                self.state.show_ruler = !self.state.show_ruler;
-                                if !self.state.show_ruler {
-                                    self.state.ruler_measure = None;
-                                    self.state.show_toast("Ruler hidden");
-                                } else {
-                                    self.state.select_object_mode = false;
-                                    self.state.show_toast(
-                                        "Ruler ON (R) — drag on preview to measure px & angle",
-                                    );
-                                }
-                            }
-                            "k" if mods.shift => {
-                                self.state.show_keyframes = !self.state.show_keyframes;
-                            }
-                            "k" => self.state.is_playing = !self.state.is_playing,
-                            "j" => {
-                                self.state.playback_speed = 0.5;
-                                self.state.is_playing = true;
-                            }
-                            "l" => {
-                                self.state.playback_speed = 2.0;
-                                self.state.is_playing = true;
-                            }
-                            _ => {}
+                        UpdaterUiPhase::Verifying { .. }
+                        | UpdaterUiPhase::Installing { .. } => {}
+                        _ => {
+                            state.updater.dismiss_later();
                         }
                     }
                 }
-                _ => {}
+                state.show_export_modal = false;
+                state.show_shortcuts_modal = false;
+                state.show_settings_modal = false;
+                state.show_mcp_modal = false;
+                state.show_header_menu = false;
+                state.show_add_modifier_menu = false;
+                state.open_transition_picker = None;
+                state.show_blend_menu = false;
+                state.show_easing_menu = None;
+                state.chat.show_provider_menu = false;
+                state.chat.show_model_menu = false;
+                state.chat.show_thinking_menu = false;
+                state.show_fps_dropdown = false;
+                state.select_object_mode = false;
+                if state.layout_cfg.fullscreen_preview {
+                    state.layout_cfg.fullscreen_preview = false;
+                }
             }
+            KeyAction::Space => {
+                state.is_playing = !state.is_playing;
+            }
+            KeyAction::ArrowLeft => {
+                let frame = RationalTime::from_frames(1, state.manifest.fps).to_seconds();
+                let next = (state.playhead_sec - frame).max(0.0);
+                state.user_scrub_to(next);
+            }
+            KeyAction::ArrowRight => {
+                let frame = RationalTime::from_frames(1, state.manifest.fps).to_seconds();
+                let next = (state.playhead_sec + frame).min(state.total_duration_sec());
+                state.user_scrub_to(next);
+            }
+            KeyAction::Delete | KeyAction::Backspace => {
+                state.delete_selected(mods.shift);
+            }
+            KeyAction::Character(ref ch) => {
+                let lower = ch.to_ascii_lowercase();
+                if mods.primary() {
+                    match lower.as_str() {
+                        "1" => {
+                            state.layout_cfg.show_inspector = !state.layout_cfg.show_inspector;
+                        }
+                        "2" => {
+                            state.layout_cfg.show_timeline = !state.layout_cfg.show_timeline;
+                        }
+                        "3" => {
+                            state.layout_cfg.show_ai_panel = !state.layout_cfg.show_ai_panel;
+                        }
+                        "e" => {
+                            state.show_export_modal = !state.show_export_modal;
+                            state.show_shortcuts_modal = false;
+                            state.show_settings_modal = false;
+                            state.show_mcp_modal = false;
+                        }
+                        "," => {
+                            if state.show_settings_modal {
+                                state.show_settings_modal = false;
+                            } else {
+                                state.open_settings();
+                            }
+                        }
+                        "k" => state.split_at_current_playhead(),
+                        "d" => state.duplicate_selected(),
+                        "c" if mods.shift => state.copy_selected_modifiers(),
+                        "v" if mods.shift => state.replace_selected_clip_properties(),
+                        "z" if mods.shift => state.redo(),
+                        "z" => state.undo(),
+                        "y" => state.redo(),
+                        _ => {}
+                    }
+                } else if mods.alt {
+                    match lower.as_str() {
+                        "o" => {
+                            state.collision_mode = CollisionMode::Overwrite;
+                            state.show_toast("Collision: Overwrite (Alt+O)");
+                        }
+                        "b" => {
+                            state.collision_mode = CollisionMode::Block;
+                            state.show_toast("Collision: Block (Alt+B)");
+                        }
+                        "n" => {
+                            state.collision_mode = CollisionMode::NewTrack;
+                            state.show_toast("Collision: New Track (Alt+N)");
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match lower.as_str() {
+                        "v" => {
+                            state.active_tool = TimelineTool::Pointer;
+                            state.select_object_mode = false;
+                            state.show_ruler = false;
+                            state.ruler_measure = None;
+                        }
+                        "c" => {
+                            state.active_tool = TimelineTool::Cut;
+                            state.select_object_mode = false;
+                            state.show_ruler = false;
+                            state.ruler_measure = None;
+                        }
+                        "o" => {
+                            state.select_object_mode = !state.select_object_mode;
+                            if state.select_object_mode {
+                                state.active_tool = TimelineTool::Pointer;
+                                state.show_ruler = false;
+                                state.ruler_measure = None;
+                                state.show_toast("Select Object — drag a region over the preview");
+                            }
+                        }
+                        "n" => state.magnet_snap = !state.magnet_snap,
+                        "s" => state.split_at_current_playhead(),
+                        "q" => state.ripple_trim_selected(RippleTrimSide::Start),
+                        "w" => state.ripple_trim_selected(RippleTrimSide::End),
+                        "f" => {
+                            state.layout_cfg.fullscreen_preview =
+                                !state.layout_cfg.fullscreen_preview;
+                        }
+                        "r" => {
+                            state.show_ruler = !state.show_ruler;
+                            if !state.show_ruler {
+                                state.ruler_measure = None;
+                                state.show_toast("Ruler hidden");
+                            } else {
+                                state.select_object_mode = false;
+                                state.show_toast(
+                                    "Ruler ON (R) — drag on preview to measure px & angle",
+                                );
+                            }
+                        }
+                        "1" if !mods.shift => {
+                            state.playback_speed = 1.0;
+                            state.show_toast("Playback speed: 1x");
+                        }
+                        "k" if mods.shift => {
+                            state.show_keyframes = !state.show_keyframes;
+                        }
+                        "k" => {
+                            let was_non_normal = (state.playback_speed - 1.0).abs() > 0.05;
+                            if was_non_normal {
+                                state.playback_speed = 1.0;
+                                state.show_toast("Playback speed reset to 1x");
+                            }
+                            state.is_playing = !state.is_playing;
+                        }
+                        "j" => {
+                            state.playback_speed = 0.5;
+                            state.is_playing = true;
+                            state.show_toast("Playback: 0.5x (press 1 or K for 1x)");
+                        }
+                        "l" => {
+                            state.playback_speed = 2.0;
+                            state.is_playing = true;
+                            state.show_toast("Playback: 2x (press 1 or K for 1x)");
+                        }
+                        "?" => {
+                            if state.show_shortcuts_modal {
+                                state.show_shortcuts_modal = false;
+                            } else {
+                                state.open_shortcuts_modal();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -520,5 +556,91 @@ fn translate_key(key: &Key) -> Option<KeyAction> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(state: &mut EditorState, input: &mut InputState, key: KeyAction) {
+        input.keys_pressed.push(key);
+        dispatch_global_shortcuts(state, input);
+    }
+
+    #[test]
+    fn playback_speed_shortcuts_and_normal_reset() {
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+
+        // L speeds up to 2x and starts playing with a toast hint.
+        press(&mut state, &mut input, KeyAction::Character("l".into()));
+        assert!((state.playback_speed - 2.0).abs() < 1e-6);
+        assert!(state.is_playing);
+        assert!(state.toast.is_some());
+
+        // 1 resets playback speed to 1x without pausing.
+        state.toast = None;
+        press(&mut state, &mut input, KeyAction::Character("1".into()));
+        assert!((state.playback_speed - 1.0).abs() < 1e-6);
+        assert!(state.is_playing);
+        assert!(state.toast.is_some());
+
+        // J slows to 0.5x and starts playing with a toast hint.
+        state.toast = None;
+        press(&mut state, &mut input, KeyAction::Character("j".into()));
+        assert!((state.playback_speed - 0.5).abs() < 1e-6);
+        assert!(state.is_playing);
+        assert!(state.toast.is_some());
+
+        // K while playing at non-normal speed resets to 1x and pauses.
+        state.toast = None;
+        press(&mut state, &mut input, KeyAction::Character("k".into()));
+        assert!((state.playback_speed - 1.0).abs() < 1e-6);
+        assert!(!state.is_playing);
+        assert!(state.toast.is_some());
+
+        // Pressing K again resumes playback at 1x.
+        press(&mut state, &mut input, KeyAction::Character("k".into()));
+        assert!((state.playback_speed - 1.0).abs() < 1e-6);
+        assert!(state.is_playing);
+    }
+
+    #[test]
+    fn ctrl_1_toggles_inspector_without_changing_playback_speed() {
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+        state.playback_speed = 2.0;
+        let orig_inspector = state.layout_cfg.show_inspector;
+
+        input.modifiers.ctrl = true;
+        press(&mut state, &mut input, KeyAction::Character("1".into()));
+
+        assert_eq!(state.layout_cfg.show_inspector, !orig_inspector);
+        assert!((state.playback_speed - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn question_mark_toggles_shortcuts_modal_and_escape_closes() {
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+        state.show_settings_modal = true;
+
+        // Shift + / produces '?' with shift modifier held.
+        input.modifiers.shift = true;
+        press(&mut state, &mut input, KeyAction::Character("?".into()));
+        assert!(state.show_shortcuts_modal);
+        assert!(!state.show_settings_modal);
+
+        // Pressing ? again closes it.
+        press(&mut state, &mut input, KeyAction::Character("?".into()));
+        assert!(!state.show_shortcuts_modal);
+
+        // Re-open with ?, then close with Escape.
+        press(&mut state, &mut input, KeyAction::Character("?".into()));
+        assert!(state.show_shortcuts_modal);
+        input.modifiers.shift = false;
+        press(&mut state, &mut input, KeyAction::Escape);
+        assert!(!state.show_shortcuts_modal);
     }
 }

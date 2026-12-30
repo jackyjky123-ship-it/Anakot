@@ -10,15 +10,28 @@
 //! - [`WaveformRenderer`]: GPU timeline audio waveforms and right-edge stereo dB meter
 //!   (`shaders/waveform.slang`).
 
+pub mod background;
 pub mod compositor;
 pub mod context;
 pub mod modifiers;
+pub mod paint_raster;
+pub mod shape_raster;
+pub mod text_raster;
 pub mod ui_batch;
 pub mod waveform;
 
+pub use background::BackgroundPipeline;
 pub use compositor::{ActiveTransition, ActiveTransitionPreset, StageCompositor};
 pub use context::{GpuContext, GpuError, OffscreenTarget, SurfaceState};
 pub use modifiers::ModifierPipeline;
+pub use paint_raster::{
+    generate_stroke_outline, rasterize_paint_frame, PaintOnionSkinFlags, PaintRasterCache,
+    ONION_NEXT_TINT, ONION_PREV_TINT,
+};
+pub use shape_raster::{build_shape_path, rasterize_shape, RasterizedShape, ShapeRasterCache};
+pub use text_raster::{
+    compute_text_core_bounds, compute_text_stage_quad, RasterizedText, TextRasterCache,
+};
 pub use ui_batch::{UiBatchRenderer, UiRect};
 pub use waveform::{StereoMeterDraw, WaveformDraw, WaveformRenderer};
 
@@ -30,6 +43,8 @@ pub const COMPOSITOR_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/compos
 pub const WAVEFORM_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/waveform.wgsl"));
 /// Compiled WGSL source produced from `shaders/modifiers.slang` by `slangc`.
 pub const MODIFIERS_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/modifiers.wgsl"));
+/// Compiled WGSL source produced from `shaders/background.slang` by `slangc`.
+pub const BACKGROUND_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/background.wgsl"));
 
 #[cfg(test)]
 mod tests {
@@ -43,6 +58,7 @@ mod tests {
             ("compositor", COMPOSITOR_WGSL),
             ("waveform", WAVEFORM_WGSL),
             ("modifiers", MODIFIERS_WGSL),
+            ("background", BACKGROUND_WGSL),
         ] {
             assert!(wgsl.contains("@vertex"), "{name} missing @vertex");
             assert!(wgsl.contains("@fragment"), "{name} missing @fragment");
@@ -722,6 +738,109 @@ mod tests {
             inverted[center_idx] < 70 && inverted[center_idx + 1] > 180 && inverted[center_idx + 2] > 180,
             "Bgra8Unorm multi-pass inverted red should read back as RGBA cyan, got {:?}",
             &inverted[center_idx..center_idx + 4]
+        );
+    }
+
+    #[test]
+    fn background_slang_all_ten_generators_and_non_destructive_layering_render_cleanly() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+
+        use anakot_core::{
+            resolve_background_for_clip, BackgroundGeneratorKind, BackgroundStripData, BlendMode,
+            Clip, ShapeStripData, StripType, TrackKind, VisualModifier, VisualModifierEffect,
+        };
+
+        let mut comp = StageCompositor::new(&ctx, ctx.surface_format());
+
+        // Verify all 10 procedural generators execute cleanly on GPU and produce non-empty frames.
+        for kind in BackgroundGeneratorKind::ALL {
+            let mut clip = Clip::new("c-bg", "v1", TrackKind::Video, kind.label(), 0.0, 4.0);
+            clip.strip_type = Some(StripType::Background);
+            clip.background = Some(BackgroundStripData::new(kind));
+            let resolved = resolve_background_for_clip(&clip, 0.5).unwrap();
+            let px = comp
+                .render_background_to_rgba8(&ctx, &resolved, 64, 36, &[])
+                .expect("background generator render should succeed");
+            assert_eq!(px.len(), 64 * 36 * 4);
+            let visible = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 200).count();
+            assert_eq!(visible, 64 * 36, "generator {:?} should fill frame", kind);
+        }
+
+        // Verify non-destructive layering: Background (solid red) below a Shape with Invert modifier
+        // must preserve the red Background pixels outside the Shape!
+        let mut bg_clip = Clip::new("c-bg", "v1", TrackKind::Video, "Red BG", 0.0, 4.0);
+        bg_clip.strip_type = Some(StripType::Background);
+        bg_clip.background = Some(BackgroundStripData::solid([0.9, 0.1, 0.1, 1.0]));
+        let resolved_bg = resolve_background_for_clip(&bg_clip, 0.0).unwrap();
+
+        let mut shp_clip = Clip::new("c-shp", "v2", TrackKind::Video, "Shape", 0.0, 4.0);
+        shp_clip.strip_type = Some(StripType::Shape);
+        shp_clip.shape = Some(ShapeStripData {
+            width: 32.0,
+            height: 18.0,
+            corner_radius: 0.0,
+            fill: Some("#2040e0".to_string()),
+            ..ShapeStripData::default()
+        });
+        let shp_scene = anakot_core::build_shape_motion_scene(&shp_clip, 0.0, 128, 72, 30.0).unwrap();
+
+        let target = ctx.create_offscreen_target_with_format(128, 72, ctx.surface_format());
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("layered-bg-shape-test"),
+            });
+        comp.begin_frame();
+        comp.clear_stage(&mut encoder, &target, [0.0, 0.0, 0.0, 1.0]);
+        comp.render_background_layer(
+            &ctx,
+            &mut encoder,
+            &target,
+            &resolved_bg,
+            128,
+            72,
+            [0.0, 0.0],
+            [1.0, 1.0],
+            0.0,
+            1.0,
+            BlendMode::Normal,
+            None,
+            &[],
+        );
+        comp.render_scene_layer_with_blend(
+            &ctx,
+            &mut encoder,
+            &target,
+            &shp_scene,
+            0.0,
+            [0.0, 0.0],
+            [1.0, 1.0],
+            1.0,
+            BlendMode::Normal,
+            None,
+            &[VisualModifier::new("inv", VisualModifierEffect::Invert { amount: 1.0 })],
+            false,
+        );
+        ctx.queue().submit(Some(encoder.finish()));
+
+        let pixels = ctx.readback_rgba8(&target).unwrap();
+        let px_at = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 128 + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        // Corner (4, 4) must remain red from the Background layer underneath!
+        let corner = px_at(4, 4);
+        assert!(
+            corner[0] > 200 && corner[1] < 50 && corner[2] < 50,
+            "corner must preserve red Background under modified Shape, got {corner:?}"
+        );
+        // Center (64, 36) is inverted blue (#2040e0 -> yellow-ish high R/G, low B).
+        let center = px_at(64, 36);
+        assert!(
+            center[0] > 180 && center[1] > 150 && center[2] < 80,
+            "center must show inverted Shape, got {center:?}"
         );
     }
 }

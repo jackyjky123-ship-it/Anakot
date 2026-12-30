@@ -11,6 +11,9 @@ anakot-slang-build.workspace = true
 [dependencies]
 anakot-core.workspace = true
 bytemuck.workspace = true
+cosmic-text.workspace = true
+png.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
+tiny-skia.workspace = true
 wgpu.workspace = true

@@ -7,8 +7,10 @@
 
 use crate::state::{EditorState, FileDialogTarget, InspectorClipTab, MediaBinItem};
 use anakot_core::{
-    channel_of_track, infer_strip_type, Clip, MediaMetadata, ProjectManifest, ShapeStripData,
-    StripType, TextAlign, TextOutline, TextShadow, TextStripData, TextValign, Track, TrackKind,
+    channel_of_track, infer_strip_type, prepare_track_add, BackgroundStripData, Clip,
+    MediaMetadata, PreparedTrackAdd, ProjectManifest, ShapeStripData, StripType, TextAlign,
+    TextOutline, TextShadow, TextStripData, TextValign, Track, TrackAddAction, TrackAddError,
+    TrackKind,
 };
 use anakot_media::import_media_files;
 use std::collections::HashSet;
@@ -24,22 +26,48 @@ const OVERLAP_EPSILON: f64 = 1e-6;
 pub enum QuickAddKind {
     Text,
     Shape,
-    Effect,
-    Image,
+    Paint,
+    Background,
 }
 
 impl QuickAddKind {
     /// Visible quick-add buttons for a track row by [`TrackKind`]:
-    /// - Video rows: Text, Shape, Effect, Image
+    /// - Video rows: Text, Shape, Paint, Background
     /// - Caption rows: Text only
     /// - Audio / Comment rows: none
     pub const fn track_header_buttons(kind: TrackKind) -> &'static [Self] {
         match kind {
-            TrackKind::Video => &[Self::Text, Self::Shape, Self::Effect, Self::Image],
+            TrackKind::Video => &[Self::Text, Self::Shape, Self::Paint, Self::Background],
             TrackKind::Caption => &[Self::Text],
             TrackKind::Audio | TrackKind::Comment => &[],
         }
     }
+}
+
+fn format_track_add_error(err: &TrackAddError, action: TrackAddAction) -> String {
+    match err {
+        TrackAddError::TrackNotFound(_) => "Target track no longer exists".to_string(),
+        TrackAddError::TrackLocked { track_name, .. } => {
+            format!("Track {track_name} is locked — unlock to add {}", action.label())
+        }
+        TrackAddError::IncompatibleTrackKind { track_name, .. } => {
+            format!("Cannot add {} to track {track_name}", action.label())
+        }
+        TrackAddError::PositionOccupied { track_name, .. } => format!(
+            "{track_name} is occupied at playhead — move playhead to an empty slot or pick another track"
+        ),
+        TrackAddError::InsufficientSpace { track_name, .. } => {
+            format!("Not enough free space on {track_name} to add {}", action.label())
+        }
+    }
+}
+
+fn format_track_add_toast(prep: &PreparedTrackAdd, label: &str) -> String {
+    let mut msg = format!("Added {label} to {}", prep.track_name);
+    if prep.track_hidden {
+        msg.push_str(" (warning: track is hidden)");
+    }
+    msg
 }
 
 /// Layer type that creates a new clip via shared quick-add placement rules.
@@ -554,25 +582,26 @@ pub fn default_quick_add_text_data() -> TextStripData {
         box_enabled: Some(false),
         box_color: None,
         box_margin: None,
+        ..TextStripData::default()
     }
 }
 
-/// Quick-add a new 4-second Text layer on `track_id` at the current playhead.
-/// Never modifies an already-selected Text clip; creates exactly 1 undo entry.
+/// Quick-add a new frame-grid-snapped Text clip on `track_id` at the current playhead.
+/// Uses strict Shrimply insertion rules: rejects occupied/locked tracks, clamps to next clip,
+/// creates exactly 1 undo entry on success.
 pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
     let mut next = state.manifest.clone();
-    let start = state.playhead_sec.max(0.0);
-    let decision = match resolve_and_prepare_placement(
-        &mut next,
+    let prep = match prepare_track_add(
+        &next,
         track_id,
-        start,
+        state.playhead_sec,
         DEFAULT_QUICK_ADD_DURATION_SEC,
-        PlacementLayerKind::Text,
+        TrackAddAction::Text,
     ) {
-        Ok(d) => d,
+        Ok(p) => p,
         Err(err) => {
-            state.show_toast(err.format_toast(PlacementLayerKind::Text));
+            state.show_toast(format_track_add_error(&err, TrackAddAction::Text));
             return None;
         }
     };
@@ -580,15 +609,14 @@ pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String>
     let id = format!("clip-txt-{}", uuid::Uuid::new_v4().simple());
     let mut clip = Clip::new(
         id.clone(),
-        decision.dest_track_id.clone(),
-        decision.dest_track_kind,
+        prep.track_id.clone(),
+        prep.track_kind,
         PlacementLayerKind::Text.default_layer_name(),
-        start,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        prep.start,
+        prep.duration,
     );
     clip.strip_type = Some(StripType::Text);
     clip.text = Some(default_quick_add_text_data());
-    // No automatic transition or fade on quick-added layers.
     clip.intro_transition = None;
     clip.outro_transition = None;
     clip.fade_in = None;
@@ -601,27 +629,28 @@ pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String>
     state.clip_tab = InspectorClipTab::Text;
     state.reset_text_panel_defaults();
     state.pending_text_focus_clip_id = Some(id.clone());
-    state.show_toast(decision.format_toast(PlacementLayerKind::Text.default_layer_name()));
+    state.show_toast(format_track_add_toast(
+        &prep,
+        PlacementLayerKind::Text.default_layer_name(),
+    ));
     Some(id)
 }
 
-/// Quick-add a new 4-second Shape layer (`StripType::Shape` with default centered rounded
-/// rectangle scaled to canvas dimensions) on a Video row at the current playhead.
-/// Never modifies an already-selected Shape clip; creates exactly 1 undo entry.
+/// Quick-add a new frame-grid-snapped Shape clip (`StripType::Shape`) on a Video row
+/// at the current playhead using strict Shrimply insertion rules.
 pub fn add_shape_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
     let mut next = state.manifest.clone();
-    let start = state.playhead_sec.max(0.0);
-    let decision = match resolve_and_prepare_placement(
-        &mut next,
+    let prep = match prepare_track_add(
+        &next,
         track_id,
-        start,
+        state.playhead_sec,
         DEFAULT_QUICK_ADD_DURATION_SEC,
-        PlacementLayerKind::Shape,
+        TrackAddAction::Shape,
     ) {
-        Ok(d) => d,
+        Ok(p) => p,
         Err(err) => {
-            state.show_toast(err.format_toast(PlacementLayerKind::Shape));
+            state.show_toast(format_track_add_error(&err, TrackAddAction::Shape));
             return None;
         }
     };
@@ -629,11 +658,11 @@ pub fn add_shape_layer(state: &mut EditorState, track_id: &str) -> Option<String
     let id = format!("clip-shp-{}", uuid::Uuid::new_v4().simple());
     let mut clip = Clip::new(
         id.clone(),
-        decision.dest_track_id.clone(),
+        prep.track_id.clone(),
         TrackKind::Video,
         PlacementLayerKind::Shape.default_layer_name(),
-        start,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        prep.start,
+        prep.duration,
     );
     clip.strip_type = Some(StripType::Shape);
     clip.shape = Some(ShapeStripData::default_for_canvas(
@@ -649,8 +678,104 @@ pub fn add_shape_layer(state: &mut EditorState, track_id: &str) -> Option<String
 
     state.commit_manifest(next);
     state.select_single_clip(Some(id.clone()));
+    state.clip_tab = InspectorClipTab::Effect;
     state.reset_shape_panel_defaults();
-    state.show_toast(decision.format_toast(PlacementLayerKind::Shape.default_layer_name()));
+    state.show_toast(format_track_add_toast(
+        &prep,
+        PlacementLayerKind::Shape.default_layer_name(),
+    ));
+    Some(id)
+}
+
+/// Quick-add a new frame-grid-snapped Paint clip (`StripType::Paint`) on a Video row
+/// at the current playhead using strict Shrimply insertion rules.
+pub fn add_paint_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
+    state.flush_pending_text_draft();
+    let mut next = state.manifest.clone();
+    let prep = match prepare_track_add(
+        &next,
+        track_id,
+        state.playhead_sec,
+        DEFAULT_QUICK_ADD_DURATION_SEC,
+        TrackAddAction::Paint,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            state.show_toast(format_track_add_error(&err, TrackAddAction::Paint));
+            return None;
+        }
+    };
+
+    let id = format!("clip-pnt-{}", uuid::Uuid::new_v4().simple());
+    let mut clip = Clip::new(
+        id.clone(),
+        prep.track_id.clone(),
+        TrackKind::Video,
+        "Paint Layer",
+        prep.start,
+        prep.duration,
+    );
+    clip.strip_type = Some(StripType::Paint);
+    clip.paint = Some(anakot_core::PaintStripData::default());
+    clip.intro_transition = None;
+    clip.outro_transition = None;
+    clip.fade_in = None;
+    clip.fade_out = None;
+    clip.transitions = None;
+    next.clips.push(clip);
+
+    state.commit_manifest(next);
+    state.select_single_clip(Some(id.clone()));
+    state.clip_tab = InspectorClipTab::Effect;
+    state.inspector_scroll_y = 0.0;
+    state.pending_inspector_scroll_top = true;
+    state.show_toast(format_track_add_toast(&prep, "Paint Layer"));
+    Some(id)
+}
+
+/// Quick-add a new frame-grid-snapped procedural Background clip (`StripType::Background`)
+/// on a Video row at the current playhead using strict Shrimply insertion rules.
+pub fn add_background_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
+    state.flush_pending_text_draft();
+    let mut next = state.manifest.clone();
+    let prep = match prepare_track_add(
+        &next,
+        track_id,
+        state.playhead_sec,
+        DEFAULT_QUICK_ADD_DURATION_SEC,
+        TrackAddAction::Background,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            state.show_toast(format_track_add_error(&err, TrackAddAction::Background));
+            return None;
+        }
+    };
+
+    let id = format!("clip-bg-{}", uuid::Uuid::new_v4().simple());
+    let mut clip = Clip::new(
+        id.clone(),
+        prep.track_id.clone(),
+        TrackKind::Video,
+        "Background",
+        prep.start,
+        prep.duration,
+    );
+    clip.strip_type = Some(StripType::Background);
+    clip.background = Some(BackgroundStripData::default());
+    clip.intro_transition = None;
+    clip.outro_transition = None;
+    clip.fade_in = None;
+    clip.fade_out = None;
+    clip.transitions = None;
+    next.clips.push(clip);
+
+    state.commit_manifest(next);
+    state.select_single_clip(Some(id.clone()));
+    state.clip_tab = InspectorClipTab::Effect;
+    state.inspector_scroll_y = 0.0;
+    state.pending_inspector_scroll_top = true;
+    state.show_toast(format_track_add_toast(&prep, "Background"));
     Some(id)
 }
 
@@ -672,6 +797,7 @@ pub fn trigger_effect_quick_add(state: &mut EditorState, track_id: &str) -> bool
 
 /// Begin the Image quick-add flow on `track_id`: validates track lock/family first,
 /// captures BOTH `track_id` and `playhead_sec` at click time, and opens the native image picker.
+#[allow(dead_code)]
 pub fn begin_image_layer_dialog(state: &mut EditorState, track_id: &str) -> bool {
     match validate_clicked_track(&state.manifest, track_id, PlacementLayerKind::Image) {
         Ok(_) => {
@@ -810,6 +936,7 @@ mod tests {
             end_frame: None,
             preview_range: None,
             color_management: None,
+            default_font_family: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -837,8 +964,8 @@ mod tests {
             &[
                 QuickAddKind::Text,
                 QuickAddKind::Shape,
-                QuickAddKind::Effect,
-                QuickAddKind::Image
+                QuickAddKind::Paint,
+                QuickAddKind::Background,
             ]
         );
         assert_eq!(
@@ -1127,65 +1254,57 @@ mod tests {
         assert!(state.prop_transitions_collapsed);
         assert!(state.prop_details_collapsed);
 
-        // Clicking Text again NEVER modifies the selected Text clip — creates a second Text clip!
+        // Clicking Text again at the same occupied playhead strictly rejects without creating overflow tracks!
+        let tracks_before = state.manifest.tracks.len();
+        let undo_after_first = state.history.undo_len();
+        assert!(add_text_layer(&mut state, "track-t1").is_none());
+        assert_eq!(state.manifest.tracks.len(), tracks_before);
+        assert_eq!(state.history.undo_len(), undo_after_first);
+
+        // Moving playhead to a free slot creates a second Text clip cleanly!
+        state.playhead_sec = 10.0;
         let id2 = add_text_layer(&mut state, "track-t1").expect("created second caption text");
         assert_ne!(id, id2);
         let clip2 = state.manifest.clips.iter().find(|c| c.id == id2).unwrap();
         assert_eq!(clip2.kind, TrackKind::Caption);
-        assert_ne!(clip2.track_id, "track-t1", "occupied T1 must overflow to T2");
+        assert_eq!(clip2.track_id, "track-t1");
     }
 
     #[test]
-    fn add_shape_layer_creates_shape_strip_elevates_above_base_and_never_edits_selected() {
+    fn add_shape_paint_and_background_enforce_strict_frame_grid_insertion() {
         let mut state = EditorState::new_demo(false);
-        // Demo has clip-scene-1 on V2 (0..4.5s) and clip-video-main on V1 (0..8.5s).
+        // Demo has clip-scene-1 on V2 (0..4.5s) and clip-scene-2 on V2 (4.5..8.5s).
+        // Attempting to add Shape at occupied t=1.25s on V2 is strictly rejected!
         state.playhead_sec = 1.25;
         let undo_before = state.history.undo_len();
+        let tracks_before = state.manifest.tracks.len();
+        assert!(add_shape_layer(&mut state, "track-v2").is_none());
+        assert_eq!(state.history.undo_len(), undo_before);
+        assert_eq!(state.manifest.tracks.len(), tracks_before);
+        assert!(state.toast.as_ref().unwrap().0.contains("occupied"));
 
-        let id = add_shape_layer(&mut state, "track-v2").expect("created shape layer");
+        // At free playhead t=10.0s, adding Background creates StripType::Background with SolidColor defaults.
+        state.playhead_sec = 10.0;
+        let bg_id = add_background_layer(&mut state, "track-v2").expect("created background");
         assert_eq!(state.history.undo_len(), undo_before + 1);
-        let clip = state.manifest.clips.iter().find(|c| c.id == id).unwrap();
-        assert_eq!(clip.strip_type, Some(StripType::Shape));
-        assert_eq!(clip.kind, TrackKind::Video);
-        assert!((clip.duration - 4.0).abs() < 1e-6);
-        assert!(clip.intro_transition.is_none());
-        assert!(clip.outro_transition.is_none());
-        assert!(clip.fade_in.is_none());
-        assert!(clip.fade_out.is_none());
-        let expected_shape = ShapeStripData::default_for_canvas(
-            state.manifest.width,
-            state.manifest.height,
-        );
-        assert_eq!(clip.shape.as_ref(), Some(&expected_shape));
-        // V2 was occupied by clip-scene-1 -> must create V3 above V2 and toast must name V3!
-        let shape_track_id = clip.track_id.clone();
-        let dest_track = state
-            .manifest
-            .tracks
-            .iter()
-            .find(|t| t.id == shape_track_id)
-            .unwrap();
-        assert_eq!(dest_track.name, "V3");
-        assert!(state
-            .toast
-            .as_ref()
-            .unwrap()
-            .0
-            .contains("Added Shape Layer to V3; V2 was occupied"));
-        assert!(!state.prop_shape_collapsed);
-        assert!(state.prop_transform_collapsed);
-        assert!(state.prop_details_collapsed);
-        assert!(state.pending_inspector_scroll_top);
+        let bg_clip = state.manifest.clips.iter().find(|c| c.id == bg_id).unwrap();
+        assert_eq!(bg_clip.strip_type, Some(StripType::Background));
+        assert_eq!(bg_clip.background, Some(BackgroundStripData::default()));
+        assert!((bg_clip.timeline_start - 10.0).abs() < 1e-6);
+        assert!((bg_clip.duration - 4.0).abs() < 1e-6);
 
-        // Effect button on the newly selected Shape clip MUST be refused with clear message!
-        assert!(!trigger_effect_quick_add(&mut state, &shape_track_id));
-        assert!(!state.show_add_modifier_menu);
-        assert!(state.toast.as_ref().unwrap().0.contains("Shape"));
+        // Add Paint at t=15.0s -> creates StripType::Paint!
+        state.playhead_sec = 15.0;
+        let pnt_id = add_paint_layer(&mut state, "track-v2").expect("created paint");
+        let pnt_clip = state.manifest.clips.iter().find(|c| c.id == pnt_id).unwrap();
+        assert_eq!(pnt_clip.strip_type, Some(StripType::Paint));
 
-        // Clicking Shape again creates a SECOND Shape clip rather than editing the selected one!
-        let id2 = add_shape_layer(&mut state, "track-v2").expect("created second shape layer");
-        assert_ne!(id, id2);
-        assert_eq!(state.history.undo_len(), undo_before + 2);
+        // Add Shape in the 1.5s gap [8.5..10.0] on V2 -> clamps duration to 1.5s!
+        state.playhead_sec = 8.5;
+        let shp_id = add_shape_layer(&mut state, "track-v2").expect("created clamped shape");
+        let shp_clip = state.manifest.clips.iter().find(|c| c.id == shp_id).unwrap();
+        assert_eq!(shp_clip.strip_type, Some(StripType::Shape));
+        assert!((shp_clip.duration - 1.5).abs() < 1e-4);
     }
 
     #[test]

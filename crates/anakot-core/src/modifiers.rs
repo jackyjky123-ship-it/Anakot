@@ -17,8 +17,8 @@
 //!   `toggle_property_keyframe`, and `evaluate_clip_property_at`.
 
 use crate::project::{
-    eval_easing, BlendMode, Clip, ClipTransform, EasingType, Keyframe, ProjectManifest, Transition,
-    TransitionKind, TransitionPlacement,
+    eval_easing, BlendMode, Clip, ClipTransform, ColorKeyframe, EasingType, Keyframe,
+    ProjectManifest, StepKeyframe, Transition, TransitionKind, TransitionPlacement,
 };
 use crate::timeline_edit::TimelineEditError;
 use serde::{Deserialize, Serialize};
@@ -3302,6 +3302,161 @@ pub fn has_keyframe_at(clip: &Clip, property_path: &str, time_sec: f64) -> bool 
         .as_ref()
         .and_then(|map| map.get(property_path))
         .is_some_and(|kfs| kfs.iter().any(|k| (k.time - time_sec).abs() <= EPS_TIME))
+}
+
+/// Toggle an RGBA color keyframe on `clip.color_keyframes` at `time_sec`.
+pub fn toggle_color_keyframe(
+    clip: &mut Clip,
+    property_path: &str,
+    time_sec: f64,
+    value: [f32; 4],
+    easing: EasingType,
+) -> bool {
+    const EPS_TIME: f64 = 0.02;
+    let t = if time_sec.is_finite() {
+        time_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let map = clip.color_keyframes.get_or_insert_with(BTreeMap::new);
+    let list = map.entry(property_path.to_string()).or_default();
+    if let Some(pos) = list.iter().position(|k| (k.time - t).abs() <= EPS_TIME) {
+        list.remove(pos);
+        if list.is_empty() {
+            map.remove(property_path);
+        }
+        if map.is_empty() {
+            clip.color_keyframes = None;
+        }
+        false
+    } else {
+        list.push(ColorKeyframe {
+            id: format!("ckf-{}", uuid::Uuid::new_v4().simple()),
+            time: t,
+            value,
+            easing,
+        });
+        list.sort_by(|a, b| a.time.total_cmp(&b.time));
+        true
+    }
+}
+
+pub fn has_color_keyframe_at(clip: &Clip, property_path: &str, time_sec: f64) -> bool {
+    const EPS_TIME: f64 = 0.02;
+    if !time_sec.is_finite() {
+        return false;
+    }
+    clip.color_keyframes
+        .as_ref()
+        .and_then(|map| map.get(property_path))
+        .is_some_and(|kfs| kfs.iter().any(|k| (k.time - time_sec).abs() <= EPS_TIME))
+}
+
+/// Evaluate an eased RGBA color keyframe track at `time_sec`.
+pub fn evaluate_clip_color_at(
+    clip: &Clip,
+    property_path: &str,
+    time_sec: f64,
+) -> Option<[f32; 4]> {
+    if !time_sec.is_finite() {
+        return None;
+    }
+    let kfs = clip.color_keyframes.as_ref()?.get(property_path)?;
+    if kfs.is_empty() {
+        return None;
+    }
+    let first = &kfs[0];
+    if time_sec <= first.time {
+        return Some(first.value);
+    }
+    let last = kfs.last()?;
+    if time_sec >= last.time {
+        return Some(last.value);
+    }
+    for pair in kfs.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if time_sec >= a.time && time_sec <= b.time {
+            let span = (b.time - a.time).max(1e-6);
+            let u = eval_easing(a.easing, ((time_sec - a.time) / span).clamp(0.0, 1.0)) as f32;
+            return Some([
+                (a.value[0] + (b.value[0] - a.value[0]) * u).clamp(0.0, 1.0),
+                (a.value[1] + (b.value[1] - a.value[1]) * u).clamp(0.0, 1.0),
+                (a.value[2] + (b.value[2] - a.value[2]) * u).clamp(0.0, 1.0),
+                (a.value[3] + (b.value[3] - a.value[3]) * u).clamp(0.0, 1.0),
+            ]);
+        }
+    }
+    Some(last.value)
+}
+
+/// Toggle a step-interpolated keyframe (seed, enum, string, drawing ID) on `clip.step_keyframes`.
+pub fn toggle_step_keyframe(
+    clip: &mut Clip,
+    property_path: &str,
+    time_sec: f64,
+    value: impl Into<String>,
+) -> bool {
+    const EPS_TIME: f64 = 0.02;
+    let t = if time_sec.is_finite() {
+        time_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let map = clip.step_keyframes.get_or_insert_with(BTreeMap::new);
+    let list = map.entry(property_path.to_string()).or_default();
+    if let Some(pos) = list.iter().position(|k| (k.time - t).abs() <= EPS_TIME) {
+        list.remove(pos);
+        if list.is_empty() {
+            map.remove(property_path);
+        }
+        if map.is_empty() {
+            clip.step_keyframes = None;
+        }
+        false
+    } else {
+        list.push(StepKeyframe {
+            id: format!("skf-{}", uuid::Uuid::new_v4().simple()),
+            time: t,
+            value: value.into(),
+        });
+        list.sort_by(|a, b| a.time.total_cmp(&b.time));
+        true
+    }
+}
+
+pub fn has_step_keyframe_at(clip: &Clip, property_path: &str, time_sec: f64) -> bool {
+    const EPS_TIME: f64 = 0.02;
+    if !time_sec.is_finite() {
+        return false;
+    }
+    clip.step_keyframes
+        .as_ref()
+        .and_then(|map| map.get(property_path))
+        .is_some_and(|kfs| kfs.iter().any(|k| (k.time - time_sec).abs() <= EPS_TIME))
+}
+
+/// Evaluate a step-interpolated keyframe track, resolving to the latest keyframe at `time <= time_sec`.
+pub fn evaluate_clip_step_at<'a>(
+    clip: &'a Clip,
+    property_path: &str,
+    time_sec: f64,
+) -> Option<&'a str> {
+    if !time_sec.is_finite() {
+        return None;
+    }
+    let kfs = clip.step_keyframes.as_ref()?.get(property_path)?;
+    if kfs.is_empty() || time_sec < kfs[0].time - 1e-6 {
+        return None;
+    }
+    let mut chosen = kfs[0].value.as_str();
+    for kf in kfs {
+        if kf.time <= time_sec + 1e-6 {
+            chosen = kf.value.as_str();
+        } else {
+            break;
+        }
+    }
+    Some(chosen)
 }
 
 /// Evaluate a clip or modifier property at clip-local `time_sec`, interpolating any

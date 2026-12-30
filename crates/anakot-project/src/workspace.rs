@@ -245,6 +245,7 @@ pub fn create_project(
         end_frame: None,
         preview_range: None,
         color_management: None,
+        default_font_family: None,
         created_at: now.clone(),
         updated_at: now,
     };

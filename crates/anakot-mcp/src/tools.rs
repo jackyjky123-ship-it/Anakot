@@ -11,10 +11,11 @@ use anakot_core::{
     move_clips, normalize_manifest, remove_audio_modifier, remove_visual_modifier,
     ripple_delete, ripple_trim_to_playhead, split_at_playhead, toggle_audio_modifier,
     toggle_visual_modifier, trim_clip, update_audio_modifier_param, update_visual_modifier_param,
-    visual_modifier_catalog, AudioModifierEffect, BlendMode, Clip, ClipTransform, CollisionMode,
-    ColorManagementSettings, Marker, ModifierParamValue, MotionScene, PreviewRange,
-    ProjectManifest, RippleTrimSide, StripType, TextStripData, Track, TrackKind, Transition,
-    TrimEdge, TtsModelId, TtsSynthesizeRequest, TtsVoiceName, VisualModifierEffect,
+    visual_modifier_catalog, AudioModifierEffect, BackgroundStripData, BlendMode, Clip,
+    ClipTransform, CollisionMode, ColorManagementSettings, Marker, ModifierParamValue, MotionScene,
+    PreviewRange, ProjectManifest, RippleTrimSide, ShapeStripData, StripType, TextStripData,
+    PaintStripData, Track, TrackKind, Transition, TrimEdge, TtsModelId, TtsSynthesizeRequest,
+    TtsVoiceName, VisualModifierEffect,
 };
 use anakot_export::ffmpeg::export_video_blocking;
 use anakot_export::ExportRequest;
@@ -353,7 +354,8 @@ pub fn all_tool_definitions() -> Vec<McpToolDef> {
                     "height": { "type": "integer", "minimum": 2 },
                     "fps": { "type": "number", "minimum": 1 },
                     "color_management": { "type": "object" },
-                    "preview_range": { "type": "object" }
+                    "preview_range": { "type": "object" },
+                    "default_font_family": { "type": "string" }
                 }
             }),
         },
@@ -386,7 +388,7 @@ pub fn all_tool_definitions() -> Vec<McpToolDef> {
         },
         McpToolDef {
             name: "anakot_add_clip".into(),
-            description: "Add a clip to a track (video, audio, image, text, or declarative motion scene).".into(),
+            description: "Add a clip to a track (video, audio, image, text, shape, paint, procedural background, or declarative motion scene).".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["track_id", "name", "timeline_start", "duration"],
@@ -403,15 +405,21 @@ pub fn all_tool_definitions() -> Vec<McpToolDef> {
                     "volume": { "type": "number", "minimum": 0 },
                     "blend_mode": { "type": "string" },
                     "text": { "type": "object" },
+                    "shape": { "type": "object" },
+                    "paint": { "type": "object" },
+                    "background": { "type": "object" },
                     "transform": { "type": "object" },
                     "intro_transition": { "type": "object" },
-                    "outro_transition": { "type": "object" }
+                    "outro_transition": { "type": "object" },
+                    "keyframes": { "type": "object" },
+                    "color_keyframes": { "type": "object" },
+                    "step_keyframes": { "type": "object" }
                 }
             }),
         },
         McpToolDef {
             name: "anakot_update_clip".into(),
-            description: "Update properties of an existing clip (timing, transform, text, transitions, volume, pan, fades, blend_mode, keyframes, etc.).".into(),
+            description: "Update properties of an existing clip (timing, transform, text, shape, paint, background, transitions, volume, pan, fades, blend_mode, keyframes, color_keyframes, step_keyframes, etc.).".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["clip_id"],
@@ -432,9 +440,14 @@ pub fn all_tool_definitions() -> Vec<McpToolDef> {
                     "motion_scene": { "type": "string" },
                     "transform": { "type": "object" },
                     "text": { "type": "object" },
+                    "shape": { "type": "object" },
+                    "paint": { "type": "object" },
+                    "background": { "type": "object" },
                     "intro_transition": { "type": "object" },
                     "outro_transition": { "type": "object" },
-                    "keyframes": { "type": "object" }
+                    "keyframes": { "type": "object" },
+                    "color_keyframes": { "type": "object" },
+                    "step_keyframes": { "type": "object" }
                 }
             }),
         },
@@ -787,6 +800,9 @@ fn execute_tool_inner(
                     serde_json::from_value::<PreviewRange>(pr.clone())
                         .map_err(|e| format!("Invalid preview_range: {e}"))?,
                 );
+            }
+            if let Some(font) = opt_str(args, "default_font_family") {
+                next.default_font_family = Some(font.to_string());
             }
             let saved = commit_context_manifest(
                 &ctx,
@@ -1618,10 +1634,40 @@ fn apply_clip_patch(clip: &mut Clip, args: &Value) -> Result<(), String> {
             .map_err(|e| format!("Invalid transform: {e}"))?;
     }
     if let Some(t) = args.get("text").filter(|v| !v.is_null()) {
-        clip.text = Some(
-            serde_json::from_value::<TextStripData>(t.clone())
-                .map_err(|e| format!("Invalid text strip data: {e}"))?,
-        );
+        let mut parsed = serde_json::from_value::<TextStripData>(t.clone())
+            .map_err(|e| format!("Invalid text strip data: {e}"))?;
+        anakot_core::sanitize_text_strip_data(&mut parsed);
+        clip.text = Some(parsed);
+        if clip.strip_type.is_none() {
+            clip.strip_type = Some(StripType::Text);
+        }
+    }
+    if let Some(s) = args.get("shape").filter(|v| !v.is_null()) {
+        let mut parsed = serde_json::from_value::<ShapeStripData>(s.clone())
+            .map_err(|e| format!("Invalid shape strip data: {e}"))?;
+        parsed.sanitize();
+        clip.shape = Some(parsed);
+        if clip.strip_type.is_none() {
+            clip.strip_type = Some(StripType::Shape);
+        }
+    }
+    if let Some(p) = args.get("paint").filter(|v| !v.is_null()) {
+        let mut parsed = serde_json::from_value::<PaintStripData>(p.clone())
+            .map_err(|e| format!("Invalid paint strip data: {e}"))?;
+        parsed.sanitize();
+        clip.paint = Some(parsed);
+        if clip.strip_type.is_none() {
+            clip.strip_type = Some(StripType::Paint);
+        }
+    }
+    if let Some(b) = args.get("background").filter(|v| !v.is_null()) {
+        let mut parsed = serde_json::from_value::<BackgroundStripData>(b.clone())
+            .map_err(|e| format!("Invalid background strip data: {e}"))?;
+        parsed.sanitize();
+        clip.background = Some(parsed);
+        if clip.strip_type.is_none() {
+            clip.strip_type = Some(StripType::Background);
+        }
     }
     if let Some(t) = args.get("intro_transition").filter(|v| !v.is_null()) {
         clip.intro_transition = Some(
@@ -1639,6 +1685,18 @@ fn apply_clip_patch(clip: &mut Clip, args: &Value) -> Result<(), String> {
         clip.keyframes = Some(
             serde_json::from_value(kf.clone())
                 .map_err(|e| format!("Invalid keyframes map: {e}"))?,
+        );
+    }
+    if let Some(ckf) = args.get("color_keyframes").filter(|v| !v.is_null()) {
+        clip.color_keyframes = Some(
+            serde_json::from_value(ckf.clone())
+                .map_err(|e| format!("Invalid color_keyframes map: {e}"))?,
+        );
+    }
+    if let Some(skf) = args.get("step_keyframes").filter(|v| !v.is_null()) {
+        clip.step_keyframes = Some(
+            serde_json::from_value(skf.clone())
+                .map_err(|e| format!("Invalid step_keyframes map: {e}"))?,
         );
     }
     Ok(())

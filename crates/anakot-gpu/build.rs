@@ -11,6 +11,7 @@ fn main() {
         "compositor.slang",
         "waveform.slang",
         "modifiers.slang",
+        "background.slang",
     ] {
         let path = shaders_dir.join(shader);
         if let Err(err) = anakot_slang_build::compile_slang_to_wgsl(&path, &out_dir) {

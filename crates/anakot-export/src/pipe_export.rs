@@ -24,14 +24,16 @@ use crate::ffmpeg::{
 };
 use crate::ExportError;
 use anakot_core::{
-    build_shape_motion_scene, channel_of_track, eval_easing, evaluate_clip_property_at,
-    evaluate_scene, evaluate_visual_modifiers_at, infer_strip_type, Clip, ClipTransitions,
+    channel_of_track, eval_easing, evaluate_clip_property_at, evaluate_scene,
+    evaluate_visual_modifiers_at, infer_strip_type, resolve_background_for_clip, resolve_paint_at,
+    resolve_shape_for_clip, resolve_text_for_clip, BlendMode, Clip, ClipTransitions,
     EvaluatedPrimitiveKind, ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
     TextAlign as CoreTextAlign, TextValign as CoreTextValign, TrackKind, TransitionPlacement,
     TransitionPreset,
 };
 use anakot_gpu::{
-    ActiveTransitionPreset, GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect,
+    ActiveTransitionPreset, GpuContext, OffscreenTarget, PaintOnionSkinFlags, StageCompositor,
+    UiBatchRenderer, UiRect,
 };
 use anakot_media::video_decoder::{decode_media_frame_rgba, probe_video_stream_info, DecodedVideoFrame};
 use anakot_media::waveform::ffmpeg_binary;
@@ -255,6 +257,7 @@ fn active_transition_for_clip(clip: &Clip, local_time: f64) -> Option<ActiveTran
     None
 }
 
+#[allow(dead_code)]
 fn parse_hex_rgba(raw: &str, fallback: [f32; 4]) -> [f32; 4] {
     let hex = raw.trim().trim_start_matches('#');
     match hex.len() {
@@ -481,7 +484,7 @@ fn draw_motion_scene_text_overlay(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 fn draw_clip_text_overlay(
     overlay: &mut UiBatchRenderer,
     text: &mut TextRenderer,
@@ -804,118 +807,58 @@ fn render_export_frame_to_target(
             .then_with(|| a.1.id.cmp(&b.1.id))
     });
 
-    // Clear target frame to opaque black first (also initializes stage for shapes-only frames).
+    // Clear target frame to opaque black first and reset compositor per-frame rings.
     let mut encoder = ctx
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("export-frame-encoder"),
         });
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("export-frame-clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-    }
+    compositor.begin_frame();
+    compositor.clear_stage(&mut encoder, target, [0.0, 0.0, 0.0, 1.0]);
 
-    // Track text overlays to draw cleanly in one pass over the rendered visuals & shapes.
+    // Track text overlays to draw cleanly over the rendered visuals.
     text.begin_frame();
     overlay_ui.begin_frame(stage_w, stage_h, 1.0, t as f32);
     let mut has_overlay_primitives = false;
-    let mut highest_base_channel: Option<i32> = None;
-    let mut compositor_used_in_encoder = false;
-    let flush_if_compositor_used = |used: &mut bool, enc: &mut wgpu::CommandEncoder| {
-        if *used {
-            let prev = std::mem::replace(
-                enc,
-                ctx.device()
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("export-frame-compositor-pass"),
-                    }),
-            );
-            ctx.queue().submit(Some(prev.finish()));
-        }
-        *used = true;
-    };
 
-    // 1. Base visual pass (Color / Motion / Movie / Image). `StripType::Shape` is
-    //    deliberately excluded so it is never treated as an opaque base visual.
-    for &(ch, clip) in &active_clips {
+    // Unified ascending channel-order compositing across all visual clip types:
+    // Background, Color, Motion, Movie, Image, Shape, Paint, and Text.
+    for &(_ch, clip) in &active_clips {
         let local_t = (t - clip.timeline_start).max(0.0);
         let transition = active_transition_for_clip(clip, local_t);
         let modifiers = evaluate_visual_modifiers_at(clip, local_t);
+        let blend_mode = clip.blend_mode.unwrap_or(BlendMode::Normal);
         let st = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
 
         match st {
-            StripType::Color => {
-                use anakot_core::{ColorRgba, LayerKind, MotionLayer};
-                let col = parse_hex_rgba(
-                    clip.color.as_deref().unwrap_or("#1f62b8"),
-                    [0.12, 0.38, 0.72, 1.0],
-                );
-                let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
-                    .unwrap_or(clip.transform.opacity)
-                    .clamp(0.0, 1.0) as f32;
-                let color_scene = MotionScene {
-                    version: "1.0".to_string(),
-                    id: Some("__export_color__".to_string()),
-                    name: None,
-                    width,
-                    height,
-                    fps,
-                    duration: (local_t + 1.0).max(1.0),
-                    background: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
-                    layers: vec![MotionLayer {
-                        id: "__color_rect__".to_string(),
-                        name: None,
-                        kind: LayerKind::Rect,
-                        start_time: 0.0,
-                        end_time: None,
-                        x: 0.0,
-                        y: 0.0,
-                        width: stage_w as f64,
-                        height: stage_h as f64,
-                        anchor_x: 0.5,
-                        anchor_y: 0.5,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        rotation: 0.0,
-                        opacity: 1.0,
-                        corner_radius: 0.0,
-                        fill: Some(ColorRgba::new(col[0], col[1], col[2], col[3])),
-                        stroke: None,
-                        gradient: None,
-                        text: None,
-                        image_path: None,
-                        shader: None,
-                        blend_mode: anakot_core::BlendMode::Normal,
-                        keyframes: BTreeMap::new(),
-                    }],
-                };
-                flush_if_compositor_used(&mut compositor_used_in_encoder, &mut encoder);
-                compositor.render_scene_with_transform_preset_and_modifiers(
-                    ctx,
-                    &mut encoder,
-                    target,
-                    &color_scene,
-                    local_t,
-                    [0.0, 0.0],
-                    [1.0, 1.0],
-                    op,
-                    transition,
-                    &modifiers,
-                    false,
-                );
-                highest_base_channel = Some(highest_base_channel.map_or(ch, |b| b.max(ch)));
+            StripType::Background | StripType::Color => {
+                if let Some(resolved_bg) = resolve_background_for_clip(clip, local_t) {
+                    let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                        .unwrap_or(clip.transform.x) as f32;
+                    let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                        .unwrap_or(clip.transform.y) as f32;
+                    let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                    let rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                        .unwrap_or(clip.transform.rotation) as f32;
+                    let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0) as f32;
+                    compositor.render_background_layer(
+                        ctx,
+                        &mut encoder,
+                        target,
+                        &resolved_bg,
+                        manifest.width,
+                        manifest.height,
+                        [dx, dy],
+                        [sx as f32, sy as f32],
+                        rot,
+                        op,
+                        blend_mode,
+                        transition,
+                        &modifiers,
+                    );
+                }
             }
             StripType::Motion => {
                 if let Some(scene) = clip.motion_path().and_then(|p| scenes.get(p)) {
@@ -927,8 +870,7 @@ fn render_export_frame_to_target(
                     let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
                         .unwrap_or(clip.transform.opacity)
                         .clamp(0.0, 1.0) as f32;
-                    flush_if_compositor_used(&mut compositor_used_in_encoder, &mut encoder);
-                    compositor.render_scene_with_transform_preset_and_modifiers(
+                    compositor.render_scene_layer_with_blend(
                         ctx,
                         &mut encoder,
                         target,
@@ -937,9 +879,10 @@ fn render_export_frame_to_target(
                         [dx, dy],
                         [sx as f32, sy as f32],
                         op,
+                        blend_mode,
                         transition,
                         &modifiers,
-                        true,
+                        false,
                     );
                     draw_motion_scene_text_overlay(
                         overlay_ui,
@@ -952,7 +895,6 @@ fn render_export_frame_to_target(
                         stage_h,
                     );
                     has_overlay_primitives = true;
-                    highest_base_channel = Some(highest_base_channel.map_or(ch, |b| b.max(ch)));
                 }
             }
             StripType::Movie | StripType::Image => {
@@ -978,25 +920,25 @@ fn render_export_frame_to_target(
                 let opacity = evaluate_clip_property_at(clip, "transform.opacity", local_t)
                     .unwrap_or(clip.transform.opacity)
                     .clamp(0.0, 1.0);
+                let tex_key = format!("{EXPORT_MEDIA_TEX_KEY}_{}", clip.id);
 
                 if st == StripType::Image {
                     let cached = image_cache.entry(resolved.clone()).or_insert_with(|| {
                         decode_media_frame_rgba(&resolved, 0.0, true, width.max(height)).ok()
                     });
                     if let Some(frame) = cached {
-                        flush_if_compositor_used(&mut compositor_used_in_encoder, &mut encoder);
                         compositor.upload_media_frame(
                             ctx,
-                            EXPORT_MEDIA_TEX_KEY,
+                            &tex_key,
                             frame.width,
                             frame.height,
                             &frame.rgba,
                         );
-                        compositor.render_media_frame_with_preset_and_modifiers(
+                        compositor.render_media_layer_with_blend(
                             ctx,
                             &mut encoder,
                             target,
-                            EXPORT_MEDIA_TEX_KEY,
+                            &tex_key,
                             frame.width,
                             frame.height,
                             width,
@@ -1006,10 +948,11 @@ fn render_export_frame_to_target(
                             [sx * flip_x, sy * flip_y],
                             rotation_deg,
                             opacity,
+                            blend_mode,
                             transition,
                             &modifiers,
+                            false,
                         );
-                        highest_base_channel = Some(highest_base_channel.map_or(ch, |b| b.max(ch)));
                     }
                 } else {
                     let source_t = if clip.reverse_frames == Some(true) {
@@ -1023,7 +966,7 @@ fn render_export_frame_to_target(
                             .map(|f| {
                                 compositor.upload_media_frame(
                                     ctx,
-                                    EXPORT_MEDIA_TEX_KEY,
+                                    &tex_key,
                                     f.width,
                                     f.height,
                                     &f.rgba,
@@ -1048,7 +991,7 @@ fn render_export_frame_to_target(
                             reader.read_frame_at(local_idx).map(|(fw, fh, rgba)| {
                                 compositor.upload_media_frame(
                                     ctx,
-                                    EXPORT_MEDIA_TEX_KEY,
+                                    &tex_key,
                                     fw,
                                     fh,
                                     rgba,
@@ -1060,12 +1003,11 @@ fn render_export_frame_to_target(
                         None
                     };
                     if let Some((fw, fh)) = uploaded {
-                        flush_if_compositor_used(&mut compositor_used_in_encoder, &mut encoder);
-                        compositor.render_media_frame_with_preset_and_modifiers(
+                        compositor.render_media_layer_with_blend(
                             ctx,
                             &mut encoder,
                             target,
-                            EXPORT_MEDIA_TEX_KEY,
+                            &tex_key,
                             fw,
                             fh,
                             width,
@@ -1075,69 +1017,161 @@ fn render_export_frame_to_target(
                             [sx * flip_x, sy * flip_y],
                             rotation_deg,
                             opacity,
+                            blend_mode,
                             transition,
                             &modifiers,
+                            false,
                         );
-                        highest_base_channel = Some(highest_base_channel.map_or(ch, |b| b.max(ch)));
                     }
                 }
             }
             StripType::Shape => {
-                // Rendered in the dedicated Shape overlay pass below so shapes never
-                // act as base visuals that hide lower video/image/motion layers.
+                if let Some(resolved_shape) = resolve_shape_for_clip(clip, local_t) {
+                    let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                        .unwrap_or(clip.transform.x);
+                    let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                        .unwrap_or(clip.transform.y);
+                    let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                    let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                    let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                    let rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                        .unwrap_or(clip.transform.rotation);
+                    let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0);
+                    compositor.render_shape_layer(
+                        ctx,
+                        &mut encoder,
+                        target,
+                        &clip.id,
+                        &resolved_shape,
+                        manifest.width,
+                        manifest.height,
+                        local_t,
+                        [dx, dy],
+                        [sx * flip_x, sy * flip_y],
+                        rot,
+                        op,
+                        blend_mode,
+                        transition,
+                        &modifiers,
+                    );
+                }
+            }
+            StripType::Paint => {
+                if let Some(resolved_paint) = resolve_paint_at(clip, local_t) {
+                    let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                        .unwrap_or(clip.transform.x);
+                    let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                        .unwrap_or(clip.transform.y);
+                    let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                    let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                    let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                    let rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                        .unwrap_or(clip.transform.rotation);
+                    let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0);
+                    compositor.render_paint_layer(
+                        ctx,
+                        &mut encoder,
+                        target,
+                        &clip.id,
+                        &resolved_paint,
+                        manifest.width,
+                        manifest.height,
+                        local_t,
+                        [dx, dy],
+                        [sx * flip_x, sy * flip_y],
+                        rot,
+                        op,
+                        blend_mode,
+                        transition,
+                        &modifiers,
+                        PaintOnionSkinFlags::NONE,
+                        Some(Path::new(&options.project_root)),
+                    );
+                }
+            }
+            StripType::Text => {
+                if let Some(resolved_text) = resolve_text_for_clip(
+                    clip,
+                    local_t,
+                    manifest.default_font_family.as_deref(),
+                ) {
+                    let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                        .unwrap_or(clip.transform.x);
+                    let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                        .unwrap_or(clip.transform.y);
+                    let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                    let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                    let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                    let rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                        .unwrap_or(clip.transform.rotation);
+                    let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                        .unwrap_or(clip.transform.opacity)
+                        .clamp(0.0, 1.0);
+                    compositor.render_text_layer(
+                        ctx,
+                        &mut encoder,
+                        target,
+                        &clip.id,
+                        &resolved_text,
+                        manifest.width,
+                        manifest.height,
+                        local_t,
+                        [dx, dy],
+                        [sx * flip_x, sy * flip_y],
+                        rot,
+                        op,
+                        blend_mode,
+                        transition,
+                        &modifiers,
+                    );
+                }
             }
             _ => {}
         }
 
-        if clip.text.is_some() {
-            draw_clip_text_overlay(
-                overlay_ui,
-                text,
+        // Also support non-Text clips that carry an attached caption `clip.text` payload.
+        if st != StripType::Text && clip.text.is_some() {
+            if let Some(resolved_text) = resolve_text_for_clip(
                 clip,
                 local_t,
-                transition,
-                stage_w,
-                stage_h,
-                manifest.width,
-                manifest.height,
-            );
-            has_overlay_primitives = true;
+                manifest.default_font_family.as_deref(),
+            ) {
+                let dx = evaluate_clip_property_at(clip, "transform.x", local_t)
+                    .unwrap_or(clip.transform.x);
+                let dy = evaluate_clip_property_at(clip, "transform.y", local_t)
+                    .unwrap_or(clip.transform.y);
+                let (sx, sy) = eval_clip_scale_xy(clip, local_t);
+                let rot = evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                    .unwrap_or(clip.transform.rotation);
+                let op = evaluate_clip_property_at(clip, "transform.opacity", local_t)
+                    .unwrap_or(clip.transform.opacity)
+                    .clamp(0.0, 1.0);
+                compositor.render_text_layer(
+                    ctx,
+                    &mut encoder,
+                    target,
+                    &clip.id,
+                    &resolved_text,
+                    manifest.width,
+                    manifest.height,
+                    local_t,
+                    [dx, dy],
+                    [sx, sy],
+                    rot,
+                    op,
+                    blend_mode,
+                    transition,
+                    &modifiers,
+                );
+            }
         }
     }
 
-    // 2. Shape overlay pass: render active visible `StripType::Shape` clips above the
-    //    active base visual (or all active visible shapes when no base visual exists)
-    //    in ascending channel order with `clear_background = false`, BEFORE text overlays.
-    for &(ch, clip) in &active_clips {
-        let st = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
-        if st != StripType::Shape || clip.shape.is_none() {
-            continue;
-        }
-        if highest_base_channel.is_some_and(|base_ch| ch <= base_ch) {
-            continue;
-        }
-        let local_t = (t - clip.timeline_start).max(0.0);
-        if let Some(shape_scene) =
-            build_shape_motion_scene(clip, local_t, manifest.width, manifest.height, fps)
-        {
-            flush_if_compositor_used(&mut compositor_used_in_encoder, &mut encoder);
-            compositor.render_scene_with_transform_preset_and_modifiers(
-                ctx,
-                &mut encoder,
-                target,
-                &shape_scene,
-                0.0,
-                [0.0, 0.0],
-                [1.0, 1.0],
-                1.0,
-                None,
-                &[],
-                false,
-            );
-        }
-    }
-
-    // 3. Text overlay pass (always rendered after base visuals and shapes).
+    // MotionScene overlay text pass (clip-level Text already composited in GPU channel order above).
     if has_overlay_primitives {
         text.sync_atlas(ctx, overlay_ui, atlas_ver);
         overlay_ui.render(ctx, &mut encoder, &target.view, None);
@@ -1381,6 +1415,7 @@ mod tests {
             box_enabled: Some(false),
             box_color: None,
             box_margin: None,
+            ..TextStripData::default()
         });
 
         let mut motion_clip = Clip::new("mot-1", "track-v1", TrackKind::Video, "Hook", 2.0, 1.0);
@@ -1561,6 +1596,7 @@ mod tests {
             corner_radius: 0.0,
             fill: Some("#f02020".into()),
             stroke: None,
+            ..ShapeStripData::default()
         });
 
         let mut rrect = Clip::new("s-rrect", "track-v2", TrackKind::Video, "RRect", 0.0, 4.0);
@@ -1572,6 +1608,7 @@ mod tests {
             corner_radius: 10.0,
             fill: Some("#20e040".into()),
             stroke: None,
+            ..ShapeStripData::default()
         });
 
         let mut ellipse = Clip::new("s-ell", "track-v3", TrackKind::Video, "Ell", 0.0, 4.0);
@@ -1584,6 +1621,7 @@ mod tests {
             corner_radius: 0.0,
             fill: None,
             stroke: Some(ShapeStroke::new("#3060ff", 5.0)),
+            ..ShapeStripData::default()
         });
 
         m1.clips = vec![rect, rrect, ellipse];
@@ -1612,9 +1650,9 @@ mod tests {
         // Center RoundedRectangle (80, 45) -> green.
         let g_px = px_at(&rgba1, 80, 45);
         assert!(g_px[1] > 190 && g_px[0] < 50 && g_px[3] == 255, "rrect={g_px:?}");
-        // Right stroke-only Ellipse: interior (130, 45) stays black, top edge (130, 35) -> blue!
+        // Right stroke-only Ellipse: interior (130, 45) stays black, top boundary (130, 33) -> blue!
         let ell_in = px_at(&rgba1, 130, 45);
-        let ell_edge = px_at(&rgba1, 130, 35);
+        let ell_edge = px_at(&rgba1, 130, 33);
         assert!(ell_in[2] < 20, "stroke-only ellipse center should be black, got {ell_in:?}");
         assert!(ell_edge[2] > 180 && ell_edge[0] < 80, "stroke-only ellipse edge should be blue, got {ell_edge:?}");
 
@@ -1638,6 +1676,7 @@ mod tests {
             corner_radius: 0.0,
             fill: Some("#ffff00".into()),
             stroke: None,
+            ..ShapeStripData::default()
         });
 
         let mut base_color = Clip::new("base-green", "track-v2", TrackKind::Video, "Base", 0.0, 4.0);
@@ -1653,6 +1692,7 @@ mod tests {
             corner_radius: 0.0,
             fill: Some("#f02020".into()),
             stroke: None,
+            ..ShapeStripData::default()
         });
 
         let mut upper_shape = Clip::new("s-v4-blue", "track-v4", TrackKind::Video, "Blue", 0.0, 4.0);
@@ -1664,6 +1704,7 @@ mod tests {
             corner_radius: 0.0,
             fill: Some("#2040f0".into()),
             stroke: None,
+            ..ShapeStripData::default()
         });
 
         // Deliberately unsorted clip order in manifest.
@@ -1718,6 +1759,7 @@ mod tests {
             box_enabled: Some(false),
             box_color: None,
             box_margin: None,
+            ..TextStripData::default()
         });
         m2.clips.push(txt);
         render_export_frame_to_target(

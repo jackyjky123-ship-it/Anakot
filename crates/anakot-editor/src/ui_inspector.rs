@@ -49,6 +49,7 @@ const QUICK_SWATCHES: &[[f32; 4]] = &[
     [0.12, 0.12, 0.18, 1.0], // Base (#1e1e2e)
 ];
 
+#[allow(dead_code)]
 pub(crate) const QUICK_HEX_COLORS: &[(&str, [f32; 4])] = &[
     ("#cdd6f4", [0.80, 0.84, 0.96, 1.0]),
     ("#cba6f7", [0.80, 0.65, 0.97, 1.0]),
@@ -858,7 +859,7 @@ pub fn commit_blurred_inspector_field(state: &mut EditorState, field_id: &str) {
                 }
             }
         }
-        "inspector:clip_text_input" => {
+        "inspector:clip_text_input" | "inspector:text_content_edit" => {
             let _ = state.commit_text_draft();
         }
         "inspector:text_color_hex" => {
@@ -2577,6 +2578,54 @@ fn render_video_clip_effect_tab(
     input: &mut InputState,
 ) -> f32 {
     let local_t = (state.playhead_sec - clip.timeline_start).clamp(0.0, clip.duration);
+
+    // 0. Procedural Background Generator Card (all 10 Shrimply generators)
+    if clip.background.is_some()
+        || matches!(
+            anakot_core::infer_strip_type(clip),
+            anakot_core::StripType::Background | anakot_core::StripType::Color
+        )
+    {
+        y = crate::ui_background::render_background_card(
+            state,
+            clip,
+            local_t,
+            x,
+            y,
+            w,
+            scroll_view,
+            ui,
+            text,
+            hits,
+            input,
+        );
+        y += 10.0;
+    }
+
+    // 0b. Shrimply Paint Inspector Cards (Palette, Stroke, Stroke Transform)
+    if clip.paint.is_some()
+        || anakot_core::infer_strip_type(clip) == anakot_core::StripType::Paint
+    {
+        let mut paint_ui = std::mem::take(&mut state.paint_preview);
+        let t_now = state.time_sec;
+        y = crate::ui_paint::render_paint_inspector_cards(
+            state,
+            &mut paint_ui,
+            clip,
+            local_t,
+            x,
+            y,
+            w,
+            scroll_view,
+            ui,
+            text,
+            hits,
+            input,
+            t_now,
+        );
+        state.paint_preview = paint_ui;
+        y += 10.0;
+    }
 
     // 1. Collapsible Compositing Card (Opacity + Blend Mode — matches reference image 2!)
     y = render_compositing_card(state, clip, local_t, x, y, w, scroll_view, ui, text, hits, input);
@@ -5475,6 +5524,7 @@ pub(crate) fn default_text_strip_data() -> TextStripData {
         box_enabled: Some(false),
         box_color: None,
         box_margin: None,
+        ..TextStripData::default()
     }
 }
 

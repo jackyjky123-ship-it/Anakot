@@ -161,6 +161,7 @@ mod tests {
             end_frame: None,
             preview_range: None,
             color_management: None,
+            default_font_family: None,
             created_at: String::new(),
             updated_at: String::new(),
         };

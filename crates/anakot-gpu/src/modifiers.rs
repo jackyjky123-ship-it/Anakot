@@ -74,6 +74,7 @@ pub struct ModifierPipeline {
     uniform_capacity: usize,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    uniform_cursor: usize,
     ping: Option<PingPongSlot>,
     pong: Option<PingPongSlot>,
 }
@@ -170,7 +171,7 @@ impl ModifierPipeline {
             ..Default::default()
         });
 
-        let uniform_capacity = 64;
+        let uniform_capacity = 256;
         let (uniform_buffer, uniform_bind_group) = Self::create_uniform_buffer(
             device,
             &uniform_layout,
@@ -189,9 +190,15 @@ impl ModifierPipeline {
             uniform_capacity,
             uniform_buffer,
             uniform_bind_group,
+            uniform_cursor: 0,
             ping: None,
             pong: None,
         }
+    }
+
+    /// Reset the dynamic uniform ring cursor at the start of each frame / CommandEncoder.
+    pub fn begin_frame(&mut self) {
+        self.uniform_cursor = 0;
     }
 
     fn create_uniform_buffer(
@@ -331,8 +338,10 @@ impl ModifierPipeline {
         }
 
         let elem_size = std::mem::size_of::<ModifierUniformGpu>() as u64;
-        if passes.len() > self.uniform_capacity {
-            let new_cap = passes.len().next_power_of_two();
+        let base_slot = self.uniform_cursor;
+        let needed = base_slot + passes.len();
+        if needed > self.uniform_capacity {
+            let new_cap = needed.next_power_of_two().max(256);
             let (buf, bg) = Self::create_uniform_buffer(
                 ctx.device(),
                 &self.uniform_layout,
@@ -343,7 +352,10 @@ impl ModifierPipeline {
             self.uniform_buffer = buf;
             self.uniform_bind_group = bg;
             self.uniform_capacity = new_cap;
+            self.uniform_cursor = 0;
         }
+        let slot_start = self.uniform_cursor;
+        self.uniform_cursor += passes.len();
 
         // Pack all pass uniforms into one stride-aligned byte upload (scrubbing any non-finite floats).
         let stride = self.uniform_stride as usize;
@@ -354,13 +366,15 @@ impl ModifierPipeline {
             let bytes = bytemuck::bytes_of(&safe);
             staging[idx * stride..idx * stride + bytes.len()].copy_from_slice(bytes);
         }
-        ctx.queue().write_buffer(&self.uniform_buffer, 0, &staging);
+        let base_byte_offset = slot_start as u64 * self.uniform_stride;
+        ctx.queue()
+            .write_buffer(&self.uniform_buffer, base_byte_offset, &staging);
 
         let src_bg =
             Self::create_tex_bind_group(ctx.device(), &self.tex_layout, &self.sampler, src_view);
 
         if passes.len() == 1 {
-            self.encode_single_pass(encoder, &src_bg, dst_view, 0);
+            self.encode_single_pass(encoder, &src_bg, dst_view, base_byte_offset as u32);
             return 1;
         }
 
@@ -370,7 +384,7 @@ impl ModifierPipeline {
 
         let last_idx = passes.len() - 1;
         for idx in 0..passes.len() {
-            let offset = (idx as u64 * self.uniform_stride) as u32;
+            let offset = (base_byte_offset + idx as u64 * self.uniform_stride) as u32;
             let in_bg = if idx == 0 {
                 &src_bg
             } else if idx % 2 == 1 {

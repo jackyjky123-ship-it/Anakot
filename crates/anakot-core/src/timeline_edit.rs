@@ -944,6 +944,197 @@ pub fn box_select_clips(
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Shrimply-Style Frame-Grid Track Add Pipeline (`prepare_track_add`)
+// ---------------------------------------------------------------------------
+
+/// The four Video-track generated clip creation actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackAddAction {
+    Text,
+    Shape,
+    Paint,
+    Background,
+}
+
+impl TrackAddAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Shape => "Shape",
+            Self::Paint => "Paint",
+            Self::Background => "Background",
+        }
+    }
+
+    pub const fn default_clip_name(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Shape => "Shape",
+            Self::Paint => "Paint",
+            Self::Background => "Background",
+        }
+    }
+
+    pub const fn supports_track_kind(self, kind: TrackKind) -> bool {
+        match self {
+            Self::Text => matches!(kind, TrackKind::Video | TrackKind::Caption),
+            Self::Shape | Self::Paint | Self::Background => matches!(kind, TrackKind::Video),
+        }
+    }
+}
+
+/// Pure validated insertion window produced by [`prepare_track_add`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedTrackAdd {
+    pub track_id: String,
+    pub track_name: String,
+    pub track_kind: TrackKind,
+    pub track_hidden: bool,
+    pub start: f64,
+    pub duration: f64,
+}
+
+/// Strict refusal reasons when a track add cannot proceed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TrackAddError {
+    #[error("target track `{0}` not found")]
+    TrackNotFound(String),
+    #[error("track `{track_name}` is locked")]
+    TrackLocked {
+        track_id: String,
+        track_name: String,
+    },
+    #[error("cannot add {} to track `{track_name}`", action.label())]
+    IncompatibleTrackKind {
+        track_name: String,
+        track_kind: TrackKind,
+        action: TrackAddAction,
+    },
+    #[error("position on track `{track_name}` is already occupied")]
+    PositionOccupied {
+        track_id: String,
+        track_name: String,
+    },
+    #[error("not enough free space on track `{track_name}`")]
+    InsufficientSpace {
+        track_id: String,
+        track_name: String,
+    },
+}
+
+/// Snap a timeline timestamp (seconds) onto the project frame grid (`1 / fps`).
+pub fn snap_time_to_frame_grid(time_sec: f64, fps: f64) -> f64 {
+    let safe_t = if time_sec.is_finite() {
+        time_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_fps = if fps.is_finite() && fps > 0.0 {
+        fps
+    } else {
+        30.0
+    };
+    (safe_t * safe_fps).round() / safe_fps
+}
+
+/// Strict Shrimply-style track insertion validator and frame-grid planner:
+/// 1. Validates track exists, is unlocked, and `action` is valid for `track.kind`.
+/// 2. Snaps `raw_start_sec` to the project frame grid (`1 / fps`).
+/// 3. Rejects with [`TrackAddError::PositionOccupied`] if any clip on `track_id`
+///    already occupies the snapped start time.
+/// 4. Computes `end = snap(start + default_duration_sec)` and clamps `end` to the
+///    earliest subsequent clip's `timeline_start` on `track_id`.
+/// 5. Never creates overflow tracks or mutates the manifest.
+pub fn prepare_track_add(
+    manifest: &ProjectManifest,
+    track_id: &str,
+    raw_start_sec: f64,
+    default_duration_sec: f64,
+    action: TrackAddAction,
+) -> Result<PreparedTrackAdd, TrackAddError> {
+    let Some(track) = manifest.tracks.iter().find(|t| t.id == track_id) else {
+        return Err(TrackAddError::TrackNotFound(track_id.to_string()));
+    };
+    if track.locked {
+        return Err(TrackAddError::TrackLocked {
+            track_id: track.id.clone(),
+            track_name: track.name.clone(),
+        });
+    }
+    if !action.supports_track_kind(track.kind) {
+        return Err(TrackAddError::IncompatibleTrackKind {
+            track_name: track.name.clone(),
+            track_kind: track.kind,
+            action,
+        });
+    }
+
+    let fps = if manifest.fps.is_finite() && manifest.fps > 0.0 {
+        manifest.fps
+    } else {
+        30.0
+    };
+    let frame_step = 1.0 / fps;
+    let start = snap_time_to_frame_grid(raw_start_sec, fps);
+
+    // Reject if the snapped start position is already occupied by a clip on this track.
+    let occupied = manifest.clips.iter().any(|clip| {
+        clip.track_id == track.id
+            && clip.timeline_start <= start + EPS
+            && start < clip.timeline_end() - EPS
+    });
+    if occupied {
+        return Err(TrackAddError::PositionOccupied {
+            track_id: track.id.clone(),
+            track_name: track.name.clone(),
+        });
+    }
+
+    let default_dur = if default_duration_sec.is_finite() && default_duration_sec > 0.0 {
+        default_duration_sec
+    } else {
+        4.0
+    };
+    let mut end = snap_time_to_frame_grid(start + default_dur, fps).max(start + frame_step);
+
+    // Clamp end to the earliest clip starting strictly after `start` on this track.
+    if let Some(next_start) = manifest
+        .clips
+        .iter()
+        .filter(|clip| clip.track_id == track.id && clip.timeline_start > start + EPS)
+        .map(|clip| clip.timeline_start)
+        .fold(None, |acc: Option<f64>, s| Some(acc.map_or(s, |cur| cur.min(s))))
+    {
+        if next_start < end {
+            // Floor to frame grid without exceeding next_start.
+            let snapped_cap = ((next_start * fps).floor() / fps).min(next_start);
+            end = if snapped_cap > start + EPS {
+                snapped_cap
+            } else {
+                next_start
+            };
+        }
+    }
+
+    let duration = end - start;
+    if duration < MIN_CLIP_DURATION.min(frame_step * 0.5) {
+        return Err(TrackAddError::InsufficientSpace {
+            track_id: track.id.clone(),
+            track_name: track.name.clone(),
+        });
+    }
+
+    Ok(PreparedTrackAdd {
+        track_id: track.id.clone(),
+        track_name: track.name.clone(),
+        track_kind: track.kind,
+        track_hidden: track.hidden,
+        start,
+        duration,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,6 +1182,7 @@ mod tests {
             end_frame: None,
             preview_range: None,
             color_management: None,
+            default_font_family: None,
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -1249,5 +1441,29 @@ mod tests {
         assert!((l_akfs[0].time - 0.4).abs() < 1e-6);
         assert_eq!(r_akfs.len(), 1);
         assert!((r_akfs[0].time - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prepare_track_add_snaps_clamps_and_rejects_occupied_or_locked() {
+        let mut m = sample_manifest();
+        m.clips.push(Clip::new("c3", "v1", TrackKind::Video, "Clip 3", 10.0, 2.0));
+
+        // 1. Occupied start position is strictly rejected (no overflow).
+        let err = prepare_track_add(&m, "v1", 1.2, 4.0, TrackAddAction::Background).unwrap_err();
+        assert!(matches!(err, TrackAddError::PositionOccupied { .. }));
+
+        // 2. Gap [8..10] snaps start to 30fps grid and clamps 4s default to 2s gap!
+        let prep = prepare_track_add(&m, "v1", 8.01, 4.0, TrackAddAction::Background).unwrap();
+        assert!((prep.start - 8.0).abs() < 1e-6);
+        assert!((prep.duration - 2.0).abs() < 1e-6);
+
+        // 3. Incompatible track kind (Background on Audio) rejected.
+        let err_audio = prepare_track_add(&m, "a1", 0.0, 4.0, TrackAddAction::Background).unwrap_err();
+        assert!(matches!(err_audio, TrackAddError::IncompatibleTrackKind { .. }));
+
+        // 4. Locked track rejected.
+        m.tracks[0].locked = true;
+        let err_lock = prepare_track_add(&m, "v1", 14.0, 4.0, TrackAddAction::Shape).unwrap_err();
+        assert!(matches!(err_lock, TrackAddError::TrackLocked { .. }));
     }
 }

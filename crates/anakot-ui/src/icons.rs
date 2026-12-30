@@ -74,6 +74,7 @@ pub enum Icon {
     Playback,
     VisualLayer,
     Settings,
+    Wallpaper,
 }
 
 /// Draw `icon` centered inside `rect` using `color`.
@@ -710,6 +711,38 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
         }
         Icon::Minus => {
             ui.push_line([cx - r * 0.68, cy], [cx + r * 0.68, cy], stroke, color);
+        }
+        Icon::Wallpaper => {
+            // Framed backdrop with diagonal horizon/sun accent (Background clip action)
+            let frame = UiRect::new(cx - r * 0.88, cy - r * 0.72, r * 1.76, r * 1.44);
+            ui.push_rounded_rect(frame, [0.0; 4], 2.0, color, stroke);
+            // Subtle horizon ridge & top-left dot
+            ui.push_line(
+                [frame.x + stroke, frame.y + frame.h * 0.74],
+                [cx - r * 0.14, cy + r * 0.04],
+                stroke * 0.9,
+                color,
+            );
+            ui.push_line(
+                [cx - r * 0.14, cy + r * 0.04],
+                [cx + r * 0.24, cy + r * 0.36],
+                stroke * 0.9,
+                color,
+            );
+            ui.push_line(
+                [cx + r * 0.24, cy + r * 0.36],
+                [frame.x + frame.w - stroke, cy - r * 0.06],
+                stroke * 0.9,
+                color,
+            );
+            ui.push_circle(
+                cx - r * 0.36,
+                cy - r * 0.26,
+                (stroke * 0.9).max(1.3),
+                color,
+                [0.0; 4],
+                0.0,
+            );
         }
     }
 }

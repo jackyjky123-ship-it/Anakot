@@ -54,6 +54,8 @@ fn strip_type_label(strip_type: StripType) -> &'static str {
         StripType::Sound => "sound",
         StripType::Text => "text",
         StripType::Shape => "shape",
+        StripType::Paint => "paint",
+        StripType::Background => "background",
         StripType::Color => "color",
         StripType::Adjustment => "adjustment",
         StripType::Effect => "effect",

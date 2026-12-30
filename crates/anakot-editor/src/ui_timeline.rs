@@ -692,7 +692,7 @@ fn render_tracks_and_clips(
             }
 
             // Quick-add layer icons per track family:
-            // Video -> [A Text] [Shapes] [Effect] [Image]; Caption -> [A Text] only; Audio -> none.
+            // Video -> [Text] [Shape] [Paint] [Background]; Caption -> [Text] only; Audio -> none.
             if show_quick_add {
                 let mut qx = add_r.x + add_r.w + 4.0;
                 ui.push_line([qx - 2.0, iy + 3.0], [qx - 2.0, iy + icon_s - 3.0], 1.0, BORDER_SUBTLE);
@@ -700,8 +700,8 @@ fn render_tracks_and_clips(
                     let (qicon, qid_prefix) = match qkind {
                         QuickAddKind::Text => (Icon::TextLayer, "track:add_text"),
                         QuickAddKind::Shape => (Icon::Shapes, "track:add_shape"),
-                        QuickAddKind::Effect => (Icon::Palette, "track:add_effect"),
-                        QuickAddKind::Image => (Icon::Image, "track:add_image"),
+                        QuickAddKind::Paint => (Icon::Palette, "track:add_paint"),
+                        QuickAddKind::Background => (Icon::Wallpaper, "track:add_background"),
                     };
                     let qr = UiRect::new(qx, iy, icon_s, icon_s);
                     let resp = draw_icon_button(
@@ -806,8 +806,8 @@ fn render_tracks_and_clips(
         match qkind {
             QuickAddKind::Text => state.add_text_layer_on_track(&tid),
             QuickAddKind::Shape => state.add_shape_layer_on_track(&tid),
-            QuickAddKind::Effect => state.trigger_effect_quick_add_on_track(&tid),
-            QuickAddKind::Image => state.begin_add_image_layer_on_track(&tid),
+            QuickAddKind::Paint => state.add_paint_layer_on_track(&tid),
+            QuickAddKind::Background => state.add_background_layer_on_track(&tid),
         }
     }
     if let Some((tid, kind)) = toggle_track_vis {
@@ -920,6 +920,7 @@ fn render_tracks_and_clips(
                     StripType::Effect
                     | StripType::Adjustment
                     | StripType::Color
+                    | StripType::Background
                     | StripType::Movie,
                 ) => (
                     TRACK_EFFECT_FILL,
@@ -1864,10 +1865,13 @@ fn clip_type_icon(clip: &anakot_core::Clip) -> Icon {
         TrackKind::Video => match clip.strip_type {
             Some(StripType::Text) => Icon::TextLayer,
             Some(StripType::Shape) => Icon::Shapes,
+            Some(StripType::Paint) => Icon::Palette,
+            Some(StripType::Background) => Icon::Wallpaper,
             Some(StripType::Image) => Icon::Image,
-            Some(StripType::Effect | StripType::Adjustment | StripType::Color) => Icon::Palette,
+            Some(StripType::Effect | StripType::Adjustment | StripType::Color) => Icon::Wallpaper,
             Some(StripType::Motion) => Icon::Shapes,
             Some(StripType::Meta) => Icon::Folder,
+            _ if clip.background.is_some() => Icon::Wallpaper,
             _ if clip.shape.is_some() => Icon::Shapes,
             _ => Icon::Video,
         },

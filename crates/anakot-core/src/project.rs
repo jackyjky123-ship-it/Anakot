@@ -1,8 +1,11 @@
 //! Core NLE project manifest, tracks, clips, transitions, modifiers, keyframes,
 //! markers, media metadata, and export contracts.
 
+use crate::background::BackgroundStripData;
 use crate::modifiers::{AudioModifier, ClipTransitions, TransitionPreset, VisualModifier};
+use crate::paint::PaintStripData;
 use crate::shape::ShapeStripData;
+use crate::text_style::{sanitize_text_strip_data, TextDirection, TextFontStyle};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -108,6 +111,8 @@ pub enum StripType {
     Sound,
     Text,
     Shape,
+    Paint,
+    Background,
     Color,
     Adjustment,
     Effect,
@@ -374,6 +379,65 @@ pub struct TextStripData {
     pub box_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub box_margin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_families: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_tolerant"
+    )]
+    pub font_style: Option<TextFontStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_tolerant"
+    )]
+    pub direction: Option<TextDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_roundness: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_distance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_direction_degrees: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_width: Option<f32>,
+}
+
+impl Default for TextStripData {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            size: crate::text_style::DEFAULT_TEXT_FONT_SIZE as f64,
+            color: "#f0f0f5".to_string(),
+            align: TextAlign::Center,
+            valign: None,
+            wrap_width: None,
+            outline: None,
+            shadow: None,
+            font_family: Some(crate::text_style::DEFAULT_TEXT_FONT_FAMILY.to_string()),
+            bold: None,
+            italic: None,
+            box_enabled: Some(false),
+            box_color: None,
+            box_margin: None,
+            font_families: None,
+            font_style: None,
+            font_weight: None,
+            tracking: None,
+            line_height: None,
+            direction: None,
+            background_roundness: None,
+            shadow_distance: None,
+            shadow_direction_degrees: None,
+            shadow_width: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -609,6 +673,24 @@ pub struct Keyframe {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ColorKeyframe {
+    pub id: String,
+    pub time: f64,
+    pub value: [f32; 4],
+    #[serde(default)]
+    pub easing: EasingType,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepKeyframe {
+    pub id: String,
+    pub time: f64,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClipTransform {
     #[serde(default)]
     pub x: f64,
@@ -739,6 +821,10 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyframes: Option<BTreeMap<String, Vec<Keyframe>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_keyframes: Option<BTreeMap<String, Vec<ColorKeyframe>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_keyframes: Option<BTreeMap<String, Vec<StepKeyframe>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -772,6 +858,10 @@ pub struct Clip {
     pub text: Option<TextStripData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<ShapeStripData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<PaintStripData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<BackgroundStripData>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -862,6 +952,8 @@ impl Clip {
             cut_transition: None,
             waveform_peaks: None,
             keyframes: None,
+            color_keyframes: None,
+            step_keyframes: None,
             color: None,
             notes: None,
             strip_type: None,
@@ -871,6 +963,8 @@ impl Clip {
             effect: None,
             text: None,
             shape: None,
+            paint: None,
+            background: None,
             modifiers: None,
             filter: None,
             flip_x: None,
@@ -959,6 +1053,8 @@ pub struct ProjectManifest {
         deserialize_with = "deserialize_opt_tolerant"
     )]
     pub color_management: Option<ColorManagementSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_font_family: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -986,8 +1082,14 @@ fn has_image_extension(source_path: Option<&str>) -> bool {
 
 /// Infer the default `StripType` when `clip.strip_type` is omitted.
 pub fn infer_strip_type(clip: &Clip) -> StripType {
+    if clip.background.is_some() {
+        return StripType::Background;
+    }
     if clip.shape.is_some() {
         return StripType::Shape;
+    }
+    if clip.paint.is_some() {
+        return StripType::Paint;
     }
     if clip.motion_path().is_some() {
         return StripType::Motion;
@@ -1067,6 +1169,15 @@ fn normalize_clip(clip: &mut Clip) {
     };
     if let Some(shape) = &mut clip.shape {
         shape.sanitize();
+    }
+    if let Some(paint) = &mut clip.paint {
+        paint.sanitize();
+    }
+    if let Some(text) = &mut clip.text {
+        sanitize_text_strip_data(text);
+    }
+    if let Some(bg) = &mut clip.background {
+        bg.sanitize();
     }
     if clip.strip_type.is_none() {
         clip.strip_type = Some(infer_strip_type(clip));
@@ -1449,6 +1560,7 @@ mod tests {
             end_frame: None,
             preview_range: None,
             color_management: None,
+            default_font_family: None,
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -1542,6 +1654,7 @@ mod tests {
             end_frame: None,
             preview_range: None,
             color_management: None,
+            default_font_family: None,
             created_at: String::new(),
             updated_at: String::new(),
         };

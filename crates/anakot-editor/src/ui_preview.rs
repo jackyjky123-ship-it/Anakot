@@ -53,8 +53,91 @@ pub fn render_preview_chrome(
         );
     }
 
+    // Active Paint clip interactive canvas toolbar & pointer handling.
+    let active_paint_clip_info: Option<(String, f64)> = if !state.select_object_mode
+        && !state.show_ruler
+    {
+        state.primary_selected_clip().and_then(|c| {
+            let st = c
+                .strip_type
+                .unwrap_or_else(|| anakot_core::infer_strip_type(c));
+            if st != anakot_core::StripType::Paint && c.paint.is_none() {
+                return None;
+            }
+            if c.muted == Some(true)
+                || c.locked == Some(true)
+                || state.playhead_sec < c.timeline_start
+                || state.playhead_sec >= c.timeline_end()
+            {
+                return None;
+            }
+            let track = state.manifest.tracks.iter().find(|t| t.id == c.track_id);
+            if track.is_some_and(|t| t.hidden || t.locked) {
+                return None;
+            }
+            let local_t = (state.playhead_sec - c.timeline_start).clamp(0.0, c.duration);
+            Some((c.id.clone(), local_t))
+        })
+    } else {
+        None
+    };
+
+    let mut paint_consumed_stage = false;
+    if let Some((paint_clip_id, paint_local_t)) = active_paint_clip_info {
+        let mut paint_ui = std::mem::take(&mut state.paint_preview);
+        let toolbar_r = crate::ui_paint::render_paint_preview_toolbar(
+            state,
+            &mut paint_ui,
+            &paint_clip_id,
+            paint_local_t,
+            layout.preview_stage,
+            overlay,
+            text,
+            hits,
+            input,
+        );
+        paint_consumed_stage = crate::ui_paint::handle_paint_canvas_input(
+            state,
+            &mut paint_ui,
+            &paint_clip_id,
+            paint_local_t,
+            layout.preview_stage,
+            toolbar_r,
+            overlay,
+            input,
+        );
+        state.paint_preview = paint_ui;
+    }
+
+    // Double-click inline preview text editor (Slice 3).
+    let mut inline_text_active = false;
+    if !paint_consumed_stage {
+        let mut inline = std::mem::take(&mut state.inline_text_edit);
+        if !inline.is_active() {
+            crate::ui_text_edit::try_begin_inline_text_edit_on_double_click(
+                &mut inline,
+                state,
+                layout.preview_stage,
+                text,
+                input,
+            );
+        }
+        inline_text_active = crate::ui_text_edit::render_inline_text_editor_overlay(
+            &mut inline,
+            state,
+            layout.preview_stage,
+            overlay,
+            text,
+            hits,
+            input,
+        );
+        state.inline_text_edit = inline;
+    }
+
     // Pointer (V) direct stage drag for text, media, and motion clips.
-    handle_stage_pointer_move(state, layout.preview_stage, text, input);
+    if !paint_consumed_stage && !inline_text_active {
+        handle_stage_pointer_move(state, layout.preview_stage, text, input);
+    }
     // Object-selection drag interaction directly on the preview stage.
     handle_stage_object_selection(state, layout.preview_stage, text, hits, input);
     // Ruler & Measure drag interaction when Ruler mode is active.
@@ -539,6 +622,7 @@ fn render_preview_rail(
 }
 
 
+#[allow(dead_code)]
 struct TextClipStageLayout {
     box_r: UiRect,
     hit_r: UiRect,
@@ -1385,108 +1469,45 @@ pub fn render_preview_stage_overlay(
         }
     }
 
-    // Render all visible clip-level `TextStripData` overlays at playhead sorted bottom-to-top
-    // by sequencer channel (works both over MotionScenes AND standalone caption/text clips).
-    let sy_stage = stage.h / state.manifest.height.max(1) as f32;
-    let sx_stage = stage.w / state.manifest.width.max(1) as f32;
-    let primary_sel_id = state.selected_clip_ids.first().map(String::as_str);
-    let mut text_clips: Vec<(i32, &anakot_core::Clip)> = state
-        .manifest
-        .clips
-        .iter()
-        .filter(|c| c.text.is_some())
-        .map(|c| {
-            let ch = state
-                .manifest
-                .tracks
-                .iter()
-                .find(|tr| tr.id == c.track_id)
-                .map(|tr| channel_of_track(tr, &state.manifest.tracks))
-                .unwrap_or(1);
-            (ch, c)
-        })
-        .collect();
-    text_clips.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.timeline_start.total_cmp(&b.1.timeline_start))
-            .then_with(|| a.1.id.cmp(&b.1.id))
-    });
-
-    let mut selected_text_bounds: Option<(UiRect, f64, f64)> = None;
-    for (_, clip) in text_clips {
-        let Some(txt) = &clip.text else {
-            continue;
-        };
-        let Some(tlayout) = compute_text_clip_stage_layout(state, clip, stage, text) else {
-            continue;
-        };
-        drew_stage_content = true;
-        let box_r = tlayout.box_r;
-        let style = tlayout.style;
-        let clip_op = tlayout.clip_op;
-
-        // Optional background box behind text
-        if txt.box_enabled.unwrap_or(false) {
-            let pad = txt.box_margin.unwrap_or(10.0) as f32 * sy_stage.max(0.5);
-            let measured_h = text.measure_wrapped_height(&txt.text, box_r.w - pad * 2.0, style);
-            let bg_r = UiRect::new(
-                box_r.x - pad * 0.5,
-                box_r.y - pad * 0.5,
-                box_r.w + pad,
-                (measured_h + pad).min(box_r.h + pad),
-            );
-            let mut bg_col = txt
-                .box_color
-                .as_deref()
-                .map(|c| parse_hex_rgba(c, theme::hex_alpha(0x181825, 0.82)))
-                .unwrap_or_else(|| theme::hex_alpha(0x181825, 0.82));
-            bg_col[3] *= 0.85 * clip_op;
-            overlay.push_rounded_rect(bg_r, bg_col, 6.0, [0.0; 4], 0.0);
-        }
-
-        // Optional drop shadow
-        if let Some(sh) = &txt.shadow {
-            let mut sh_col = parse_hex_rgba(&sh.color, theme::hex_alpha(0x000000, 0.75));
-            sh_col[3] *= 0.72 * clip_op;
-            let sdx = (sh.dx as f32 * sx_stage).clamp(-12.0, 12.0);
-            let sdy = (sh.dy as f32 * sy_stage).clamp(-12.0, 12.0);
-            text.draw_stage_text(
-                overlay,
-                UiRect::new(box_r.x + sdx, box_r.y + sdy, box_r.w, box_r.h),
-                &txt.text,
-                TextStyle {
-                    color: sh_col,
-                    ..style
-                },
-            );
-        }
-
-        // Optional crisp outline stroke (4 cardinal offsets)
-        if let Some(out) = &txt.outline {
-            let mut out_col = parse_hex_rgba(&out.color, theme::hex(0x11111b));
-            out_col[3] *= clip_op;
-            let ow = (out.width as f32 * sy_stage).clamp(1.0, 4.0);
-            for (ox, oy) in [(-ow, 0.0), (ow, 0.0), (0.0, -ow), (0.0, ow)] {
-                text.draw_stage_text(
-                    overlay,
-                    UiRect::new(box_r.x + ox, box_r.y + oy, box_r.w, box_r.h),
-                    &txt.text,
-                    TextStyle {
-                        color: out_col,
-                        ..style
-                    },
-                );
+    // Check if any visible visual clip (Background, Color, Shape, Paint, Text, Motion, Movie, Image)
+    // is active at the playhead so the empty-stage message never overlays GPU-composited content.
+    if !drew_stage_content {
+        let t = state.playhead_sec;
+        drew_stage_content = state.manifest.clips.iter().any(|c| {
+            if c.muted == Some(true) || t < c.timeline_start || t >= c.timeline_end() {
+                return false;
             }
-        }
+            let track = state.manifest.tracks.iter().find(|tr| tr.id == c.track_id);
+            if track.is_some_and(|tr| tr.hidden) {
+                return false;
+            }
+            let st = c
+                .strip_type
+                .unwrap_or_else(|| anakot_core::infer_strip_type(c));
+            c.kind != anakot_core::TrackKind::Audio && st != anakot_core::StripType::Sound
+        });
+    }
 
-        text.draw_stage_text(overlay, box_r, &txt.text, style);
-
-        if primary_sel_id == Some(clip.id.as_str()) {
-            let px = evaluate_clip_property_at(clip, "transform.x", tlayout.local_t)
-                .unwrap_or(clip.transform.x);
-            let py = evaluate_clip_property_at(clip, "transform.y", tlayout.local_t)
-                .unwrap_or(clip.transform.y);
-            selected_text_bounds = Some((tlayout.hit_r, px, py));
+    // Clip-level `TextStripData` glyphs are GPU-composited in ascending track channel order via
+    // `StageCompositor::render_text_layer`. Here we only compute the selection frame for the
+    // selected Text clip (when not actively inline-editing it on canvas).
+    let primary_sel_id = state.selected_clip_ids.first().map(String::as_str);
+    let mut selected_text_bounds: Option<(UiRect, f64, f64)> = None;
+    if let Some(sel_id) = primary_sel_id {
+        if !state.inline_text_edit.is_editing_clip(sel_id) {
+            if let Some(clip) = state.manifest.clips.iter().find(|c| c.id == sel_id) {
+                if clip.text.is_some() {
+                    if let Some(tlayout) = compute_text_clip_stage_layout(state, clip, stage, text)
+                    {
+                        drew_stage_content = true;
+                        let px = evaluate_clip_property_at(clip, "transform.x", tlayout.local_t)
+                            .unwrap_or(clip.transform.x);
+                        let py = evaluate_clip_property_at(clip, "transform.y", tlayout.local_t)
+                            .unwrap_or(clip.transform.y);
+                        selected_text_bounds = Some((tlayout.hit_r, px, py));
+                    }
+                }
+            }
         }
     }
 

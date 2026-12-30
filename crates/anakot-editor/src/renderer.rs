@@ -2,14 +2,13 @@
 //! `StageCompositor`, `WaveformRenderer`, `TextRenderer`, split-pane resizers,
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
-use crate::state::{ActiveDrag, ActiveStageVisual, EditorState, StageMediaStatus};
+use crate::state::{ActiveDrag, EditorState, StageMediaStatus};
 use crate::{
     ui_chat, ui_header, ui_inspector, ui_mcp, ui_preview, ui_settings, ui_timeline, ui_updater,
     ui_welcome,
 };
 use anakot_gpu::{
-    ActiveTransitionPreset, GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect,
-    WaveformRenderer,
+    GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer,
 };
 use anakot_media::{PreviewFrameLookup, PreviewMediaDecoder, DEFAULT_PREVIEW_MAX_DIM};
 use anakot_ui::theme::{
@@ -20,6 +19,7 @@ use anakot_ui::{
     compute_studio_layout, draw_icon_button, draw_text_button, draw_text_input, ButtonTone, HitMap,
     Icon, InputState, StudioLayout, TextAlign, TextRenderer, TextStyle,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const STAGE_MEDIA_TEX_KEY: &str = "__stage_media__";
@@ -33,7 +33,7 @@ pub struct StudioRenderer {
     pub text: TextRenderer,
     pub hits: HitMap,
     media_decoder: PreviewMediaDecoder,
-    uploaded_stage_media: Option<(PathBuf, u64)>,
+    uploaded_stage_media: HashMap<String, (PathBuf, u64)>,
     base_atlas_ver: u64,
     overlay_atlas_ver: u64,
     stage_target: OffscreenTarget,
@@ -53,7 +53,7 @@ impl StudioRenderer {
             text: TextRenderer::new(),
             hits: HitMap::new(),
             media_decoder: PreviewMediaDecoder::new(),
-            uploaded_stage_media: None,
+            uploaded_stage_media: HashMap::new(),
             base_atlas_ver: 0,
             overlay_atlas_ver: 0,
             stage_target,
@@ -95,6 +95,9 @@ impl StudioRenderer {
 
         self.text.set_scale_factor(scale_factor);
         self.text.begin_frame();
+        if state.available_font_families.is_empty() {
+            state.available_font_families = self.compositor.available_font_families().to_vec();
+        }
 
         self.ui_base
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
@@ -323,76 +326,120 @@ impl StudioRenderer {
             panel_input,
         );
 
-        // Resolve active video/image media frame BEFORE overlay so loading/error/ready
-        // status renders accurately on the exact same frame.
-        enum PreparedMediaDraw {
-            Ready {
-                width: u32,
-                height: u32,
-                local_t: f64,
-                offset_xy: [f64; 2],
-                scale_xy: [f64; 2],
-                rotation_deg: f64,
-                opacity: f64,
-                transition: Option<ActiveTransitionPreset>,
-                modifiers: Vec<anakot_core::VisualModifier>,
-            },
-            None,
-        }
+        // Collect ALL visible visual clips active at `playhead_sec` in ascending channel order
+        // so live preview matches `pipe_export` 1:1 (Background, Color, Motion, Movie, Image, Shape, Paint).
+        let playhead_t = state.playhead_sec;
+        let mut active_visual_clips: Vec<(i32, usize)> = state
+            .manifest
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.muted != Some(true)
+                    && playhead_t >= c.timeline_start
+                    && playhead_t < c.timeline_end()
+            })
+            .filter_map(|(idx, c)| {
+                let track = state.manifest.tracks.iter().find(|tr| tr.id == c.track_id);
+                if track.is_some_and(|tr| tr.hidden) {
+                    return None;
+                }
+                let st = c
+                    .strip_type
+                    .unwrap_or_else(|| anakot_core::infer_strip_type(c));
+                if c.kind == anakot_core::TrackKind::Audio || st == anakot_core::StripType::Sound {
+                    return None;
+                }
+                let ch = track
+                    .map(|tr| anakot_core::channel_of_track(tr, &state.manifest.tracks))
+                    .unwrap_or(1);
+                Some((ch, idx))
+            })
+            .collect();
+        active_visual_clips.sort_by(|a, b| {
+            let ca = &state.manifest.clips[a.1];
+            let cb = &state.manifest.clips[b.1];
+            a.0.cmp(&b.0)
+                .then_with(|| ca.timeline_start.total_cmp(&cb.timeline_start))
+                .then_with(|| ca.id.cmp(&cb.id))
+        });
 
-        let mut prepared_media = PreparedMediaDraw::None;
+        // Pre-decode any active Movie/Image media frames BEFORE stage overlay so status
+        // renders accurately on the exact same frame.
+        let mut ready_media_frames: HashMap<String, (String, u32, u32)> = HashMap::new();
         let mut next_media_status = None;
-        match state.active_stage_visual() {
-            Some(ActiveStageVisual::Scene(_)) => {
-                self.media_decoder.set_idle();
+        let mut saw_any_media = false;
+        for &(_ch, idx) in &active_visual_clips {
+            let clip = &state.manifest.clips[idx];
+            let st = clip
+                .strip_type
+                .unwrap_or_else(|| anakot_core::infer_strip_type(clip));
+            if !matches!(st, anakot_core::StripType::Movie | anakot_core::StripType::Image) {
+                continue;
             }
-            Some(ActiveStageVisual::Media(media)) => {
-                let lookup = self.media_decoder.request_frame(
-                    &media.resolved_path,
-                    media.source_time_sec,
-                    media.is_image,
-                    state.is_playing,
-                    DEFAULT_PREVIEW_MAX_DIM,
-                );
-                match lookup {
-                    PreviewFrameLookup::Ready {
-                        frame, revision, ..
-                    } => {
-                        let key = (media.resolved_path.clone(), revision);
-                        if self.uploaded_stage_media.as_ref() != Some(&key) {
-                            self.compositor.upload_media_frame(
-                                ctx,
-                                STAGE_MEDIA_TEX_KEY,
-                                frame.width,
-                                frame.height,
-                                &frame.rgba,
-                            );
-                            self.uploaded_stage_media = Some(key);
-                        }
-                        next_media_status = Some(StageMediaStatus::Ready);
-                        prepared_media = PreparedMediaDraw::Ready {
-                            width: frame.width,
-                            height: frame.height,
-                            local_t: media.local_time_sec,
-                            offset_xy: media.offset_xy,
-                            scale_xy: media.scale_xy,
-                            rotation_deg: media.rotation_deg,
-                            opacity: media.opacity,
-                            transition: media.transition,
-                            modifiers: media.modifiers,
-                        };
-                    }
-                    PreviewFrameLookup::Loading => {
-                        next_media_status = Some(StageMediaStatus::Loading);
-                    }
-                    PreviewFrameLookup::Error(msg) => {
-                        next_media_status = Some(StageMediaStatus::Error(msg));
-                    }
+            let Some(src) = clip
+                .source_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            else {
+                continue;
+            };
+            saw_any_media = true;
+            let resolved_path = state.resolve_media_path(src);
+            let is_image = st == anakot_core::StripType::Image
+                || resolved_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tif" | "tiff" | "avif"
+                        )
+                    });
+            let local_t = (playhead_t - clip.timeline_start).clamp(0.0, clip.duration);
+            let mut source_time_sec = (clip.source_in + local_t).max(0.0);
+            if let Some(src_dur) = clip.source_duration {
+                if src_dur.is_finite() && src_dur > 0.0 {
+                    source_time_sec = source_time_sec.min(src_dur);
                 }
             }
-            None => {
-                self.media_decoder.set_idle();
+            let lookup = self.media_decoder.request_frame(
+                &resolved_path,
+                source_time_sec,
+                is_image,
+                state.is_playing,
+                DEFAULT_PREVIEW_MAX_DIM,
+            );
+            match lookup {
+                PreviewFrameLookup::Ready {
+                    frame, revision, ..
+                } => {
+                    let tex_key = format!("{STAGE_MEDIA_TEX_KEY}_{}", clip.id);
+                    let rev_key = (resolved_path.clone(), revision);
+                    if self.uploaded_stage_media.get(&tex_key) != Some(&rev_key) {
+                        self.compositor.upload_media_frame(
+                            ctx,
+                            &tex_key,
+                            frame.width,
+                            frame.height,
+                            &frame.rgba,
+                        );
+                        self.uploaded_stage_media.insert(tex_key.clone(), rev_key);
+                    }
+                    next_media_status = Some(StageMediaStatus::Ready);
+                    ready_media_frames
+                        .insert(clip.id.clone(), (tex_key, frame.width, frame.height));
+                }
+                PreviewFrameLookup::Loading => {
+                    next_media_status = Some(StageMediaStatus::Loading);
+                }
+                PreviewFrameLookup::Error(msg) => {
+                    next_media_status = Some(StageMediaStatus::Error(msg));
+                }
             }
+        }
+        if !saw_any_media {
+            self.media_decoder.set_idle();
         }
         state.stage_media_status = next_media_status;
 
@@ -499,12 +546,27 @@ impl StudioRenderer {
                 label: Some("anakot-studio-frame"),
             });
 
-        // Pass A: Render active MotionScene or decoded video/image frame + transitions + modifiers.
-        if let Some((clip, scene, local_t, trans, mods)) = state.active_stage_scene() {
+        // Pass A: Unified ascending channel-order GPU compositing across ALL visual clip types
+        // (Background, Color, Motion, Movie, Image, Shape, Paint) with full transforms,
+        // blend modes, transitions, and live visual modifiers.
+        self.compositor.begin_frame();
+        self.compositor
+            .clear_stage(&mut encoder, &self.stage_target, [0.0667, 0.0667, 0.1059, 1.0]);
+
+        for &(_ch, idx) in &active_visual_clips {
+            let clip = &state.manifest.clips[idx];
+            let local_t = (playhead_t - clip.timeline_start).clamp(0.0, clip.duration);
+            let trans = EditorState::compute_clip_transition(clip, local_t);
+            let mods = anakot_core::evaluate_visual_modifiers_at(clip, local_t);
+            let blend_mode = clip.blend_mode.unwrap_or(anakot_core::BlendMode::Normal);
+            let st = clip
+                .strip_type
+                .unwrap_or_else(|| anakot_core::infer_strip_type(clip));
+
             let clip_dx = anakot_core::evaluate_clip_property_at(clip, "transform.x", local_t)
-                .unwrap_or(clip.transform.x) as f32;
+                .unwrap_or(clip.transform.x);
             let clip_dy = anakot_core::evaluate_clip_property_at(clip, "transform.y", local_t)
-                .unwrap_or(clip.transform.y) as f32;
+                .unwrap_or(clip.transform.y);
             let base_scale =
                 anakot_core::evaluate_clip_property_at(clip, "transform.scale", local_t)
                     .unwrap_or(clip.transform.scale);
@@ -513,98 +575,203 @@ impl StudioRenderer {
                     anakot_core::evaluate_clip_property_at(clip, "transform.scale_x", local_t)
                 })
                 .or(clip.transform.scale_x)
-                .unwrap_or(base_scale) as f32;
+                .unwrap_or(base_scale);
             let clip_sy = anakot_core::evaluate_clip_property_at(clip, "transform.scaleY", local_t)
                 .or_else(|| {
                     anakot_core::evaluate_clip_property_at(clip, "transform.scale_y", local_t)
                 })
                 .or(clip.transform.scale_y)
-                .unwrap_or(base_scale) as f32;
+                .unwrap_or(base_scale);
+            let clip_rot =
+                anakot_core::evaluate_clip_property_at(clip, "transform.rotation", local_t)
+                    .unwrap_or(clip.transform.rotation);
             let clip_op =
                 anakot_core::evaluate_clip_property_at(clip, "transform.opacity", local_t)
-                    .unwrap_or(clip.transform.opacity) as f32;
-            self.compositor
-                .render_scene_with_transform_preset_and_modifiers(
-                    ctx,
-                    &mut encoder,
-                    &self.stage_target,
-                    scene,
-                    local_t,
-                    [clip_dx, clip_dy],
-                    [clip_sx, clip_sy],
-                    clip_op,
-                    trans,
-                    &mods,
-                    true,
-                );
-        } else if let PreparedMediaDraw::Ready {
-            width,
-            height,
-            local_t,
-            offset_xy,
-            scale_xy,
-            rotation_deg,
-            opacity,
-            transition,
-            modifiers,
-        } = prepared_media
-        {
-            self.compositor.render_media_frame_with_preset_and_modifiers(
-                ctx,
-                &mut encoder,
-                &self.stage_target,
-                STAGE_MEDIA_TEX_KEY,
-                width,
-                height,
-                state.manifest.width,
-                state.manifest.height,
-                local_t,
-                offset_xy,
-                scale_xy,
-                rotation_deg,
-                opacity,
-                transition,
-                &modifiers,
-            );
-        } else {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("stage-empty-clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.stage_target.view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.0667,
-                            g: 0.0667,
-                            b: 0.1059,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-        }
+                    .unwrap_or(clip.transform.opacity)
+                    .clamp(0.0, 1.0);
 
-        // Pass A2: Composite active visible Shape overlays above the active base visual
-        // (or all active visible Shapes when no base visual is active) in ascending
-        // channel order with `clear_background = false`. Text overlays remain in Pass E.
-        let base_visual_channel = active_base_visual_channel(
-            &state.manifest,
-            &state.motion_scenes,
-            state.playhead_sec,
-        );
-        render_shape_overlays(
-            ctx,
-            &mut encoder,
-            &self.stage_target,
-            &mut self.compositor,
-            &state.manifest,
-            state.playhead_sec,
-            base_visual_channel,
-        );
+            match st {
+                anakot_core::StripType::Background | anakot_core::StripType::Color => {
+                    if let Some(resolved_bg) = anakot_core::resolve_background_for_clip(clip, local_t) {
+                        self.compositor.render_background_layer(
+                            ctx,
+                            &mut encoder,
+                            &self.stage_target,
+                            &resolved_bg,
+                            state.manifest.width,
+                            state.manifest.height,
+                            [clip_dx as f32, clip_dy as f32],
+                            [clip_sx as f32, clip_sy as f32],
+                            clip_rot as f32,
+                            clip_op as f32,
+                            blend_mode,
+                            trans,
+                            &mods,
+                        );
+                    }
+                }
+                anakot_core::StripType::Motion => {
+                    if let Some(scene) = clip.motion_path().and_then(|p| state.motion_scenes.get(p)) {
+                        self.compositor.render_scene_layer_with_blend(
+                            ctx,
+                            &mut encoder,
+                            &self.stage_target,
+                            scene,
+                            local_t,
+                            [clip_dx as f32, clip_dy as f32],
+                            [clip_sx as f32, clip_sy as f32],
+                            clip_op as f32,
+                            blend_mode,
+                            trans,
+                            &mods,
+                            false,
+                        );
+                    }
+                }
+                anakot_core::StripType::Movie | anakot_core::StripType::Image => {
+                    if let Some((tex_key, fw, fh)) = ready_media_frames.get(&clip.id) {
+                        let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                        let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                        self.compositor.render_media_layer_with_blend(
+                            ctx,
+                            &mut encoder,
+                            &self.stage_target,
+                            tex_key,
+                            *fw,
+                            *fh,
+                            state.manifest.width,
+                            state.manifest.height,
+                            local_t,
+                            [clip_dx, clip_dy],
+                            [clip_sx * flip_x, clip_sy * flip_y],
+                            clip_rot,
+                            clip_op,
+                            blend_mode,
+                            trans,
+                            &mods,
+                            false,
+                        );
+                    }
+                }
+                anakot_core::StripType::Shape => {
+                    if let Some(resolved_shape) = anakot_core::resolve_shape_for_clip(clip, local_t) {
+                        let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                        let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                        self.compositor.render_shape_layer(
+                            ctx,
+                            &mut encoder,
+                            &self.stage_target,
+                            &clip.id,
+                            &resolved_shape,
+                            state.manifest.width,
+                            state.manifest.height,
+                            local_t,
+                            [clip_dx, clip_dy],
+                            [clip_sx * flip_x, clip_sy * flip_y],
+                            clip_rot,
+                            clip_op,
+                            blend_mode,
+                            trans,
+                            &mods,
+                        );
+                    }
+                }
+                anakot_core::StripType::Text => {
+                    if !state.inline_text_edit.is_editing_clip(&clip.id) {
+                        if let Some(resolved_text) = anakot_core::resolve_text_for_clip(
+                            clip,
+                            local_t,
+                            state.manifest.default_font_family.as_deref(),
+                        ) {
+                            let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                            let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                            self.compositor.render_text_layer(
+                                ctx,
+                                &mut encoder,
+                                &self.stage_target,
+                                &clip.id,
+                                &resolved_text,
+                                state.manifest.width,
+                                state.manifest.height,
+                                local_t,
+                                [clip_dx, clip_dy],
+                                [clip_sx * flip_x, clip_sy * flip_y],
+                                clip_rot,
+                                clip_op,
+                                blend_mode,
+                                trans,
+                                &mods,
+                            );
+                        }
+                    }
+                }
+                anakot_core::StripType::Paint => {
+                    if let Some(resolved_paint) = anakot_core::resolve_paint_at(clip, local_t) {
+                        let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
+                        let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
+                        let is_selected = state
+                            .selected_clip_ids
+                            .first()
+                            .is_some_and(|id| id == &clip.id);
+                        let onion = if is_selected {
+                            state.paint_preview.onion_flags()
+                        } else {
+                            anakot_gpu::PaintOnionSkinFlags::NONE
+                        };
+                        self.compositor.render_paint_layer(
+                            ctx,
+                            &mut encoder,
+                            &self.stage_target,
+                            &clip.id,
+                            &resolved_paint,
+                            state.manifest.width,
+                            state.manifest.height,
+                            local_t,
+                            [clip_dx, clip_dy],
+                            [clip_sx * flip_x, clip_sy * flip_y],
+                            clip_rot,
+                            clip_op,
+                            blend_mode,
+                            trans,
+                            &mods,
+                            onion,
+                            state.project_root.as_deref(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+
+            // Also support non-Text clips carrying attached `clip.text` caption payload.
+            if st != anakot_core::StripType::Text
+                && clip.text.is_some()
+                && !state.inline_text_edit.is_editing_clip(&clip.id)
+            {
+                if let Some(resolved_text) = anakot_core::resolve_text_for_clip(
+                    clip,
+                    local_t,
+                    state.manifest.default_font_family.as_deref(),
+                ) {
+                    self.compositor.render_text_layer(
+                        ctx,
+                        &mut encoder,
+                        &self.stage_target,
+                        &clip.id,
+                        &resolved_text,
+                        state.manifest.width,
+                        state.manifest.height,
+                        local_t,
+                        [clip_dx, clip_dy],
+                        [clip_sx, clip_sy],
+                        clip_rot,
+                        clip_op,
+                        blend_mode,
+                        trans,
+                        &mods,
+                    );
+                }
+            }
+        }
 
         // Pass B: Base UI chrome & panels
         self.ui_base
@@ -1036,6 +1203,7 @@ pub fn write_rgba8_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res
 /// Resolve the channel of the active highest-channel visible base visual
 /// (`MotionScene` or `Movie`/`Image`) at `playhead_sec`, matching
 /// `EditorState::active_stage_visual()` and excluding `StripType::Shape`.
+#[cfg(test)]
 fn active_base_visual_channel(
     manifest: &anakot_core::ProjectManifest,
     motion_scenes: &std::collections::BTreeMap<String, anakot_core::MotionScene>,
@@ -1087,6 +1255,7 @@ fn active_base_visual_channel(
 /// channel sits above `base_visual_channel` (or all active visible Shapes when
 /// `base_visual_channel` is `None`), sorted in ascending channel order so
 /// higher-channel shapes draw later / on top.
+#[cfg(test)]
 fn active_shape_overlays<'a>(
     manifest: &'a anakot_core::ProjectManifest,
     playhead_sec: f64,
@@ -1132,6 +1301,7 @@ fn active_shape_overlays<'a>(
 /// Submits `encoder` before each shape pass so `StageCompositor`'s shared uniform
 /// and storage buffers (`globals_buffer` / `layers_buffer`) are never clobbered
 /// across consecutive `StageCompositor` passes (e.g. base visual -> shape 1 -> shape 2).
+#[cfg(test)]
 fn render_shape_overlays(
     ctx: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
@@ -1251,6 +1421,7 @@ mod tests {
             corner_radius: 16.0,
             fill: fill.map(str::to_string),
             stroke,
+            ..ShapeStripData::default()
         });
         c
     }

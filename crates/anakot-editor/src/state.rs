@@ -48,6 +48,7 @@ pub enum InspectorClipTab {
 
 /// Unified float slider target for smooth pointer-captured Inspector dragging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum InspectorFloatProp {
     PosX,
     PosY,
@@ -246,6 +247,7 @@ pub enum StageMediaStatus {
 }
 
 /// Active video or static image clip resolved at the playhead.
+#[allow(dead_code)]
 pub struct ActiveStageMedia {
     pub resolved_path: PathBuf,
     pub is_image: bool,
@@ -260,6 +262,7 @@ pub struct ActiveStageMedia {
 }
 
 /// Unified highest-channel visible visual clip on the preview stage.
+#[allow(dead_code)]
 pub enum ActiveStageVisual<'a> {
     Scene(ActiveStageScene<'a>),
     Media(ActiveStageMedia),
@@ -400,6 +403,9 @@ pub struct EditorState {
     pub pending_effect_reveal: Option<String>,
     pub pending_modifier_search_focus: bool,
     pub text_edit_session: Option<TextEditSession>,
+    pub inline_text_edit: crate::ui_text_edit::InlineTextEditState,
+    pub available_font_families: Vec<String>,
+    pub paint_preview: crate::ui_paint::PaintPreviewState,
     pub modifier_clipboard: Option<ModifierClipboard>,
     pub show_add_modifier_menu: bool,
     pub add_modifier_is_audio: bool,
@@ -959,6 +965,9 @@ impl EditorState {
             pending_effect_reveal: None,
             pending_modifier_search_focus: false,
             text_edit_session: None,
+            inline_text_edit: crate::ui_text_edit::InlineTextEditState::new(),
+            available_font_families: Vec::new(),
+            paint_preview: crate::ui_paint::PaintPreviewState::new(),
             modifier_clipboard: None,
             show_add_modifier_menu: false,
             add_modifier_is_audio: false,
@@ -2408,12 +2417,24 @@ impl EditorState {
         crate::quick_add::add_shape_layer(self, track_id);
     }
 
+    /// Quick-add a Paint layer clip on `track_id` at the current playhead via `quick_add`.
+    pub fn add_paint_layer_on_track(&mut self, track_id: &str) {
+        crate::quick_add::add_paint_layer(self, track_id);
+    }
+
+    /// Quick-add a procedural Background clip on `track_id` at the current playhead via `quick_add`.
+    pub fn add_background_layer_on_track(&mut self, track_id: &str) {
+        crate::quick_add::add_background_layer(self, track_id);
+    }
+
     /// Trigger the selection-first Effect quick-add action on `track_id` via `quick_add`.
+    #[allow(dead_code)]
     pub fn trigger_effect_quick_add_on_track(&mut self, track_id: &str) {
         crate::quick_add::trigger_effect_quick_add(self, track_id);
     }
 
     /// Begin the Image quick-add dialog on `track_id`, capturing playhead & target row at click time.
+    #[allow(dead_code)]
     pub fn begin_add_image_layer_on_track(&mut self, track_id: &str) {
         crate::quick_add::begin_image_layer_dialog(self, track_id);
     }

@@ -334,6 +334,7 @@ pub(crate) fn draw_right_clock_and_expr(
     y: f32,
     scroll_view: UiRect,
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
 ) {
@@ -352,6 +353,7 @@ pub(crate) fn draw_right_clock_and_expr(
     }
     draw_icon(
         ui,
+        text,
         Icon::Stopwatch,
         UiRect::new(sw_r.x + 3.0, sw_r.y + 3.0, 16.0, 16.0),
         if track_active {
@@ -432,6 +434,7 @@ pub(crate) fn draw_right_clock_and_expr(
     }
     draw_icon(
         ui,
+        text,
         Icon::CodeBrackets,
         UiRect::new(ex_r.x + 4.0, ex_r.y + 4.0, 14.0, 14.0),
         if ex_open {
@@ -444,6 +447,142 @@ pub(crate) fn draw_right_clock_and_expr(
     );
     if ex_hov && input.mouse_pressed && !state.expanded_kf_props.remove(path) {
         state.expanded_kf_props.insert(path.to_string());
+    }
+}
+
+/// Sleek iOS/Shrimply-style pill toggle switch matching Compositing `Visible` & Motion blur `Enabled`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_toggle_switch(
+    ui: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    scroll_view: UiRect,
+    id: &str,
+    rect: UiRect,
+    checked: bool,
+) -> bool {
+    hits.register(id, rect, 7);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let hov = in_scroll && rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let track_r = rect.h * 0.5;
+    let fill = if checked {
+        if hov {
+            theme::hex(0x4b93ff)
+        } else {
+            theme::hex(0x3b82f6)
+        }
+    } else if hov {
+        theme::hex(0x4e5163)
+    } else {
+        theme::hex(0x3e4050)
+    };
+    ui.push_rounded_rect(rect, fill, track_r, [0.0; 4], 0.0);
+    let thumb_r = (rect.h * 0.5 - 2.5).max(4.0);
+    let thumb_x = if checked {
+        rect.x + rect.w - thumb_r - 2.5
+    } else {
+        rect.x + thumb_r + 2.5
+    };
+    let thumb_y = rect.y + rect.h * 0.5;
+    ui.push_circle(thumb_x, thumb_y, thumb_r, theme::hex(0xf4f5f8), [0.0; 4], 0.0);
+    hov && input.mouse_pressed
+}
+
+/// Clean dark rounded dropdown button matching reference images (`Native v`, `Hold v`, `Off v`, `Bicubic v`, `Normal v`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_dropdown_pill(
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    scroll_view: UiRect,
+    id: &str,
+    rect: UiRect,
+    label: &str,
+    open: bool,
+) -> bool {
+    hits.register(id, rect, 6);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let hov = in_scroll && rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    ui.push_rounded_rect(
+        rect,
+        if hov || open { BG_INPUT_HOVER } else { BG_INPUT },
+        RADIUS_CONTROL - 1.0,
+        if open { ACCENT_MAUVE } else { BORDER_SUBTLE },
+        1.0,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(rect.x + 10.0, rect.y, (rect.w - 26.0).max(16.0), rect.h),
+        label,
+        TextStyle::ui(11.5, TEXT_PRIMARY),
+    );
+    draw_icon(
+        ui,
+        text,
+        Icon::ChevronDown,
+        UiRect::new(rect.x + rect.w - 19.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
+        TEXT_SECONDARY,
+    );
+    hov && input.mouse_pressed
+}
+
+/// Standalone right-aligned stopwatch button (used on Playback `Speed`, matching reference image 1).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_single_stopwatch(
+    state: &mut EditorState,
+    clip: &Clip,
+    path: &str,
+    local_t: f64,
+    current_value: f64,
+    x: f32,
+    y: f32,
+    scroll_view: UiRect,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) {
+    let kfs = property_keyframes(clip, path).unwrap_or(&[]);
+    let track_active = !kfs.is_empty();
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let sw_r = UiRect::new(x, y, 22.0, 22.0);
+    hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
+    let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if track_active {
+        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 5.0, ACCENT_MAUVE, 1.2);
+    } else if sw_hov {
+        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 5.0, BORDER, 1.0);
+    }
+    draw_icon(
+        ui,
+        text,
+        Icon::Stopwatch,
+        UiRect::new(sw_r.x + 3.0, sw_r.y + 3.0, 16.0, 16.0),
+        if track_active {
+            ACCENT_LAVENDER
+        } else if sw_hov {
+            theme::hex(0xffffff)
+        } else {
+            TEXT_PRIMARY
+        },
+    );
+    if sw_hov && input.mouse_pressed {
+        let mut next = state.manifest.clone();
+        if track_active {
+            disable_property_animation(&mut next, &clip.id, path, current_value);
+        } else {
+            let _ = toggle_property_keyframe(
+                &mut next,
+                &clip.id,
+                path,
+                local_t,
+                current_value,
+                EasingType::EaseInOut,
+            );
+            state.expanded_kf_props.insert(path.to_string());
+        }
+        state.commit_manifest(next);
     }
 }
 
@@ -494,6 +633,7 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
     let prev_hov = in_scroll && prev_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     draw_icon(
         ui,
+        text,
         Icon::ChevronLeft,
         UiRect::new(prev_r.x + 2.0, prev_r.y + 3.0, 10.0, 10.0),
         if prev_t.is_some() {
@@ -513,6 +653,7 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
     let dia_r = UiRect::new(cx, bar.y + 2.0, 16.0, 16.0);
     draw_keyframe_diamond_btn(
         ui,
+        text,
         hits,
         input,
         &format!("inspector:kf:{path}"),
@@ -543,6 +684,7 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
     let next_hov = in_scroll && next_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     draw_icon(
         ui,
+        text,
         Icon::ChevronRight,
         UiRect::new(next_r.x + 2.0, next_r.y + 3.0, 10.0, 10.0),
         if next_t.is_some() {
@@ -611,6 +753,7 @@ pub(super) fn draw_keyframeable_clip_slider(
             y,
             scroll_view,
             ui,
+            text,
             hits,
             input,
         );
@@ -900,6 +1043,18 @@ pub(crate) fn apply_clip_float_prop(
                 });
                 st.width = val.clamp(0.5, 64.0);
             }
+            InspectorFloatProp::MotionBlurAngle => {
+                let mb = c.motion_blur.get_or_insert_with(anakot_core::ClipMotionBlur::default);
+                mb.shutter_angle = effective_val.clamp(0.0, 360.0);
+            }
+            InspectorFloatProp::MotionBlurPhase => {
+                let mb = c.motion_blur.get_or_insert_with(anakot_core::ClipMotionBlur::default);
+                mb.shutter_phase = effective_val.clamp(-180.0, 180.0);
+            }
+            InspectorFloatProp::MotionBlurSamples => {
+                let mb = c.motion_blur.get_or_insert_with(anakot_core::ClipMotionBlur::default);
+                mb.samples = effective_val.round().clamp(2.0, 32.0) as u32;
+            }
             InspectorFloatProp::LetterSpacing | InspectorFloatProp::LineHeight => {}
         }
 
@@ -1004,6 +1159,7 @@ pub(super) fn disable_property_animation(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_keyframe_diamond_btn<F: FnOnce()>(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     id: &str,
@@ -1024,14 +1180,17 @@ pub(super) fn draw_keyframe_diamond_btn<F: FnOnce()>(
     };
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
-    let d = 4.6;
     if active {
-        ui.push_circle(cx, cy, 3.6, ACCENT_MAUVE, [0.0; 4], 0.0);
+        ui.push_circle(cx, cy, 3.2, ACCENT_MAUVE, [0.0; 4], 0.0);
     }
-    ui.push_line([cx, cy - d], [cx + d, cy], 1.25, col);
-    ui.push_line([cx + d, cy], [cx, cy + d], 1.25, col);
-    ui.push_line([cx, cy + d], [cx - d, cy], 1.25, col);
-    ui.push_line([cx - d, cy], [cx, cy - d], 1.25, col);
+    let ic = rect.w.min(rect.h).clamp(11.0, 14.0);
+    draw_icon(
+        ui,
+        text,
+        Icon::Keyframes,
+        UiRect::new(cx - ic * 0.5, cy - ic * 0.5, ic, ic),
+        col,
+    );
 
     if hov && input.mouse_pressed {
         on_click();

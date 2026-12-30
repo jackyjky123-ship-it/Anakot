@@ -264,6 +264,130 @@ pub enum StripFilter {
     Bicubic,
 }
 
+impl StripFilter {
+    pub const ALL: [Self; 3] = [Self::Nearest, Self::Bilinear, Self::Bicubic];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nearest => "Nearest",
+            Self::Bilinear => "Bilinear",
+            Self::Bicubic => "Bicubic",
+        }
+    }
+}
+
+/// Playback repeat behavior when a clip extends beyond its source duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipRepeatMode {
+    #[default]
+    Hold,
+    Loop,
+    PingPong,
+    None,
+}
+
+impl ClipRepeatMode {
+    pub const ALL: [Self; 4] = [Self::Hold, Self::Loop, Self::PingPong, Self::None];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hold => "Hold",
+            Self::Loop => "Loop",
+            Self::PingPong => "Ping-Pong",
+            Self::None => "None",
+        }
+    }
+}
+
+/// Video stabilization method configured in the Effect -> Stabilization card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipStabilizationMethod {
+    #[default]
+    Off,
+    Translation,
+    TranslationRotation,
+    Perspective,
+}
+
+impl ClipStabilizationMethod {
+    pub const ALL: [Self; 4] = [
+        Self::Off,
+        Self::Translation,
+        Self::TranslationRotation,
+        Self::Perspective,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Translation => "2D Translation",
+            Self::TranslationRotation => "Trans + Rot",
+            Self::Perspective => "Perspective",
+        }
+    }
+}
+
+fn default_shutter_angle() -> f64 {
+    180.0
+}
+
+fn default_shutter_phase() -> f64 {
+    -90.0
+}
+
+fn default_motion_blur_samples() -> u32 {
+    8
+}
+
+/// Shutter-based motion blur configuration for a visual clip (`Angle`, `Phase`, `Samples`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipMotionBlur {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Shutter angle in degrees (`0.0..=360.0`, default `180.0`).
+    #[serde(default = "default_shutter_angle")]
+    pub shutter_angle: f64,
+    /// Shutter phase in degrees (`-180.0..=180.0`, default `-90.0`).
+    #[serde(default = "default_shutter_phase")]
+    pub shutter_phase: f64,
+    /// Temporal sub-frame samples (`2..=32`, default `8`).
+    #[serde(default = "default_motion_blur_samples")]
+    pub samples: u32,
+}
+
+impl Default for ClipMotionBlur {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shutter_angle: default_shutter_angle(),
+            shutter_phase: default_shutter_phase(),
+            samples: default_motion_blur_samples(),
+        }
+    }
+}
+
+impl ClipMotionBlur {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            shutter_angle: if self.shutter_angle.is_finite() {
+                self.shutter_angle.clamp(0.0, 360.0)
+            } else {
+                default_shutter_angle()
+            },
+            shutter_phase: if self.shutter_phase.is_finite() {
+                self.shutter_phase.clamp(-180.0, 180.0)
+            } else {
+                default_shutter_phase()
+            },
+            samples: self.samples.clamp(2, 32),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StripColorTag {
@@ -917,6 +1041,26 @@ pub struct Clip {
     /// Optional structured Shrimply-parity intro/outro transitions bundle (`linked` + easing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transitions: Option<ClipTransitions>,
+    /// Optional clip-level shutter motion blur (`Enabled`, `Angle`, `Phase`, `Samples`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_blur: Option<ClipMotionBlur>,
+    /// Optional playback frame-rate override (`None` = Native).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<f64>,
+    /// Playback repeat mode when clip extends beyond source length.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_tolerant"
+    )]
+    pub repeat_mode: Option<ClipRepeatMode>,
+    /// Stabilization method configured on this clip.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_tolerant"
+    )]
+    pub stabilization: Option<ClipStabilizationMethod>,
 }
 
 impl Clip {
@@ -987,6 +1131,10 @@ impl Clip {
             visual_modifiers: Vec::new(),
             audio_modifiers: Vec::new(),
             transitions: None,
+            motion_blur: None,
+            frame_rate: None,
+            repeat_mode: None,
+            stabilization: None,
         }
     }
 

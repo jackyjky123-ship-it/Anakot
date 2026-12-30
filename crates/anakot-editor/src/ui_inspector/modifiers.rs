@@ -18,105 +18,79 @@ pub(super) fn render_visual_modifier_stack(
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> f32 {
-    // Collapsible stack header: chevron + title + Copy + Paste + `+ Add Mod`
-    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    let hdr_hit = UiRect::new(x, y, (w - 134.0).max(40.0), 24.0);
-    hits.register("inspector:vmod_section_toggle", hdr_hit, 6);
-    let hdr_hov = in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    draw_icon(
-        ui,
-        if state.modifiers_collapsed {
-            Icon::ChevronRight
-        } else {
-            Icon::ChevronDown
-        },
-        UiRect::new(x, y + 6.0, 12.0, 12.0),
-        if hdr_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
-    );
-    text.draw_label(
-        ui,
-        UiRect::new(x + 15.0, y, (w - 149.0).max(32.0), 24.0),
-        &format!("Visual Modifiers ({})", clip.visual_modifiers.len()),
-        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-    );
-    if hdr_hov && input.mouse_pressed {
-        state.modifiers_collapsed = !state.modifiers_collapsed;
-    }
-
-    let copy_r = UiRect::new(x + w - 132.0, y, 24.0, 24.0);
-    if draw_icon_button(
-        ui,
-        hits,
-        input,
-        "inspector:mod_copy",
-        copy_r,
-        Icon::Copy,
-        ButtonTone::Filled,
-        6,
-    )
-    .clicked
-    {
-        state.copy_selected_modifiers();
-    }
-
-    let paste_r = UiRect::new(x + w - 104.0, y, 24.0, 24.0);
-    if draw_icon_button(
-        ui,
-        hits,
-        input,
-        "inspector:mod_paste",
-        paste_r,
-        Icon::Paste,
-        if state.modifier_clipboard.is_some() {
-            ButtonTone::Active
-        } else {
-            ButtonTone::Subtle
-        },
-        6,
-    )
-    .clicked
-    {
-        if input.modifiers.shift {
-            state.replace_selected_clip_properties();
-        } else {
-            state.paste_selected_modifiers();
-        }
-    }
-
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "inspector:add_visual_modifier",
-        UiRect::new(x + w - 76.0, y, 76.0, 24.0),
-        "Add Mod",
-        Some(Icon::Plus),
-        ButtonTone::AccentOutline,
-        6.0,
-        6,
-    )
-    .clicked
-    {
-        state.open_effect_chooser_for_selected();
-    }
-    y += 30.0;
-
-    if state.modifiers_collapsed {
-        return y;
-    }
-
-    if clip.visual_modifiers.is_empty() {
-        let empty_r = UiRect::new(x, y, w, 40.0);
-        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    // Stacked Visual Modifier cards first, followed by a clean centered `+ Add modifier`
+    // button matching reference images 3 & 6.
+    if !clip.visual_modifiers.is_empty() || state.modifier_clipboard.is_some() {
+        let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        let hdr_hit = UiRect::new(x, y, (w - 60.0).max(40.0), 24.0);
+        hits.register("inspector:vmod_section_toggle", hdr_hit, 6);
+        let hdr_hov = in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]);
+        draw_icon(
+            ui,
+            text,
+            if state.modifiers_collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            UiRect::new(x + 2.0, y + 6.0, 12.0, 12.0),
+            if hdr_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        );
         text.draw_label(
             ui,
-            UiRect::new(empty_r.x + 8.0, empty_r.y, empty_r.w - 16.0, empty_r.h),
-            "No GPU modifiers · Click + Add Mod",
-            TextStyle::ui(11.0, TEXT_MUTED).with_align(TextAlign::Center),
+            UiRect::new(x + 17.0, y, (w - 76.0).max(32.0), 24.0),
+            &format!("Modifiers ({})", clip.visual_modifiers.len()),
+            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
         );
-        return y + 46.0;
+        if hdr_hov && input.mouse_pressed {
+            state.modifiers_collapsed = !state.modifiers_collapsed;
+        }
+
+        let copy_r = UiRect::new(x + w - 52.0, y, 24.0, 24.0);
+        if draw_icon_button(
+            ui,
+            text,
+            hits,
+            input,
+            "inspector:mod_copy",
+            copy_r,
+            Icon::Copy,
+            ButtonTone::Subtle,
+            6,
+        )
+        .clicked
+        {
+            state.copy_selected_modifiers();
+        }
+
+        let paste_r = UiRect::new(x + w - 24.0, y, 24.0, 24.0);
+        if draw_icon_button(
+            ui,
+            text,
+            hits,
+            input,
+            "inspector:mod_paste",
+            paste_r,
+            Icon::Paste,
+            if state.modifier_clipboard.is_some() {
+                ButtonTone::Active
+            } else {
+                ButtonTone::Subtle
+            },
+            6,
+        )
+        .clicked
+        {
+            if input.modifiers.shift {
+                state.replace_selected_clip_properties();
+            } else {
+                state.paste_selected_modifiers();
+            }
+        }
+        y += 28.0;
     }
+
+    if !state.modifiers_collapsed && !clip.visual_modifiers.is_empty() {
 
     let total_mods = clip.visual_modifiers.len();
     let mut pending_action: Option<DeferredModAction> = None;
@@ -166,6 +140,7 @@ pub(super) fn render_visual_modifier_stack(
         if vmod.enabled {
             draw_icon(
                 ui,
+                text,
                 Icon::Check,
                 UiRect::new(en_r.x + 3.0, en_r.y + 3.0, 12.0, 12.0),
                 ACCENT_LAVENDER,
@@ -181,6 +156,7 @@ pub(super) fn render_visual_modifier_stack(
             && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
         draw_icon(
             ui,
+            text,
             if collapsed {
                 Icon::ChevronRight
             } else {
@@ -211,6 +187,7 @@ pub(super) fn render_visual_modifier_stack(
         let mut ax = x + w - 24.0;
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             &format!("inspector:vmod_del:{}", vmod.id),
@@ -226,6 +203,7 @@ pub(super) fn render_visual_modifier_stack(
         ax -= 21.0;
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             &format!("inspector:vmod_rst:{}", vmod.id),
@@ -242,6 +220,7 @@ pub(super) fn render_visual_modifier_stack(
         if idx + 1 < total_mods
             && draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("inspector:vmod_down:{}", vmod.id),
@@ -258,6 +237,7 @@ pub(super) fn render_visual_modifier_stack(
         if idx > 0
             && draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("inspector:vmod_up:{}", vmod.id),
@@ -322,8 +302,41 @@ pub(super) fn render_visual_modifier_stack(
         }
         state.commit_manifest(next);
     }
+    }
 
-    y
+    // Centered `+ Add modifier` button matching reference images 3 & 6
+    let add_w = 132.0_f32.min(w);
+    let add_r = UiRect::new(x + (w - add_w) * 0.5, y + 4.0, add_w, 28.0);
+    let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    hits.register("inspector:add_visual_modifier", add_r, 6);
+    let add_hov = in_scroll && add_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    if add_hov {
+        ui.push_rounded_rect(add_r, BG_INPUT_HOVER, 6.0, BORDER_SUBTLE, 1.0);
+    }
+    let ic_sz = 13.0;
+    let label = "Add modifier";
+    let (tw, _) = text.measure_line(label, TextStyle::ui_bold(11.5, TEXT_PRIMARY));
+    let total_w = (ic_sz + 6.0 + tw).min(add_r.w - 8.0);
+    let start_x = add_r.x + (add_r.w - total_w) * 0.5;
+    let fg = if add_hov { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    draw_icon(
+        ui,
+        text,
+        Icon::Plus,
+        UiRect::new(start_x, add_r.y + (add_r.h - ic_sz) * 0.5, ic_sz, ic_sz),
+        fg,
+    );
+    text.draw_label(
+        ui,
+        UiRect::new(start_x + ic_sz + 6.0, add_r.y, (add_r.x + add_r.w - (start_x + ic_sz + 6.0)).max(20.0), add_r.h),
+        label,
+        TextStyle::ui_bold(11.5, fg),
+    );
+    if add_hov && input.mouse_pressed {
+        state.open_effect_chooser_for_selected();
+    }
+
+    y + 38.0
 }
 
 pub(super) fn estimate_specs_height(state: &EditorState, clip: &Clip, mod_id: &str, specs: &[ModifierParamSpec]) -> f32 {
@@ -402,6 +415,7 @@ pub(super) fn render_modifier_param_control(
                 y,
                 scroll_view,
                 ui,
+                text,
                 hits,
                 input,
             );

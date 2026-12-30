@@ -73,6 +73,7 @@ pub fn render_properties_header(
     ui.push_rounded_rect(icon_r, BG_ELEVATED, 6.0, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         icon,
         UiRect::new(icon_r.x + 4.0, icon_r.y + 4.0, 14.0, 14.0),
         TEXT_SECONDARY,
@@ -92,6 +93,7 @@ pub fn render_properties_header(
     }
     draw_icon(
         ui,
+        text,
         Icon::Close,
         UiRect::new(close_r.x + 4.0, close_r.y + 4.0, 12.0, 12.0),
         if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
@@ -476,6 +478,7 @@ fn render_flat_transform_section(
     );
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:reset_transform",
@@ -552,6 +555,7 @@ fn render_flat_transform_section(
             y,
             scroll_view,
             ui,
+            text,
             hits,
             input,
         );
@@ -614,6 +618,7 @@ fn render_flat_transform_section(
             y + 2.0,
             scroll_view,
             ui,
+            text,
             hits,
             input,
         );
@@ -756,12 +761,14 @@ fn render_flat_transform_section(
             y,
             scroll_view,
             ui,
+            text,
             hits,
             input,
         );
         y += 23.0;
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "inspector:scale_lock",
@@ -796,6 +803,7 @@ fn render_flat_transform_section(
         );
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "inspector:scale_lock",
@@ -822,7 +830,7 @@ fn render_flat_transform_section(
         );
         draw_right_clock_and_expr(
             state, clip, "transform.scaleX", local_t, eff_sx as f64,
-            wide_right_x, y + 2.0, scroll_view, ui, hits, input,
+            wide_right_x, y + 2.0, scroll_view, ui, text, hits, input,
         );
         y += 32.0;
     }
@@ -873,7 +881,7 @@ fn render_flat_transform_section(
         );
         draw_right_clock_and_expr(
             state, clip, "transform.rotation", local_t, eff_rot as f64,
-            x + w - right_ctrl_w, y, scroll_view, ui, hits, input,
+            x + w - right_ctrl_w, y, scroll_view, ui, text, hits, input,
         );
         y += 23.0;
         draw_scrubbable_pill(
@@ -896,7 +904,7 @@ fn render_flat_transform_section(
         );
         draw_right_clock_and_expr(
             state, clip, "transform.rotation", local_t, eff_rot as f64,
-            wide_right_x, y + 2.0, scroll_view, ui, hits, input,
+            wide_right_x, y + 2.0, scroll_view, ui, text, hits, input,
         );
         y += 32.0;
     }
@@ -958,7 +966,7 @@ fn draw_transform_xy_row(
         );
         draw_right_clock_and_expr(
             state, clip, path_x, local_t, val_x as f64,
-            x + w - right_ctrl_w, y, scroll_view, ui, hits, input,
+            x + w - right_ctrl_w, y, scroll_view, ui, text, hits, input,
         );
         y += 23.0;
         let half = (w - 5.0) * 0.5;
@@ -998,7 +1006,7 @@ fn draw_transform_xy_row(
         );
         draw_right_clock_and_expr(
             state, clip, path_x, local_t, val_x as f64,
-            right_x, y + 2.0, scroll_view, ui, hits, input,
+            right_x, y + 2.0, scroll_view, ui, text, hits, input,
         );
         y += 32.0;
     }
@@ -1505,6 +1513,7 @@ fn draw_section_header(
 
     draw_icon(
         ui,
+        text,
         if collapsed {
             Icon::ChevronRight
         } else {

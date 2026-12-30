@@ -8,7 +8,7 @@ pub fn fps_dropdown_trigger_rect(rect: UiRect) -> UiRect {
     let pad = 12.0;
     let x = rect.x + pad;
     let w = (rect.w - pad * 2.0).max(80.0);
-    let y = rect.y + 10.0 + 42.0 + 30.0 + 10.0;
+    let y = rect.y + 10.0 + 30.0 + 10.0;
     let label_w = (w * 0.36).clamp(74.0, 108.0);
     UiRect::new(x + label_w, y, (w - label_w).max(60.0), 30.0)
 }
@@ -24,10 +24,25 @@ pub fn render_inspector_popovers(
     hits: &mut HitMap,
     input: &mut InputState,
 ) -> bool {
+    if render_media_add_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
     if render_fps_dropdown_popover(state, insp_rect, overlay, text, hits, input) {
         return true;
     }
     if render_add_modifier_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_frame_rate_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_repeat_mode_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_stabilization_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
+        return true;
+    }
+    if render_upsampling_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
         return true;
     }
     if render_blend_mode_popover(state, insp_rect, win_rect, overlay, text, hits, input) {
@@ -168,6 +183,7 @@ fn render_add_modifier_popover(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "popover:add_mod_close",
@@ -581,6 +597,7 @@ fn render_transition_picker_popover(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "popover:trans_close",
@@ -773,6 +790,355 @@ fn render_easing_picker_popover(
 
     if input.mouse_pressed {
         state.show_easing_menu = None;
+        return true;
+    }
+    false
+}
+
+fn render_media_add_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_media_add_menu
+        || state.primary_selected_clip().is_some()
+        || state.selected_track_id.is_some()
+        || state.idle_tab != InspectorIdleTab::MediaBin
+    {
+        state.show_media_add_menu = false;
+        return false;
+    }
+
+    let anchor = state
+        .media_add_anchor
+        .unwrap_or_else(|| UiRect::new(insp_rect.x + insp_rect.w - 38.0, insp_rect.y + 10.0, 26.0, 26.0));
+    if input.mouse_pressed && anchor.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+        state.show_media_add_menu = false;
+        return true;
+    }
+
+    let pw = 186.0;
+    let row_h = 28.0;
+    let ph = 4.0 * row_h + 10.0;
+    let px = (anchor.x + anchor.w - pw).clamp(win_rect.x + 8.0, (win_rect.x + win_rect.w - pw - 8.0).max(8.0));
+    let py = (anchor.y + anchor.h + 4.0).min((win_rect.y + win_rect.h - ph - 8.0).max(8.0));
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:media_add_menu", pr, 48);
+    anakot_ui::draw_popover_frame(overlay, pr);
+
+    let rows: [(&str, &str, Icon); 4] = [
+        ("inspector:media_add_sequence", "New Sequence", Icon::VisualLayer),
+        ("inspector:media_import_btn", "Import Files…", Icon::Video),
+        ("inspector:media_import_folder_btn", "Import Folder…", Icon::FolderPlus),
+        ("inspector:media_add_folder", "New Folder", Icon::Folder),
+    ];
+
+    let mut ry = pr.y + 5.0;
+    for (idx, &(id, label, icon)) in rows.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, ry, pr.w - 10.0, row_h);
+        if anakot_ui::draw_popover_row(overlay, text, hits, input, id, rr, label, Some(icon), None, false, 50)
+            .clicked
+        {
+            state.show_media_add_menu = false;
+            match idx {
+                0 => {
+                    state.create_new_sequence();
+                }
+                1 => {
+                    state.open_file_dialog(FileDialogTarget::ImportMediaFiles);
+                }
+                2 => {
+                    state.open_file_dialog(FileDialogTarget::ImportMediaFolder);
+                }
+                _ => {
+                    state.creating_media_folder = true;
+                    state.new_folder_name_edit.clear();
+                    input.focus("inspector:new_folder_input");
+                }
+            }
+            return true;
+        }
+        ry += row_h;
+    }
+
+    if input.mouse_pressed {
+        state.show_media_add_menu = false;
+        return true;
+    }
+    false
+}
+
+fn render_frame_rate_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_frame_rate_menu || state.primary_selected_clip().is_none() {
+        state.show_frame_rate_menu = false;
+        return false;
+    }
+    let options: [(Option<f64>, &str); 4] = [
+        (None, "Native"),
+        (Some(24.0), "24 fps"),
+        (Some(30.0), "30 fps"),
+        (Some(60.0), "60 fps"),
+    ];
+    let pw = 160.0;
+    let ph = options.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 120.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:frame_rate", pr, 45);
+    anakot_ui::draw_popover_frame(overlay, pr);
+
+    let cur = state.primary_selected_clip().and_then(|c| c.frame_rate);
+    let mut picked = None;
+    for (idx, &(fps_opt, label)) in options.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        let is_cur = match (cur, fps_opt) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a - b).abs() < 0.5,
+            _ => false,
+        };
+        if anakot_ui::draw_popover_row(
+            overlay,
+            text,
+            hits,
+            input,
+            &format!("popover:frame_rate:{idx}"),
+            rr,
+            label,
+            None,
+            None,
+            is_cur,
+            48,
+        )
+        .clicked
+        {
+            picked = Some(fps_opt);
+        }
+    }
+    if let Some(fps_opt) = picked {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == cid) {
+                c.frame_rate = fps_opt;
+            }
+            state.commit_manifest(next);
+        }
+        state.show_frame_rate_menu = false;
+        return true;
+    }
+    if input.mouse_pressed {
+        state.show_frame_rate_menu = false;
+        return true;
+    }
+    false
+}
+
+fn render_repeat_mode_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_repeat_menu || state.primary_selected_clip().is_none() {
+        state.show_repeat_menu = false;
+        return false;
+    }
+    let options = anakot_core::ClipRepeatMode::ALL;
+    let pw = 160.0;
+    let ph = options.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 152.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:repeat_mode", pr, 45);
+    anakot_ui::draw_popover_frame(overlay, pr);
+
+    let cur = state
+        .primary_selected_clip()
+        .and_then(|c| c.repeat_mode)
+        .unwrap_or_default();
+    let mut picked = None;
+    for (idx, &mode) in options.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        if anakot_ui::draw_popover_row(
+            overlay,
+            text,
+            hits,
+            input,
+            &format!("popover:repeat_mode:{idx}"),
+            rr,
+            mode.label(),
+            None,
+            None,
+            mode == cur,
+            48,
+        )
+        .clicked
+        {
+            picked = Some(mode);
+        }
+    }
+    if let Some(mode) = picked {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == cid) {
+                c.repeat_mode = Some(mode);
+            }
+            state.commit_manifest(next);
+        }
+        state.show_repeat_menu = false;
+        return true;
+    }
+    if input.mouse_pressed {
+        state.show_repeat_menu = false;
+        return true;
+    }
+    false
+}
+
+fn render_stabilization_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_stabilization_menu || state.primary_selected_clip().is_none() {
+        state.show_stabilization_menu = false;
+        return false;
+    }
+    let options = anakot_core::ClipStabilizationMethod::ALL;
+    let pw = 176.0;
+    let ph = options.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 210.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:stabilization", pr, 45);
+    anakot_ui::draw_popover_frame(overlay, pr);
+
+    let cur = state
+        .primary_selected_clip()
+        .and_then(|c| c.stabilization)
+        .unwrap_or_default();
+    let mut picked = None;
+    for (idx, &method) in options.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        if anakot_ui::draw_popover_row(
+            overlay,
+            text,
+            hits,
+            input,
+            &format!("popover:stabilization:{idx}"),
+            rr,
+            method.label(),
+            None,
+            None,
+            method == cur,
+            48,
+        )
+        .clicked
+        {
+            picked = Some(method);
+        }
+    }
+    if let Some(method) = picked {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == cid) {
+                c.stabilization = Some(method);
+            }
+            state.commit_manifest(next);
+        }
+        state.show_stabilization_menu = false;
+        return true;
+    }
+    if input.mouse_pressed {
+        state.show_stabilization_menu = false;
+        return true;
+    }
+    false
+}
+
+fn render_upsampling_popover(
+    state: &mut EditorState,
+    insp_rect: UiRect,
+    win_rect: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    if !state.show_upsampling_menu || state.primary_selected_clip().is_none() {
+        state.show_upsampling_menu = false;
+        return false;
+    }
+    let options = anakot_core::StripFilter::ALL;
+    let pw = 160.0;
+    let ph = options.len() as f32 * 26.0 + 10.0;
+    let px = (insp_rect.x + insp_rect.w + 6.0).min(win_rect.w - pw - 12.0);
+    let py = (insp_rect.y + 260.0).min(win_rect.h - ph - 16.0).max(48.0);
+    let pr = UiRect::new(px, py, pw, ph);
+
+    hits.register("popover:upsampling", pr, 45);
+    anakot_ui::draw_popover_frame(overlay, pr);
+
+    let cur = state
+        .primary_selected_clip()
+        .and_then(|c| c.filter)
+        .unwrap_or(anakot_core::StripFilter::Bicubic);
+    let mut picked = None;
+    for (idx, &filter) in options.iter().enumerate() {
+        let rr = UiRect::new(pr.x + 5.0, pr.y + 5.0 + idx as f32 * 26.0, pr.w - 10.0, 24.0);
+        if anakot_ui::draw_popover_row(
+            overlay,
+            text,
+            hits,
+            input,
+            &format!("popover:upsampling:{idx}"),
+            rr,
+            filter.label(),
+            None,
+            None,
+            filter == cur,
+            48,
+        )
+        .clicked
+        {
+            picked = Some(filter);
+        }
+    }
+    if let Some(filter) = picked {
+        if let Some(cid) = state.selected_clip_ids.first().cloned() {
+            let mut next = state.manifest.clone();
+            if let Some(c) = next.clips.iter_mut().find(|c| c.id == cid) {
+                c.filter = Some(filter);
+            }
+            state.commit_manifest(next);
+        }
+        state.show_upsampling_menu = false;
+        return true;
+    }
+    if input.mouse_pressed {
+        state.show_upsampling_menu = false;
         return true;
     }
     false

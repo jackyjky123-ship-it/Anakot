@@ -192,6 +192,7 @@ fn render_tool_rail(
     let r1 = UiRect::new(bx, y, btn_s, btn_s);
     let resp1 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:tool_magnet",
@@ -216,6 +217,7 @@ fn render_tool_rail(
     let r2 = UiRect::new(bx, y, btn_s, btn_s);
     let resp2 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:tool_keyframes",
@@ -248,6 +250,7 @@ fn render_tool_rail(
     let r3 = UiRect::new(bx, y, btn_s, btn_s);
     let resp3 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:tool_pointer",
@@ -275,6 +278,7 @@ fn render_tool_rail(
     let r_sel = UiRect::new(bx, y, btn_s, btn_s);
     let resp_sel = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:tool_select_object",
@@ -305,6 +309,7 @@ fn render_tool_rail(
     let r4 = UiRect::new(bx, y, btn_s, btn_s);
     let resp4 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:tool_cut",
@@ -340,6 +345,7 @@ fn render_tool_rail(
     let r5 = UiRect::new(bx, y, btn_s, btn_s);
     let resp5 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:mode_overwrite",
@@ -365,6 +371,7 @@ fn render_tool_rail(
     let r6 = UiRect::new(bx, y, btn_s, btn_s);
     let resp6 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:mode_block",
@@ -390,6 +397,7 @@ fn render_tool_rail(
     let r7 = UiRect::new(bx, y, btn_s, btn_s);
     let resp7 = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:mode_new_track",
@@ -461,6 +469,7 @@ fn render_preview_rail(
     };
     anakot_ui::draw_icon(
         ui,
+        text,
         if state.chat.is_working() {
             Icon::Sparkles
         } else {
@@ -530,6 +539,7 @@ fn render_preview_rail(
     // 4. Safe-area Guides toggle
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "preview:guides",
@@ -551,6 +561,7 @@ fn render_preview_rail(
     // 5. Ruler & Measure toggle (matches diagonal ruler icon in reference image 3)
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "preview:ruler",
@@ -606,6 +617,7 @@ fn render_preview_rail(
     ui.push_rounded_rect(follow_r, fill, RADIUS_CONTROL, border, 1.0);
     anakot_ui::draw_icon(
         ui,
+        text,
         Icon::FollowAi,
         UiRect::new(cx - 7.5, follow_r.y + 7.0, 15.0, 15.0),
         fg,
@@ -1272,6 +1284,7 @@ fn render_transport_bar(
     // << Rewind
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "transport:rewind",
@@ -1290,6 +1303,7 @@ fn render_transport_bar(
     // Play / Pause
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "transport:play_pause",
@@ -1311,6 +1325,7 @@ fn render_transport_bar(
     // >> FastForward
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "transport:forward",
@@ -1330,6 +1345,7 @@ fn render_transport_bar(
     let fs_r = UiRect::new(bar.x + bar.w - btn_s - pad_x, by, btn_s, btn_s);
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "transport:fullscreen",

@@ -3,6 +3,7 @@
 //! (`[255, 255, 255, coverage]`) paired with `anakot-gpu`'s `FilterMode::Nearest`
 //! 1:1 physical-pixel glyph shader.
 
+use crate::icons::{rasterize_icon_mask, Icon};
 use anakot_gpu::{GpuContext, UiBatchRenderer, UiRect};
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
@@ -161,6 +162,9 @@ pub struct TextRenderer {
     /// Static full-color RGBA bitmaps (e.g. the brand logo) packed into the
     /// same GPU atlas as glyphs. Cleared whenever the atlas is reset.
     image_entries: HashMap<String, AtlasEntry>,
+    /// Rasterized Lucide icon alpha masks cached by `(Icon, physical_px_size)`.
+    /// Cleared whenever the atlas is reset (e.g. HiDPI scale change).
+    icon_entries: HashMap<(Icon, u32), AtlasEntry>,
     layout_cache: HashMap<LayoutCacheKey, CachedLayout>,
     atlas_version: u64,
 }
@@ -202,6 +206,7 @@ impl TextRenderer {
             needs_reset_next_frame: false,
             glyphs: HashMap::with_capacity(1024),
             image_entries: HashMap::new(),
+            icon_entries: HashMap::with_capacity(128),
             layout_cache: HashMap::with_capacity(512),
             atlas_version: 1,
         }
@@ -335,6 +340,67 @@ impl TextRenderer {
         self.image_entries.insert(key.to_string(), entry);
         self.atlas_version += 1;
         Some(entry.uv_rect)
+    }
+
+    /// Rasterize (and cache) an official Lucide [`Icon`] at 1:1 physical pixels
+    /// inside the shared RGBA8 glyph atlas and emit a crisp tinted quad centered
+    /// in `rect`.
+    pub fn draw_icon(
+        &mut self,
+        ui: &mut UiBatchRenderer,
+        icon: Icon,
+        rect: UiRect,
+        color: [f32; 4],
+    ) {
+        let logical_size = rect.w.min(rect.h);
+        if logical_size <= 2.0 || color[3] <= 0.001 {
+            return;
+        }
+        let scale = self.scale_factor;
+        let phys_size = (logical_size * scale).round().clamp(8.0, 256.0) as u32;
+        let Some(entry) = self.ensure_icon(icon, phys_size) else {
+            return;
+        };
+        let draw_w = entry.width as f32 / scale;
+        let draw_h = entry.height as f32 / scale;
+        let gx = ((rect.x + (rect.w - draw_w) * 0.5) * scale).round() / scale;
+        let gy = ((rect.y + (rect.h - draw_h) * 0.5) * scale).round() / scale;
+        ui.push_glyph(UiRect::new(gx, gy, draw_w, draw_h), entry.uv_rect, color);
+    }
+
+    fn ensure_icon(&mut self, icon: Icon, phys_size: u32) -> Option<AtlasEntry> {
+        if let Some(entry) = self.icon_entries.get(&(icon, phys_size)).copied() {
+            return Some(entry);
+        }
+        let mask = rasterize_icon_mask(icon, phys_size)?;
+        let (ax, ay) = self.allocate_slot(phys_size, phys_size)?;
+        let aw = self.atlas_width as usize;
+        let sz = phys_size as usize;
+        for row in 0..sz {
+            for col in 0..sz {
+                let cov = mask[row * sz + col];
+                let dst = ((ay as usize + row) * aw + (ax as usize + col)) * 4;
+                self.atlas_rgba[dst] = 255;
+                self.atlas_rgba[dst + 1] = 255;
+                self.atlas_rgba[dst + 2] = 255;
+                self.atlas_rgba[dst + 3] = cov;
+            }
+        }
+        let u0 = ax as f32 / self.atlas_width as f32;
+        let v0 = ay as f32 / self.atlas_height as f32;
+        let u1 = (ax + phys_size) as f32 / self.atlas_width as f32;
+        let v1 = (ay + phys_size) as f32 / self.atlas_height as f32;
+        let entry = AtlasEntry {
+            uv_rect: [u0, v0, u1, v1],
+            left: 0,
+            top: 0,
+            width: phys_size,
+            height: phys_size,
+            is_color: false,
+        };
+        self.icon_entries.insert((icon, phys_size), entry);
+        self.atlas_version += 1;
+        Some(entry)
     }
 
     /// Measure single-line `(width, height)` in **logical** pixels (invariant across 1.0x / 2.0x HiDPI).
@@ -684,6 +750,7 @@ impl TextRenderer {
         self.shelf_h = 4;
         self.glyphs.clear();
         self.image_entries.clear();
+        self.icon_entries.clear();
         self.atlas_version += 1;
     }
 }
@@ -804,5 +871,29 @@ mod tests {
         assert!(uw > 40.0 && uh >= 13.0);
         assert!(bw > 40.0);
         assert!(mw > 30.0);
+    }
+
+    #[test]
+    fn lucide_icon_atlas_caches_and_recovers_after_hidpi_reset() {
+        let mut tr = TextRenderer::new();
+        let entry1 = tr
+            .ensure_icon(Icon::Settings, 16)
+            .expect("Lucide settings icon should pack into atlas");
+        assert_eq!((entry1.width, entry1.height), (16, 16));
+        assert!(!entry1.is_color);
+        let ver = tr.atlas_version();
+
+        // Repeated lookup at the same physical size is a zero-upload cache hit.
+        let entry2 = tr.ensure_icon(Icon::Settings, 16).unwrap();
+        assert_eq!(entry1.uv_rect, entry2.uv_rect);
+        assert_eq!(tr.atlas_version(), ver);
+
+        // HiDPI scale change resets the atlas on next begin_frame and re-packs cleanly.
+        tr.set_scale_factor(2.0);
+        tr.begin_frame();
+        let entry_2x = tr
+            .ensure_icon(Icon::Settings, 32)
+            .expect("Lucide settings icon should re-pack at 2x after reset");
+        assert_eq!((entry_2x.width, entry_2x.height), (32, 32));
     }
 }

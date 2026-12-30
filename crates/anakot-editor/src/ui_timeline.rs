@@ -576,6 +576,7 @@ fn render_ruler_corner_zoom(
     rx -= 20.0;
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:zoom_in",
@@ -603,6 +604,7 @@ fn render_ruler_corner_zoom(
     rx -= 20.0;
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "timeline:zoom_out",
@@ -843,6 +845,7 @@ fn render_tracks_and_clips(
             if tr.locked {
                 draw_icon(
                     ui,
+                    text,
                     Icon::Lock,
                     UiRect::new(pill_r.x + pill_r.w - 11.0, pill_r.y + 2.0, 9.0, 9.0),
                     theme::hex(0xf9e2af),
@@ -852,6 +855,7 @@ fn render_tracks_and_clips(
                 hits.register(format!("track:kf_expand:{}", tr.id), chev_r, 11);
                 draw_icon(
                     ui,
+                    text,
                     if is_expanded {
                         Icon::ChevronDown
                     } else {
@@ -903,6 +907,7 @@ fn render_tracks_and_clips(
             let vis_r = UiRect::new(controls_x, by, btn_s, btn_s);
             let vis_resp = draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("track:vis:{}", tr.id),
@@ -932,6 +937,7 @@ fn render_tracks_and_clips(
             }
             let add_resp = draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("track:add:{}", tr.id),
@@ -960,6 +966,7 @@ fn render_tracks_and_clips(
             let kind_r = UiRect::new(controls_x + (btn_s + gap) * 2.0, by, btn_s, btn_s);
             let kind_resp = draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("track:kind_action:{}", tr.id),
@@ -998,6 +1005,7 @@ fn render_tracks_and_clips(
                     // Clear mini stopwatch icon beside property name
                     draw_icon(
                         ui,
+                        text,
                         Icon::Stopwatch,
                         UiRect::new(sub_hdr_r.x + 14.0, sub_hdr_r.y + 5.0, 12.0, 12.0),
                         ACCENT_LAVENDER,
@@ -1267,6 +1275,7 @@ fn render_tracks_and_clips(
             if clip_r.y + clip_r.h > tracks_rect.y && clip_r.y < tracks_rect.y + tracks_rect.h {
                 draw_icon(
                     ui,
+                    text,
                     type_icon,
                     UiRect::new(ix, iy, ic_size, ic_size),
                     if is_locked { TEXT_SECONDARY } else { theme::hex_alpha(0xffffff, 0.96) },
@@ -1290,6 +1299,7 @@ fn render_tracks_and_clips(
             if is_locked && clip_r.w >= 24.0 {
                 draw_icon(
                     ui,
+                    text,
                     Icon::Lock,
                     UiRect::new(clip_r.x + 5.0, clip_r.y + 3.0, 11.0, 11.0),
                     TEXT_MUTED,
@@ -1586,6 +1596,7 @@ fn render_tracks_and_clips(
         );
         draw_icon(
             overlay,
+            text,
             Icon::Cut,
             UiRect::new(input.mouse_pos[0] + 4.0, tracks_rect.y + 4.0, 12.0, 12.0),
             ACCENT_LAVENDER,

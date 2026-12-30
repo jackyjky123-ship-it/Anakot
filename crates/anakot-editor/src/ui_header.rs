@@ -282,6 +282,7 @@ pub fn render_header(
     if !compact_header {
         draw_icon(
             ui,
+            text,
             Icon::ChevronLeft,
             UiRect::new(brand_rect.x + 3.0, brand_rect.y + 8.0, 11.0, 12.0),
             if brand_hov { TEXT_PRIMARY } else { TEXT_MUTED },
@@ -299,7 +300,7 @@ pub fn render_header(
         logo_size,
         logo_size,
     );
-    crate::branding::draw_logo(ui, logo_rect, brand_logo_uv);
+    crate::branding::draw_logo(ui, text, logo_rect, brand_logo_uv);
     hits.register("header:brand", brand_rect, 12);
     if brand_hov && input.mouse_pressed {
         state.go_to_welcome();
@@ -315,6 +316,7 @@ pub fn render_header(
     };
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:toggle_inspector",
@@ -336,6 +338,7 @@ pub fn render_header(
     };
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:toggle_timeline",
@@ -357,6 +360,7 @@ pub fn render_header(
     };
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:toggle_ai",
@@ -378,6 +382,7 @@ pub fn render_header(
     rx -= btn_size;
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:menu",
@@ -399,6 +404,7 @@ pub fn render_header(
     rx -= btn_size + 6.0;
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:settings",
@@ -423,6 +429,7 @@ pub fn render_header(
     rx -= btn_size + 6.0;
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "header:export",
@@ -467,6 +474,7 @@ pub fn render_header(
     ui.push_rounded_rect(ws_rect, ws_bg, 7.0, ws_border, 1.0);
     draw_icon(
         ui,
+        text,
         Icon::Layout,
         UiRect::new(ws_rect.x + 7.0, ws_rect.y + 6.5, 13.0, 13.0),
         if state.show_workspace_menu {
@@ -483,6 +491,7 @@ pub fn render_header(
     );
     draw_icon(
         ui,
+        text,
         Icon::ChevronDown,
         UiRect::new(ws_rect.x + ws_rect.w - 15.0, ws_rect.y + 8.0, 10.0, 10.0),
         TEXT_MUTED,

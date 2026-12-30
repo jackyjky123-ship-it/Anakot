@@ -629,7 +629,12 @@ impl StudioRenderer {
             let clip = &state.manifest.clips[idx];
             let local_t = (playhead_t - clip.timeline_start).clamp(0.0, clip.duration);
             let trans = EditorState::compute_clip_transition(clip, local_t);
-            let mods = anakot_core::evaluate_visual_modifiers_at(clip, local_t);
+            let mut mods = anakot_core::evaluate_visual_modifiers_at(clip, local_t);
+            mods.extend(anakot_core::evaluate_motion_blur_modifiers(
+                clip,
+                local_t,
+                state.manifest.fps,
+            ));
             let blend_mode = clip.blend_mode.unwrap_or(anakot_core::BlendMode::Normal);
             let st = clip
                 .strip_type
@@ -1148,6 +1153,7 @@ fn render_export_modal(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "modal:close_export",
@@ -1255,6 +1261,7 @@ fn render_shortcuts_modal(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "modal:close_shortcuts",

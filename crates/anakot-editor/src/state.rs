@@ -35,6 +35,7 @@ pub enum InspectorIdleTab {
     Info,
     Performance,
     MediaBin,
+    Audio,
 }
 
 /// Clip inspector tabs (contextual: Video/Audio use Effect|Source|Info; Text uses Text|Effect|Source).
@@ -83,6 +84,9 @@ pub enum InspectorFloatProp {
     ShapeHeight,
     ShapeCornerRadius,
     ShapeStrokeWidth,
+    MotionBlurAngle,
+    MotionBlurPhase,
+    MotionBlurSamples,
 }
 
 /// User-created folder inside the Media Bin tab.
@@ -541,11 +545,14 @@ pub struct EditorState {
     pub expanded_kf_props: HashSet<String>,
     pub scale_locked: bool,
     pub playback_collapsed: bool,
+    pub stabilization_collapsed: bool,
     pub audio_mix_collapsed: bool,
     pub compositing_collapsed: bool,
     pub transform_collapsed: bool,
+    pub motion_blur_collapsed: bool,
     pub transitions_collapsed: bool,
     pub modifiers_collapsed: bool,
+    pub tts_card_collapsed: bool,
     pub prop_text_collapsed: bool,
     pub prop_text_extras_expanded: bool,
     pub prop_shape_collapsed: bool,
@@ -569,6 +576,13 @@ pub struct EditorState {
     pub modifier_popover_selected_idx: usize,
     pub open_transition_picker: Option<TransitionPlacement>,
     pub show_blend_menu: bool,
+    pub show_frame_rate_menu: bool,
+    pub show_repeat_menu: bool,
+    pub show_stabilization_menu: bool,
+    pub show_upsampling_menu: bool,
+    pub show_media_add_menu: bool,
+    pub media_add_anchor: Option<UiRect>,
+    pub selected_media_item_idx: Option<usize>,
     pub show_easing_menu: Option<TransitionPlacement>,
     pub show_header_menu: bool,
     pub show_workspace_menu: bool,
@@ -931,6 +945,11 @@ impl EditorState {
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
         self.show_blend_menu = false;
+        self.show_frame_rate_menu = false;
+        self.show_repeat_menu = false;
+        self.show_stabilization_menu = false;
+        self.show_upsampling_menu = false;
+        self.show_media_add_menu = false;
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.editing_header_title = false;
@@ -958,6 +977,11 @@ impl EditorState {
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
         self.show_blend_menu = false;
+        self.show_frame_rate_menu = false;
+        self.show_repeat_menu = false;
+        self.show_stabilization_menu = false;
+        self.show_upsampling_menu = false;
+        self.show_media_add_menu = false;
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.show_settings_modal = true;
@@ -975,6 +999,11 @@ impl EditorState {
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
         self.show_blend_menu = false;
+        self.show_frame_rate_menu = false;
+        self.show_repeat_menu = false;
+        self.show_stabilization_menu = false;
+        self.show_upsampling_menu = false;
+        self.show_media_add_menu = false;
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.show_shortcuts_modal = true;
@@ -992,6 +1021,11 @@ impl EditorState {
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
         self.show_blend_menu = false;
+        self.show_frame_rate_menu = false;
+        self.show_repeat_menu = false;
+        self.show_stabilization_menu = false;
+        self.show_upsampling_menu = false;
+        self.show_media_add_menu = false;
         self.show_easing_menu = None;
         self.show_fps_dropdown = false;
         self.refresh_mcp_clients();
@@ -1438,7 +1472,7 @@ impl EditorState {
             welcome_error: None,
             hub: HubState::default(),
             media_search_edit: TextEditState::new("", false),
-            idle_tab: InspectorIdleTab::Project,
+            idle_tab: InspectorIdleTab::MediaBin,
             clip_tab: InspectorClipTab::Effect,
             inspector_scroll_y: 0.0,
             inspector_content_h: 0.0,
@@ -1449,11 +1483,14 @@ impl EditorState {
             expanded_kf_props: HashSet::new(),
             scale_locked: true,
             playback_collapsed: false,
+            stabilization_collapsed: false,
             audio_mix_collapsed: false,
             compositing_collapsed: false,
             transform_collapsed: false,
-            transitions_collapsed: false,
+            motion_blur_collapsed: false,
+            transitions_collapsed: true,
             modifiers_collapsed: false,
+            tts_card_collapsed: false,
             prop_text_collapsed: false,
             prop_text_extras_expanded: false,
             prop_shape_collapsed: false,
@@ -1477,6 +1514,13 @@ impl EditorState {
             modifier_popover_selected_idx: 0,
             open_transition_picker: None,
             show_blend_menu: false,
+            show_frame_rate_menu: false,
+            show_repeat_menu: false,
+            show_stabilization_menu: false,
+            show_upsampling_menu: false,
+            show_media_add_menu: false,
+            media_add_anchor: None,
+            selected_media_item_idx: None,
             show_easing_menu: None,
             show_header_menu: false,
             show_workspace_menu: false,
@@ -2235,14 +2279,16 @@ impl EditorState {
         self.show_toast("Replaced clip source");
     }
 
-    /// Reset only the Playback section (speed = 1.0, fade in/out = 0.0, source_in = 0.0)
-    /// for `clip_id` without disturbing Transform, Compositing, or Modifiers.
+    /// Reset only the Playback section (speed = 1.0, fade in/out = 0.0, source_in = 0.0,
+    /// frame_rate = Native, repeat_mode = Hold) for `clip_id` without disturbing other sections.
     pub fn reset_clip_playback(&mut self, clip_id: &str) {
         let mut next = self.manifest.clone();
         if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
             clip.source_in = 0.0;
             clip.fade_in = Some(0.0);
             clip.fade_out = Some(0.0);
+            clip.frame_rate = None;
+            clip.repeat_mode = None;
             if let Some(eff) = clip.effect.as_mut() {
                 eff.speed = Some(1.0);
             }
@@ -2251,11 +2297,23 @@ impl EditorState {
         }
     }
 
-    /// Reset only the Compositing section (opacity = 1.0, blend_mode = Normal,
-    /// clearing opacity keyframes) without disturbing Transform or Modifiers.
+    /// Reset only the Stabilization section (`method = Off`) for `clip_id`.
+    pub fn reset_clip_stabilization(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.stabilization = None;
+            self.commit_manifest(next);
+            self.show_toast("Reset Stabilization section");
+        }
+    }
+
+    /// Reset only the Compositing section (visible = true, upsampling = Bicubic,
+    /// opacity = 1.0, blend_mode = Normal, clearing opacity keyframes) without disturbing other sections.
     pub fn reset_clip_compositing(&mut self, clip_id: &str) {
         let mut next = self.manifest.clone();
         if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.muted = Some(false);
+            clip.filter = Some(anakot_core::StripFilter::Bicubic);
             clip.transform.opacity = 1.0;
             clip.blend_mode = Some(anakot_core::BlendMode::Normal);
             if let Some(kfs) = clip.keyframes.as_mut() {
@@ -2264,6 +2322,73 @@ impl EditorState {
             self.commit_manifest(next);
             self.show_toast("Reset Compositing section");
         }
+    }
+
+    /// Reset only the Motion Blur section (`enabled = false, angle = 180°, phase = -90°, samples = 8`).
+    pub fn reset_clip_motion_blur(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.motion_blur = None;
+            self.commit_manifest(next);
+            self.show_toast("Reset Motion blur section");
+        }
+    }
+
+    /// Create a new declarative Sequence (MotionScene) in the Media library.
+    pub fn create_new_sequence(&mut self) -> String {
+        let mut idx = self
+            .media_bin
+            .iter()
+            .filter(|it| it.motion_scene.is_some())
+            .count()
+            + 1;
+        let (seq_name, rel_path) = loop {
+            let name = format!("Sequence {idx}");
+            let path = format!("motion/sequence-{idx}.motion.json");
+            if !self.motion_scenes.contains_key(&path)
+                && !self.media_bin.iter().any(|m| m.name == name)
+            {
+                break (name, path);
+            }
+            idx += 1;
+        };
+        let scene = MotionScene {
+            version: "1.0".to_string(),
+            id: Some(format!("seq-{idx}")),
+            name: Some(seq_name.clone()),
+            duration: 5.0,
+            fps: self.manifest.fps.max(1.0),
+            width: self.manifest.width.max(16),
+            height: self.manifest.height.max(16),
+            background: anakot_core::ColorRgba::new(0.07, 0.07, 0.11, 1.0),
+            layers: Vec::new(),
+        };
+        if let Some(root) = self.project_root.as_ref() {
+            let full = root.join(&rel_path);
+            if let Some(parent) = full.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&scene) {
+                let _ = std::fs::write(&full, json);
+            }
+        }
+        self.motion_scenes.insert(rel_path.clone(), scene);
+        self.media_bin.insert(
+            0,
+            MediaBinItem {
+                name: seq_name.clone(),
+                kind: TrackKind::Video,
+                duration: 5.0,
+                path: None,
+                motion_scene: Some(rel_path),
+                folder_id: self.active_media_folder_id.clone(),
+                has_audio: false,
+                waveform_peaks: None,
+            },
+        );
+        self.selected_media_item_idx = Some(0);
+        self.show_toast(format!("Created {seq_name}"));
+        seq_name
     }
 
     /// Reset only the Transitions section (clear intro/outro transitions) without
@@ -2558,6 +2683,7 @@ impl EditorState {
         self.commit_manifest(next);
         self.select_single_clip(Some("clip-scene-1".to_string()));
         self.clip_tab = InspectorClipTab::Effect;
+        self.transitions_collapsed = false;
         // Collapse the 3rd modifier so the first two show crisp live sliders cleanly.
         if let Some(c) = self.primary_selected_clip() {
             if let Some(m3) = c.visual_modifiers.get(2) {
@@ -3390,7 +3516,8 @@ impl EditorState {
         self.pending_tts_target_track = Some((track_id.to_string(), self.playhead_sec));
         self.select_single_clip(None);
         self.selected_track_id = None;
-        self.idle_tab = InspectorIdleTab::MediaBin;
+        self.idle_tab = InspectorIdleTab::Audio;
+        self.tts_card_collapsed = false;
         self.layout_cfg.show_inspector = true;
         self.pending_tts_focus = true;
         self.show_toast(format!(

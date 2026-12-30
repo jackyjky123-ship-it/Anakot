@@ -90,6 +90,7 @@ fn rgba_to_hex(c: [f32; 4]) -> String {
 #[allow(clippy::too_many_arguments)]
 fn draw_kf_btn(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     in_scroll: bool,
@@ -99,6 +100,7 @@ fn draw_kf_btn(
 ) -> bool {
     let resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         id,
@@ -150,6 +152,7 @@ fn draw_shape_slider_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -204,6 +207,7 @@ fn draw_shape_color_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -319,6 +323,7 @@ pub fn render_shape_inspector_cards(
     );
     draw_icon(
         ui,
+        text,
         Icon::Shapes,
         UiRect::new(ix, card1_top + 8.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -331,6 +336,7 @@ pub fn render_shape_inspector_cards(
     );
     let reset_geom = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:shape_reset",
@@ -354,6 +360,7 @@ pub fn render_shape_inspector_cards(
     );
     if draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -514,6 +521,7 @@ pub fn render_shape_inspector_cards(
         );
         if draw_kf_btn(
             ui,
+            text,
             hits,
             input,
             in_scroll,
@@ -832,6 +840,7 @@ pub fn render_shape_inspector_cards(
     );
     draw_icon(
         ui,
+        text,
         Icon::Palette,
         UiRect::new(ix, card2_top + 8.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -844,6 +853,7 @@ pub fn render_shape_inspector_cards(
     );
     let reset_app = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:shape_appearance_reset",

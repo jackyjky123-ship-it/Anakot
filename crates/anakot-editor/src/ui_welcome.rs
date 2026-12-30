@@ -63,7 +63,7 @@ pub fn render_welcome(
     let hdr_y = win.y + 22.0;
     let logo_size = if compact { 44.0 } else { 52.0 };
     let mark_r = UiRect::new(win.x + pad_x, hdr_y, logo_size, logo_size);
-    crate::branding::draw_logo(ui, mark_r, brand_logo_uv);
+    crate::branding::draw_logo(ui, text, mark_r, brand_logo_uv);
     let brand_text_x = mark_r.x + mark_r.w + 14.0;
     let brand_text_y = hdr_y + (logo_size - 34.0) * 0.5;
     text.draw_label(
@@ -88,6 +88,7 @@ pub fn render_welcome(
     );
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "welcome:settings",
@@ -322,6 +323,7 @@ pub fn render_welcome(
         ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CARD, BORDER_SUBTLE, 1.0);
         draw_icon(
             ui,
+            text,
             Icon::FolderPlus,
             UiRect::new(empty_r.x + 18.0, empty_r.y + 22.0, 22.0, 22.0),
             TEXT_MUTED,
@@ -400,6 +402,7 @@ pub fn render_welcome(
             } else {
                 draw_icon(
                     ui,
+                    text,
                     Icon::ChevronRight,
                     UiRect::new(row.x + row.w - 34.0, row.y + 20.0, 15.0, 15.0),
                     if hov { ACCENT_LAVENDER } else { TEXT_MUTED },

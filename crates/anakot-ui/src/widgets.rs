@@ -104,6 +104,7 @@ pub enum ButtonTone {
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon_button(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     id: &str,
@@ -158,7 +159,7 @@ pub fn draw_icon_button(
         (rect.w - icon_pad * 2.0).max(8.0),
         (rect.h - icon_pad * 2.0).max(8.0),
     );
-    draw_icon(ui, icon, icon_rect, icon_col);
+    draw_icon(ui, text, icon, icon_rect, icon_col);
 
     WidgetResponse {
         hovered,
@@ -228,7 +229,7 @@ pub fn draw_text_button(
             ic_size,
             ic_size,
         );
-        draw_icon(ui, ic, ic_rect, fg);
+        draw_icon(ui, text, ic, ic_rect, fg);
         let label_rect = UiRect::new(
             ic_rect.x + ic_rect.w + 6.0,
             rect.y,
@@ -309,6 +310,7 @@ pub fn draw_segmented_tabs(
             let start_x = tab_rect.x + (tab_rect.w - content_w) * 0.5;
             draw_icon(
                 ui,
+                text,
                 ic,
                 UiRect::new(start_x, tab_rect.y + (tab_rect.h - ic_size) * 0.5, ic_size, ic_size),
                 fg,
@@ -674,6 +676,7 @@ pub fn draw_popover_row(
         };
         draw_icon(
             overlay,
+            text,
             ic,
             UiRect::new(rect.x + 8.0, rect.y + (rect.h - 13.0) * 0.5, 13.0, 13.0),
             ic_col,
@@ -682,6 +685,7 @@ pub fn draw_popover_row(
     } else if selected {
         draw_icon(
             overlay,
+            text,
             Icon::Check,
             UiRect::new(rect.x + 8.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
             TEXT_PRIMARY,
@@ -757,6 +761,7 @@ pub fn draw_collapsible_section_header(
         let reset_r = UiRect::new(right_edge, btn_y, btn_sz, btn_sz);
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             &format!("{id}:reset"),
@@ -777,6 +782,7 @@ pub fn draw_collapsible_section_header(
         let kf_r = UiRect::new(right_edge, btn_y, btn_sz, btn_sz);
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             &format!("{id}:keyframe"),
@@ -812,6 +818,7 @@ pub fn draw_collapsible_section_header(
     };
     draw_icon(
         ui,
+        text,
         chev,
         UiRect::new(rect.x + 6.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
         if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY },

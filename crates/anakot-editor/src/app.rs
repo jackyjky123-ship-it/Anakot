@@ -48,6 +48,7 @@ impl AnakotApp {
     }
 
     pub fn run(self) -> Result<(), String> {
+        crate::branding::sync_installed_desktop_icon();
         let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
         event_loop.set_control_flow(ControlFlow::Wait);
         let mut app = self;
@@ -139,6 +140,11 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
                 state.show_add_modifier_menu = false;
                 state.open_transition_picker = None;
                 state.show_blend_menu = false;
+                state.show_frame_rate_menu = false;
+                state.show_repeat_menu = false;
+                state.show_stabilization_menu = false;
+                state.show_upsampling_menu = false;
+                state.show_media_add_menu = false;
                 state.show_easing_menu = None;
                 state.chat.show_provider_menu = false;
                 state.chat.show_model_menu = false;
@@ -304,7 +310,8 @@ impl ApplicationHandler for AnakotApp {
         if self.gpu.is_some() {
             return;
         }
-        let attrs = WindowAttributes::default()
+        #[allow(unused_mut)]
+        let mut attrs = WindowAttributes::default()
             .with_title("Anakot Studio — Pure-Rust GPU NLE")
             .with_window_icon(crate::branding::window_icon())
             .with_inner_size(LogicalSize::new(
@@ -312,6 +319,13 @@ impl ApplicationHandler for AnakotApp {
                 self.initial_size.1 as f64,
             ))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = WindowAttributesExtX11::with_name(attrs, "anakot", "anakot");
+            attrs = WindowAttributesExtWayland::with_name(attrs, "anakot", "anakot");
+        }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {

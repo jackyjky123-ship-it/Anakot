@@ -391,6 +391,7 @@ pub fn render_update_modal(
     // Header bar inside modal
     draw_icon(
         overlay,
+        text,
         Icon::Download,
         UiRect::new(mr.x + 16.0, mr.y + 15.0, 16.0, 16.0),
         ACCENT_LAVENDER,
@@ -420,6 +421,7 @@ pub fn render_update_modal(
     if can_close
         && draw_icon_button(
             overlay,
+            text,
             hits,
             input,
             "modal:update_close",
@@ -877,6 +879,7 @@ pub fn draw_header_update_pill(
     );
     draw_icon(
         ui,
+        text,
         Icon::Download,
         UiRect::new(rect.x + 7.0, rect.y + (rect.h - 11.0) * 0.5, 11.0, 11.0),
         ACCENT_LAVENDER,
@@ -908,6 +911,7 @@ pub fn draw_header_menu_update_row(
     }
     draw_icon(
         overlay,
+        text,
         Icon::Download,
         UiRect::new(row.x + 8.0, row.y + (row.h - 13.0) * 0.5, 13.0, 13.0),
         if updater.available_badge.is_some() {

@@ -3552,6 +3552,178 @@ pub fn evaluate_visual_modifiers_at(clip: &Clip, local_time_sec: f64) -> Vec<Vis
         .collect()
 }
 
+/// Evaluate clip-level shutter [`crate::ClipMotionBlur`] at `local_time_sec` and
+/// synthesize GPU blur modifier pass(es) proportional to animated transform /
+/// transition velocity over the `[phase, phase + angle]` shutter window.
+///
+/// Appending these passes to [`evaluate_visual_modifiers_at`] ensures 1:1 parity
+/// between live GPU preview (`anakot-editor`) and headless FFmpeg export (`anakot-export`).
+pub fn evaluate_motion_blur_modifiers(
+    clip: &Clip,
+    local_time_sec: f64,
+    fps: f64,
+) -> Vec<VisualModifier> {
+    let Some(raw_mb) = clip.motion_blur.as_ref() else {
+        return Vec::new();
+    };
+    let mb = raw_mb.sanitized();
+    if !mb.enabled || mb.shutter_angle <= 0.1 || !local_time_sec.is_finite() {
+        return Vec::new();
+    }
+
+    let safe_fps = if fps.is_finite() && fps >= 1.0 {
+        fps
+    } else {
+        30.0
+    };
+    let shutter_dur = (mb.shutter_angle / 360.0) / safe_fps;
+    let phase_offset = (mb.shutter_phase / 360.0) / safe_fps;
+    let samples = mb.samples.clamp(2, 32) as usize;
+    let dur = clip.duration.max(0.0);
+
+    let eval_pose = |t: f64| -> (f64, f64, f64, f64) {
+        let clamped_t = t.clamp(0.0, dur);
+        let mut x = evaluate_clip_property_at(clip, "transform.x", clamped_t)
+            .unwrap_or(clip.transform.x);
+        let mut y = evaluate_clip_property_at(clip, "transform.y", clamped_t)
+            .unwrap_or(clip.transform.y);
+        let base_s = evaluate_clip_property_at(clip, "transform.scale", clamped_t)
+            .unwrap_or(clip.transform.scale);
+        let sx = evaluate_clip_property_at(clip, "transform.scaleX", clamped_t)
+            .or_else(|| evaluate_clip_property_at(clip, "transform.scale_x", clamped_t))
+            .or(clip.transform.scale_x)
+            .unwrap_or(base_s);
+        let sy = evaluate_clip_property_at(clip, "transform.scaleY", clamped_t)
+            .or_else(|| evaluate_clip_property_at(clip, "transform.scale_y", clamped_t))
+            .or(clip.transform.scale_y)
+            .unwrap_or(base_s);
+        let mut scale = 0.5 * (sx + sy);
+        let rot = evaluate_clip_property_at(clip, "transform.rotation", clamped_t)
+            .unwrap_or(clip.transform.rotation);
+
+        // Include active intro/outro Slide & Zoom transitions in motion velocity.
+        let tr = ClipTransitions::from_clip(clip);
+        let apply_tr = |preset: TransitionPreset, progress: f64, x: &mut f64, y: &mut f64, scale: &mut f64| {
+            let inv = 1.0 - progress.clamp(0.0, 1.0);
+            match preset {
+                TransitionPreset::SlideLeft | TransitionPreset::WhipPan | TransitionPreset::BouncePush => {
+                    *x += inv * 480.0
+                }
+                TransitionPreset::SlideRight => *x -= inv * 480.0,
+                TransitionPreset::SlideUp | TransitionPreset::Rise => *y += inv * 320.0,
+                TransitionPreset::SlideDown | TransitionPreset::Drop => *y -= inv * 320.0,
+                TransitionPreset::ZoomIn | TransitionPreset::CrashZoom => {
+                    *scale *= 0.65 + 0.35 * progress
+                }
+                TransitionPreset::ZoomOut => *scale *= 1.35 - 0.35 * progress,
+                _ => {}
+            }
+        };
+        if tr.intro != TransitionPreset::None && tr.intro_duration > 1e-6 && clamped_t < tr.intro_duration {
+            let p = eval_easing(tr.intro_easing, (clamped_t / tr.intro_duration).clamp(0.0, 1.0));
+            apply_tr(tr.intro, p, &mut x, &mut y, &mut scale);
+        } else if tr.outro != TransitionPreset::None
+            && tr.outro_duration > 1e-6
+            && (dur - clamped_t) < tr.outro_duration
+        {
+            let rem = (dur - clamped_t).clamp(0.0, tr.outro_duration);
+            let p = eval_easing(tr.outro_easing, (rem / tr.outro_duration).clamp(0.0, 1.0));
+            apply_tr(tr.outro, p, &mut x, &mut y, &mut scale);
+        }
+
+        (x, y, scale, rot)
+    };
+
+    // Sample the clip pose across the shutter exposure interval [t_start, t_end].
+    let mut poses = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let frac = i as f64 / (samples - 1).max(1) as f64;
+        let sample_t = local_time_sec + phase_offset + shutter_dur * frac;
+        poses.push(eval_pose(sample_t));
+    }
+
+    let first = poses[0];
+    let last = poses[poses.len() - 1];
+
+    // Accumulate path length and weighted tangent across all sub-frame samples so
+    // curved or easing-driven trajectories preserve smooth blur direction and length.
+    let mut total_dist = 0.0_f64;
+    let mut sum_dx = 0.0_f64;
+    let mut sum_dy = 0.0_f64;
+    let mut total_dscale = 0.0_f64;
+    let mut total_drot = 0.0_f64;
+    for pair in poses.windows(2) {
+        let dx = pair[1].0 - pair[0].0;
+        let dy = pair[1].1 - pair[0].1;
+        total_dist += dx.hypot(dy);
+        sum_dx += dx;
+        sum_dy += dy;
+        total_dscale += (pair[1].2 - pair[0].2).abs();
+        total_drot += (pair[1].3 - pair[0].3).abs();
+    }
+
+    let mut out = Vec::new();
+    let sample_quality = (0.75 + (samples as f64 / 32.0) * 0.25).clamp(0.75, 1.0);
+
+    // 1. Translational directional motion blur
+    if total_dist > 0.35 {
+        let angle_deg = sum_dy.atan2(sum_dx).to_degrees();
+        let radius = ((total_dist * 0.55 * sample_quality) as f32).clamp(0.5, 96.0);
+        out.push(VisualModifier {
+            id: "__motion_blur_dir__".to_string(),
+            enabled: true,
+            effect: VisualModifierEffect::DirectionalBlur {
+                radius,
+                angle_deg: angle_deg as f32,
+            },
+            keyframes: BTreeMap::new(),
+        });
+
+        // For high-sample curved motion (first-half vs second-half heading differs noticeably),
+        // add a second complementary directional pass along the secondary tangent.
+        if samples >= 8 && poses.len() >= 4 {
+            let mid = poses[poses.len() / 2];
+            let dx1 = mid.0 - first.0;
+            let dy1 = mid.1 - first.1;
+            let dx2 = last.0 - mid.0;
+            let dy2 = last.1 - mid.1;
+            if dx1.hypot(dy1) > 1.0 && dx2.hypot(dy2) > 1.0 {
+                let a1 = dy1.atan2(dx1).to_degrees();
+                let a2 = dy2.atan2(dx2).to_degrees();
+                let diff = ((a2 - a1 + 540.0) % 360.0 - 180.0).abs();
+                if diff > 22.0 {
+                    out.push(VisualModifier {
+                        id: "__motion_blur_curve__".to_string(),
+                        enabled: true,
+                        effect: VisualModifierEffect::DirectionalBlur {
+                            radius: (radius * 0.45).clamp(0.5, 48.0),
+                            angle_deg: a2 as f32,
+                        },
+                        keyframes: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Zoom / rotational radial motion blur
+    let radial_strength = ((total_dscale * 1.8 + total_drot * 0.015) * sample_quality) as f32;
+    if radial_strength > 0.015 {
+        out.push(VisualModifier {
+            id: "__motion_blur_radial__".to_string(),
+            enabled: true,
+            effect: VisualModifierEffect::RadialBlur {
+                strength: radial_strength.clamp(0.02, 0.85),
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+            keyframes: BTreeMap::new(),
+        });
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3853,5 +4025,67 @@ mod tests {
             manifest.clips[0].audio_modifiers[0].effect,
             AudioModifierEffect::Gain { db } if (db - 5.5).abs() < 1e-6
         ));
+    }
+
+    #[test]
+    fn motion_blur_evaluates_velocity_and_respects_enabled_toggle() {
+        let mut bundle = create_demo_project();
+        let clip = &mut bundle.manifest.clips[0];
+        let mut kfs = BTreeMap::new();
+        kfs.insert(
+            "transform.x".to_string(),
+            vec![
+                Keyframe {
+                    id: "kf1".into(),
+                    time: 0.0,
+                    value: 0.0,
+                    easing: EasingType::Linear,
+                },
+                Keyframe {
+                    id: "kf2".into(),
+                    time: 1.0,
+                    value: 600.0,
+                    easing: EasingType::Linear,
+                },
+            ],
+        );
+        clip.keyframes = Some(kfs);
+
+        // Disabled by default -> no passes emitted
+        assert!(evaluate_motion_blur_modifiers(clip, 0.5, 30.0).is_empty());
+
+        // Enabled with 180 deg shutter angle -> emits DirectionalBlur along +X (0 deg)
+        clip.motion_blur = Some(crate::ClipMotionBlur {
+            enabled: true,
+            shutter_angle: 180.0,
+            shutter_phase: -90.0,
+            samples: 8,
+        });
+        let passes = evaluate_motion_blur_modifiers(clip, 0.5, 30.0);
+        assert!(!passes.is_empty(), "enabled motion blur on moving clip must emit blur pass");
+        assert!(matches!(
+            passes[0].effect,
+            VisualModifierEffect::DirectionalBlur { radius, angle_deg }
+                if radius > 2.0 && angle_deg.abs() < 1.0
+        ));
+
+        // Wider shutter angle (360 deg) increases blur radius proportionally
+        clip.motion_blur.as_mut().unwrap().shutter_angle = 360.0;
+        let wide_passes = evaluate_motion_blur_modifiers(clip, 0.5, 30.0);
+        let r_180 = match passes[0].effect {
+            VisualModifierEffect::DirectionalBlur { radius, .. } => radius,
+            _ => 0.0,
+        };
+        let r_360 = match wide_passes[0].effect {
+            VisualModifierEffect::DirectionalBlur { radius, .. } => radius,
+            _ => 0.0,
+        };
+        assert!(r_360 > r_180 * 1.5, "360° shutter ({r_360}) should blur more than 180° ({r_180})");
+
+        // JSON round-trip preserves ClipMotionBlur
+        let expected_mb = clip.motion_blur.clone();
+        let json = serde_json::to_string(&bundle.manifest).unwrap();
+        let decoded: ProjectManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.clips[0].motion_blur, expected_mb);
     }
 }

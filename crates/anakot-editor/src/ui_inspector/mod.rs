@@ -1,16 +1,14 @@
-//! Left Scrollable Shrimply-Style Contextual Properties Inspector & Media Bin:
+//! Left Scrollable Shrimply-Style Contextual Properties Inspector & Media Library:
 //! - Smooth mouse-wheel vertical scrolling (`inspector_scroll_y`) with scrollbar
-//!   indicator and strict clip rects so unlimited stacked modifiers never overflow.
-//! - Idle selection tabs: `Project | Info | Performance | Media Bin`.
-//! - Track selection view: Visibility, Mute, Solo, Lock, Add Track.
+//!   indicator and strict clip rects (culled cleanly when empty so scrolled content
+//!   never bleeds over pinned tabs or header logo).
+//! - Default idle view: clean Media & Sequences library (`[ 🔍 Search files ] [ + ]`).
 //! - Clip selection contextual tabs:
-//!   - Video / Motion / Image / Audio: `Effect | Source | Info`
-//!   - Text / Caption: `Text | Effect | Source`
-//! - Transform & Compositing with clickable Keyframe diamonds (`◆`), Blend Mode
-//!   picker, 29-preset Intro/Outro Transitions with Easing & Linked toggle, and
-//!   unlimited stackable Visual (28) & Audio (13) Modifiers with searchable
-//!   categorized `+ Add Modifier` popover, Copy/Paste/Replace (`Ctrl+Shift+V`),
-//!   enable/collapse/reorder/reset/delete, and live 60fps parameter controls.
+//!   - Video / Motion / Image: `Effect | Source`
+//!   - Audio (or Voiceover / TTS flow): `Audio | Source` (Audio replaces Effect!)
+//!   - Text / Shape: flat Contextual Properties panel
+//! - Pinned bottom footer bar on the left panel with the Media icon button (plus
+//!   Audio/TTS, Project, Info, and Performance icons) for instant navigation.
 
 use crate::state::{
     ActiveDrag, EditorState, FileDialogTarget, InspectorClipTab, InspectorFloatProp,
@@ -30,15 +28,15 @@ use anakot_core::{
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_ACTIVE_CONTROL,
-    BG_CARD, BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_SUBTLE,
-    RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO,
+    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_ACTIVE_CONTROL, BG_CARD, BG_ELEVATED,
+    BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CLIP, RADIUS_CONTROL,
+    RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO,
 };
 use anakot_ui::{
-    draw_badge, draw_icon, draw_icon_button, draw_pill_input_row, draw_segmented_tabs,
-    draw_slider, draw_text_button, draw_text_input, ButtonTone, HitMap, Icon, InputState,
-    TextAlign, TextRenderer, TextStyle,
+    draw_badge, draw_icon, draw_icon_button, draw_pill_input_row, draw_segmented_tabs, draw_slider,
+    draw_text_button, draw_text_input, ButtonTone, HitMap, Icon, InputState, TextAlign,
+    TextRenderer, TextStyle,
 };
 
 const QUICK_SWATCHES: &[[f32; 4]] = &[
@@ -79,6 +77,8 @@ pub(crate) fn easing_label(easing: EasingType) -> &'static str {
     }
 }
 
+/// Height of the pinned bottom icon bar on the left panel.
+const FOOTER_BAR_H: f32 = 34.0;
 
 mod audio;
 mod controls;
@@ -92,13 +92,14 @@ mod track;
 
 pub use controls::commit_blurred_inspector_field;
 pub(crate) use controls::{
-    apply_clip_float_prop, draw_inline_keyframe_nav_bar, draw_right_clock_and_expr,
-    draw_scrubbable_pill, property_keyframes,
+    apply_clip_float_prop, draw_dropdown_pill, draw_inline_keyframe_nav_bar,
+    draw_right_clock_and_expr, draw_scrubbable_pill, draw_single_stopwatch, draw_toggle_switch,
+    property_keyframes,
 };
 #[cfg(test)]
 pub use popovers::fps_dropdown_trigger_rect;
 pub use popovers::render_inspector_popovers;
-use audio::render_audio_clip_effect_tab;
+use audio::{render_audio_clip_effect_tab, render_audio_tts_idle_tab};
 use controls::{draw_keyframeable_clip_slider, upsert_keyframe_in_vec, DeferredModAction};
 use effect::{render_playback_card, render_video_clip_effect_tab};
 use idle::{render_info_tab, render_performance_tab, render_project_tab};
@@ -134,6 +135,7 @@ pub fn render_inspector(
     let inner_x = rect.x + pad;
     let inner_w = (rect.w - pad * 2.0).max(80.0);
     let mut top_y = rect.y + 10.0;
+    let footer_y = (rect.y + rect.h - FOOTER_BAR_H).max(rect.y + 44.0);
 
     let selected_clip = state.primary_selected_clip().cloned();
     let selected_track = if selected_clip.is_none() {
@@ -153,12 +155,13 @@ pub fn render_inspector(
         }
     }
 
-    // Single clean contextual header (pinned above the scroll viewport — no stacked tab bars!)
+    // Top pinned contextual header (stays strictly above `scroll_view`!)
     if let Some(clip) = selected_clip.as_ref() {
         if is_contextual_props {
             let Some(next_top_y) = ui_properties::render_properties_header(
                 state, clip, rect, inner_x, top_y, inner_w, ui, text, hits, input,
             ) else {
+                render_inspector_footer(state, rect, footer_y, ui, text, hits, input);
                 return;
             };
             top_y = next_top_y;
@@ -167,6 +170,12 @@ pub fn render_inspector(
                 InspectorClipTab::Effect | InspectorClipTab::Text => 0,
                 InspectorClipTab::Source | InspectorClipTab::Info => 1,
             };
+            let is_audio_clip = clip.kind == TrackKind::Audio;
+            let primary_tab = if is_audio_clip {
+                ("Audio", Some(Icon::Volume))
+            } else {
+                ("Effect", Some(Icon::VisualLayer))
+            };
             if let Some(clicked) = draw_segmented_tabs(
                 ui,
                 text,
@@ -174,10 +183,7 @@ pub fn render_inspector(
                 input,
                 "inspector:clip_tab",
                 UiRect::new(inner_x, top_y, inner_w, 30.0),
-                &[
-                    ("Effect", Some(Icon::Sliders)),
-                    ("Source", Some(Icon::Info)),
-                ],
+                &[primary_tab, ("Source", Some(Icon::Settings))],
                 active_idx,
                 5,
             ) {
@@ -187,44 +193,7 @@ pub fn render_inspector(
                 };
                 state.inspector_scroll_y = 0.0;
             }
-            top_y += 38.0;
-
-            // Compact pinned selected clip pill header with deselect button
-            let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 26.0);
-            let badge_col = match clip.kind {
-                TrackKind::Audio => TRACK_AUDIO,
-                TrackKind::Caption => TRACK_CAPTION,
-                TrackKind::Comment => TRACK_OVERLAY,
-                TrackKind::Video => TRACK_VIDEO,
-            };
-            ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER_SUBTLE, 1.0);
-            ui.push_rounded_rect(
-                UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 12.0),
-                badge_col,
-                2.0,
-                [0.0; 4],
-                0.0,
-            );
-            text.draw_label(
-                ui,
-                UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 42.0, hdr_rect.h),
-                &clip.name,
-                TextStyle::ui_bold(11.5, TEXT_PRIMARY),
-            );
-            let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 22.0, hdr_rect.y + 4.0, 18.0, 18.0);
-            hits.register("inspector:deselect", close_r, 6);
-            let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
-            draw_icon(
-                ui,
-                Icon::Close,
-                UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
-                if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
-            );
-            if close_hov && input.mouse_pressed {
-                state.select_single_clip(None);
-                return;
-            }
-            top_y += 34.0;
+            top_y += 40.0;
         }
     } else if let Some(track) = selected_track.as_ref() {
         let hdr_rect = UiRect::new(inner_x, top_y, inner_w, 30.0);
@@ -253,77 +222,55 @@ pub fn render_inspector(
         let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
         draw_icon(
             ui,
+            text,
             Icon::Close,
             UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
             if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
         );
         if close_hov && input.mouse_pressed {
             state.select_track(None);
+            render_inspector_footer(state, rect, footer_y, ui, text, hits, input);
             return;
         }
         top_y += 40.0;
-    } else {
-        // Single clean idle tab strip: Project | Info | Perf | Media
-        let compact = inner_w < 236.0;
-        let active_idx = match state.idle_tab {
-            InspectorIdleTab::Project => 0,
-            InspectorIdleTab::Info => 1,
-            InspectorIdleTab::Performance => 2,
-            InspectorIdleTab::MediaBin => 3,
-        };
-        let tabs: [(&str, Option<Icon>); 4] = if compact {
-            [
-                ("Proj", None),
-                ("Info", None),
-                ("Perf", None),
-                ("Media", None),
-            ]
-        } else {
-            [
-                ("Project", None),
-                ("Info", None),
-                ("Perf", None),
-                ("Media", None),
-            ]
-        };
+    } else if state.idle_tab == InspectorIdleTab::Audio {
+        // Audio tab replacing Effect when Voiceover / TTS is active without a selected clip
         if let Some(clicked) = draw_segmented_tabs(
             ui,
             text,
             hits,
             input,
-            "inspector:idle_tab",
+            "inspector:audio_idle_tab",
             UiRect::new(inner_x, top_y, inner_w, 30.0),
-            &tabs,
-            active_idx,
+            &[("Audio", Some(Icon::Volume)), ("Media", Some(Icon::Folder))],
+            0,
             5,
         ) {
-            state.idle_tab = match clicked {
-                0 => InspectorIdleTab::Project,
-                1 => InspectorIdleTab::Info,
-                2 => InspectorIdleTab::Performance,
-                _ => InspectorIdleTab::MediaBin,
-            };
-            state.inspector_scroll_y = 0.0;
+            if clicked == 1 {
+                state.idle_tab = InspectorIdleTab::MediaBin;
+                state.inspector_scroll_y = 0.0;
+            }
         }
-        top_y += 42.0;
+        top_y += 40.0;
     }
 
-    // Scrollable body viewport + smooth mouse-wheel handling
+    // Scrollable body viewport strictly bounded between `top_y` and `footer_y`
     let scroll_view = UiRect::new(
         rect.x,
         top_y - 2.0,
         rect.w,
-        (rect.y + rect.h - top_y + 2.0).max(1.0),
+        (footer_y - top_y + 2.0).max(1.0),
     );
     let max_scroll = (state.inspector_content_h - scroll_view.h + 18.0).max(0.0);
-    if rect.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.wheel_delta[1].abs() > 0.01 {
+    if scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1])
+        && input.wheel_delta[1].abs() > 0.01
+    {
         state.inspector_scroll_y =
             (state.inspector_scroll_y - input.wheel_delta[1] * 32.0).clamp(0.0, max_scroll);
     } else {
         state.inspector_scroll_y = state.inspector_scroll_y.clamp(0.0, max_scroll);
     }
 
-    // Reserve 5px right margin for scrollbar thumb when scrollable
     let content_w = if max_scroll > 1.0 {
         (inner_w - 6.0).max(70.0)
     } else {
@@ -331,10 +278,6 @@ pub fn render_inspector(
     };
     let start_y = top_y - state.inspector_scroll_y;
 
-    // Mask pointer clicks when the cursor is outside `scroll_view` (e.g., over the Timeline
-    // below `insp_rect` or over pinned Inspector tabs above `scroll_view`) so scrolled-off /
-    // visually clipped controls can never steal clicks, while keeping `mouse_down` & `mouse_pos`
-    // intact for smooth off-pane slider drags.
     let pointer_in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
     let mut masked_scroll_input = input.clone();
     if !pointer_in_scroll {
@@ -415,7 +358,17 @@ pub fn render_inspector(
             }
         }
     } else if let Some(track) = selected_track {
-        render_track_inspector(state, &track, inner_x, start_y, content_w, ui, text, hits, body_input)
+        render_track_inspector(
+            state,
+            &track,
+            inner_x,
+            start_y,
+            content_w,
+            ui,
+            text,
+            hits,
+            body_input,
+        )
     } else {
         match state.idle_tab {
             InspectorIdleTab::Project => {
@@ -428,6 +381,17 @@ pub fn render_inspector(
             InspectorIdleTab::MediaBin => {
                 render_media_bin_tab(state, inner_x, start_y, content_w, ui, text, hits, body_input)
             }
+            InspectorIdleTab::Audio => render_audio_tts_idle_tab(
+                state,
+                inner_x,
+                start_y,
+                content_w,
+                scroll_view,
+                ui,
+                text,
+                hits,
+                body_input,
+            ),
         }
     };
     ui.pop_clip();
@@ -439,10 +403,8 @@ pub fn render_inspector(
 
     state.inspector_content_h = (end_y - start_y).max(0.0);
 
-    // Draw sleek scrollbar indicator on right edge when content exceeds viewport
     let new_max_scroll = (state.inspector_content_h - scroll_view.h + 18.0).max(0.0);
 
-    // Complete pending effect-card reveal scrolling now that content height & card offset are known.
     if let Some((card_rel_y, card_h)) = revealed_card_range {
         if card_rel_y + card_h > state.inspector_scroll_y + scroll_view.h - 12.0
             || card_rel_y < state.inspector_scroll_y
@@ -473,5 +435,98 @@ pub fn render_inspector(
             0.0,
         );
     }
+
+    // Pinned bottom icon footer bar of the left panel (Media icon + Audio/Project/Info/Perf)
+    render_inspector_footer(state, rect, footer_y, ui, text, hits, input);
 }
 
+/// Pinned bottom footer bar on the left panel housing the Media icon button (primary)
+/// alongside quick icon triggers for Audio/TTS, Project, Info, and Performance.
+fn render_inspector_footer(
+    state: &mut EditorState,
+    rect: UiRect,
+    footer_y: f32,
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) {
+    let footer_r = UiRect::new(rect.x, footer_y, rect.w - 1.0, FOOTER_BAR_H);
+    ui.push_rect(footer_r, BG_PANEL);
+    ui.push_line(
+        [rect.x, footer_y + 0.5],
+        [rect.x + rect.w - 1.0, footer_y + 0.5],
+        1.0,
+        BORDER_SUBTLE,
+    );
+
+    let no_selection =
+        state.primary_selected_clip().is_none() && state.selected_track_id.is_none();
+    let btn_sz = 24.0;
+    let by = footer_y + (FOOTER_BAR_H - btn_sz) * 0.5;
+
+    // Primary left icon: Media library (`inspector:idle_tab:3` + also returns to Media from any clip!)
+    let media_active = no_selection && state.idle_tab == InspectorIdleTab::MediaBin;
+    let media_r = UiRect::new(rect.x + 10.0, by, btn_sz, btn_sz);
+    if draw_icon_button(
+        ui,
+        text,
+        hits,
+        input,
+        "inspector:idle_tab:3",
+        media_r,
+        Icon::Folder,
+        if media_active {
+            ButtonTone::Active
+        } else {
+            ButtonTone::Subtle
+        },
+        8,
+    )
+    .clicked
+    {
+        state.select_single_clip(None);
+        state.select_track(None);
+        state.idle_tab = InspectorIdleTab::MediaBin;
+        state.inspector_scroll_y = 0.0;
+    }
+
+    // Secondary icons: Audio/TTS, Project, Info, Performance
+    let items: [(&str, Icon, InspectorIdleTab); 4] = [
+        ("inspector:idle_tab:4", Icon::Mic, InspectorIdleTab::Audio),
+        ("inspector:idle_tab:0", Icon::Sliders, InspectorIdleTab::Project),
+        ("inspector:idle_tab:1", Icon::Info, InspectorIdleTab::Info),
+        ("inspector:idle_tab:2", Icon::Activity, InspectorIdleTab::Performance),
+    ];
+
+    let mut bx = media_r.x + media_r.w + 6.0;
+    for (id, icon, tab) in items {
+        if bx + btn_sz > rect.x + rect.w - 8.0 {
+            break;
+        }
+        let active = no_selection && state.idle_tab == tab;
+        if draw_icon_button(
+            ui,
+            text,
+            hits,
+            input,
+            id,
+            UiRect::new(bx, by, btn_sz, btn_sz),
+            icon,
+            if active {
+                ButtonTone::Active
+            } else {
+                ButtonTone::Subtle
+            },
+            8,
+        )
+        .clicked
+        {
+            state.select_single_clip(None);
+            state.select_track(None);
+            state.idle_tab = tab;
+            state.inspector_scroll_y = 0.0;
+        }
+        bx += btn_sz + 4.0;
+    }
+}

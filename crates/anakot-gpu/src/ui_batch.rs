@@ -439,6 +439,18 @@ impl UiBatchRenderer {
             .unwrap_or([0.0, 0.0, 0.0, 0.0])
     }
 
+    /// Returns `true` when an active clip rectangle on the stack has zero area
+    /// (e.g. a scrolled-off child widget intersected with its scroll viewport).
+    ///
+    /// `ui_sdf.slang` treats `clip_rect.z <= 0 || clip_rect.w <= 0` as "no clip",
+    /// so we must early-cull any primitives emitted under an empty clip rect to
+    /// prevent scrolled-off content from leaking over pinned headers/tabs/logos.
+    fn is_clipped_empty(&self) -> bool {
+        self.clip_stack
+            .last()
+            .is_some_and(|r| r.w <= 0.0 || r.h <= 0.0)
+    }
+
     pub fn primitive_count(&self) -> usize {
         self.primitives.len()
     }
@@ -472,6 +484,9 @@ impl UiBatchRenderer {
         border_color: [f32; 4],
         border_width: f32,
     ) {
+        if self.is_clipped_empty() {
+            return;
+        }
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
             clip_rect: self.current_clip(),
@@ -485,6 +500,9 @@ impl UiBatchRenderer {
     }
 
     pub fn push_shadow(&mut self, rect: UiRect, radius: f32, blur: f32, color: [f32; 4]) {
+        if self.is_clipped_empty() {
+            return;
+        }
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
             clip_rect: self.current_clip(),
@@ -506,6 +524,9 @@ impl UiBatchRenderer {
         radius: f32,
         border: Option<([f32; 4], f32)>,
     ) {
+        if self.is_clipped_empty() {
+            return;
+        }
         let (border_color, border_width) = border.unwrap_or(([0.0; 4], 0.0));
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
@@ -520,6 +541,9 @@ impl UiBatchRenderer {
     }
 
     pub fn push_line(&mut self, p0: [f32; 2], p1: [f32; 2], stroke_width: f32, color: [f32; 4]) {
+        if self.is_clipped_empty() {
+            return;
+        }
         self.primitives.push(UiPrimitiveGpu {
             rect: [p0[0], p0[1], p1[0], p1[1]],
             clip_rect: self.current_clip(),
@@ -541,6 +565,9 @@ impl UiBatchRenderer {
         border_color: [f32; 4],
         border_width: f32,
     ) {
+        if self.is_clipped_empty() {
+            return;
+        }
         let d = radius.max(0.5) * 2.0;
         self.primitives.push(UiPrimitiveGpu {
             rect: [cx - radius, cy - radius, d, d],
@@ -562,6 +589,9 @@ impl UiBatchRenderer {
         tint: [f32; 4],
         radius: f32,
     ) {
+        if self.is_clipped_empty() {
+            return;
+        }
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
             clip_rect: self.current_clip(),
@@ -581,6 +611,9 @@ impl UiBatchRenderer {
     /// The shader reads `sampled.a` as the anti-aliased glyph coverage. For full-color
     /// emoji/bitmaps, use [`Self::push_textured_quad`].
     pub fn push_glyph(&mut self, rect: UiRect, uv_rect: [f32; 4], color: [f32; 4]) {
+        if self.is_clipped_empty() {
+            return;
+        }
         self.primitives.push(UiPrimitiveGpu {
             rect: rect.to_array(),
             clip_rect: self.current_clip(),
@@ -772,5 +805,44 @@ impl UiBatchRenderer {
         pass.set_bind_group(0, &self.bind_group_0, &[]);
         pass.set_bind_group(1, &self.atlas_bind_group, &[]);
         pass.draw(0..6, 0..self.primitives.len() as u32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_clip_intersection_culls_scrolled_off_primitives() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let mut batch = UiBatchRenderer::new(&ctx, wgpu::TextureFormat::Rgba8Unorm);
+        batch.begin_frame(1440.0, 900.0, 1.0, 0.0);
+
+        // Scroll viewport below header + tabs
+        batch.push_clip(UiRect::new(0.0, 96.0, 316.0, 500.0));
+        // Child widget scrolled completely above scroll_view (overlaps header/logo/tabs)
+        batch.push_clip(UiRect::new(12.0, 10.0, 200.0, 24.0));
+        assert!(batch.is_clipped_empty());
+
+        batch.push_rect(UiRect::new(12.0, 10.0, 200.0, 24.0), [1.0; 4]);
+        batch.push_glyph(UiRect::new(14.0, 12.0, 10.0, 12.0), [0.0, 0.0, 1.0, 1.0], [1.0; 4]);
+        batch.push_line([12.0, 10.0], [100.0, 10.0], 1.0, [1.0; 4]);
+        batch.push_circle(20.0, 20.0, 6.0, [1.0; 4], [0.0; 4], 0.0);
+        assert_eq!(
+            batch.primitive_count(),
+            0,
+            "primitives inside an empty intersected clip must be culled so they never leak over tabs/logo"
+        );
+        batch.pop_clip();
+
+        // Visible child inside scroll_view still renders normally.
+        batch.push_clip(UiRect::new(12.0, 120.0, 200.0, 24.0));
+        assert!(!batch.is_clipped_empty());
+        batch.push_rect(UiRect::new(12.0, 120.0, 200.0, 24.0), [1.0; 4]);
+        assert_eq!(batch.primitive_count(), 1);
+        batch.pop_clip();
+        batch.pop_clip();
     }
 }

@@ -3,8 +3,11 @@
 
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::icons::{draw_icon, Icon};
+use anakot_ui::text::TextRenderer;
 use anakot_ui::theme::{ACCENT_LAVENDER, ACCENT_MAUVE, BG_PANEL, TEXT_PRIMARY};
 use std::io::Cursor;
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 256×256 PNG brand logo (embedded so the single-file binary and window icon
@@ -60,9 +63,94 @@ pub fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(rgba.to_vec(), width, height).ok()
 }
 
+/// Sync `~/.local/share/icons/hicolor/256x256/apps/anakot.png` from the
+/// embedded `LOGO_PNG_256` when a user-local Linux desktop installation
+/// already exists and its icon is stale or missing.
+///
+/// This keeps the desktop launcher and taskbar icon up to date after in-app
+/// self-updates (which replace only the executable binary).
+#[cfg(target_os = "linux")]
+pub fn sync_installed_desktop_icon() {
+    let Some(data_dir) = resolve_xdg_data_dir() else {
+        return;
+    };
+    if sync_desktop_icon_in_data_dir(&data_dir) {
+        let hicolor_dir = data_dir.join("icons").join("hicolor");
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-q", "-f", "-t"])
+            .arg(&hicolor_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn sync_installed_desktop_icon() {}
+
+#[cfg(target_os = "linux")]
+fn resolve_xdg_data_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("XDG_DATA_HOME") {
+        if !raw.is_empty() {
+            return Some(PathBuf::from(raw));
+        }
+    }
+    dirs::data_local_dir()
+}
+
+#[cfg(target_os = "linux")]
+fn sync_desktop_icon_in_data_dir(data_dir: &Path) -> bool {
+    let desktop_file = data_dir.join("applications").join("anakot.desktop");
+    let icon_file = data_dir
+        .join("icons")
+        .join("hicolor")
+        .join("256x256")
+        .join("apps")
+        .join("anakot.png");
+
+    // Only touch user-local XDG icon dirs when Anakot already has an installed
+    // desktop entry or icon file, so portable runs leave ~/.local/share untouched.
+    if !icon_file.exists() && !desktop_file.exists() {
+        return false;
+    }
+
+    if std::fs::read(&icon_file).ok().as_deref() == Some(LOGO_PNG_256) {
+        return false;
+    }
+
+    let Some(icon_dir) = icon_file.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(icon_dir).is_err() {
+        return false;
+    }
+
+    let tmp_file = icon_dir.join(format!(".anakot.png.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp_file, LOGO_PNG_256).is_err() {
+        let _ = std::fs::remove_file(&tmp_file);
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_file, std::fs::Permissions::from_mode(0o644));
+    }
+    if std::fs::rename(&tmp_file, &icon_file).is_err() {
+        let _ = std::fs::remove_file(&tmp_file);
+        return false;
+    }
+    true
+}
+
 /// Draw the Anakot logo into `rect` (or a crisp vector fallback if the atlas
 /// image is unavailable on this frame).
-pub fn draw_logo(ui: &mut UiBatchRenderer, rect: UiRect, logo_uv: Option<[f32; 4]>) {
+pub fn draw_logo(
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    rect: UiRect,
+    logo_uv: Option<[f32; 4]>,
+) {
     if let Some(uv) = logo_uv {
         ui.push_textured_quad(rect, uv, [1.0; 4], 0.0);
         return;
@@ -71,6 +159,7 @@ pub fn draw_logo(ui: &mut UiBatchRenderer, rect: UiRect, logo_uv: Option<[f32; 4
     let inset = rect.w * 0.28;
     draw_icon(
         ui,
+        text,
         Icon::Play,
         UiRect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0),
         ACCENT_LAVENDER,
@@ -115,5 +204,44 @@ mod tests {
     #[test]
     fn window_icon_builds_from_embedded_logo() {
         assert!(window_icon().is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_desktop_icon_skips_when_not_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!sync_desktop_icon_in_data_dir(tmp.path()));
+        assert!(!tmp
+            .path()
+            .join("icons/hicolor/256x256/apps/anakot.png")
+            .exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_desktop_icon_updates_stale_icon_and_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let icon_path = tmp.path().join("icons/hicolor/256x256/apps/anakot.png");
+        std::fs::create_dir_all(icon_path.parent().unwrap()).unwrap();
+        std::fs::write(&icon_path, b"old-icon-bytes").unwrap();
+
+        assert!(sync_desktop_icon_in_data_dir(tmp.path()));
+        assert_eq!(std::fs::read(&icon_path).unwrap(), LOGO_PNG_256);
+
+        // Already up to date -> no rewrite on subsequent launches.
+        assert!(!sync_desktop_icon_in_data_dir(tmp.path()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_desktop_icon_restores_missing_icon_when_desktop_entry_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let desktop_path = tmp.path().join("applications/anakot.desktop");
+        std::fs::create_dir_all(desktop_path.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_path, b"[Desktop Entry]\nName=Anakot\n").unwrap();
+
+        assert!(sync_desktop_icon_in_data_dir(tmp.path()));
+        let icon_path = tmp.path().join("icons/hicolor/256x256/apps/anakot.png");
+        assert_eq!(std::fs::read(&icon_path).unwrap(), LOGO_PNG_256);
     }
 }

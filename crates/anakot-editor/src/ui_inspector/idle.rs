@@ -70,6 +70,7 @@ pub(super) fn render_project_tab(
     );
     draw_icon(
         ui,
+        text,
         Icon::ChevronDown,
         UiRect::new(fps_rect.x + fps_rect.w - 22.0, fps_rect.y + 8.0, 14.0, 14.0),
         TEXT_SECONDARY,
@@ -243,6 +244,7 @@ pub(super) fn render_performance_tab(
     ui.push_rounded_rect(card_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         Icon::Activity,
         UiRect::new(card_r.x + 10.0, card_r.y + 10.0, 15.0, 15.0),
         ACCENT_LAVENDER,

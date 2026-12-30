@@ -36,7 +36,8 @@ pub use history::HistoryStack;
 pub use modifiers::{
     add_audio_modifier, add_visual_modifier, audio_modifier_catalog, copy_modifiers,
     evaluate_clip_color_at, evaluate_clip_property_at, evaluate_clip_step_at,
-    evaluate_visual_modifiers_at, has_color_keyframe_at, has_keyframe_at, has_step_keyframe_at,
+    evaluate_motion_blur_modifiers, evaluate_visual_modifiers_at, has_color_keyframe_at,
+    has_keyframe_at, has_step_keyframe_at,
     modifier_catalog, move_audio_modifier, move_visual_modifier, paste_modifiers,
     remove_audio_modifier, remove_visual_modifier, replace_clip_properties, reset_audio_modifier,
     reset_visual_modifier, set_clip_transitions, toggle_audio_modifier, toggle_color_keyframe,
@@ -64,7 +65,8 @@ pub use paint::{
 };
 pub use project::{
     channel_of_track, eval_easing, infer_strip_type, normalize_manifest, normalized_manifest,
-    BlendMode, Clip, ClipTransform, ColorKeyframe, ColorManagementSettings, ColorViewTransform,
+    BlendMode, Clip, ClipMotionBlur, ClipRepeatMode, ClipStabilizationMethod, ClipTransform,
+    ColorKeyframe, ColorManagementSettings, ColorViewTransform,
     EasingType, EffectStripType, ExportProgress, ExportRequest, ExportStatus, Keyframe, Marker,
     MediaMetadata, Modifier, MotionFileEntry, PreviewRange, ProjectManifest, PropFieldType,
     PropSchemaField, PropValue, ReferenceVideoInfo, StepKeyframe, StripColorTag, StripCrop,

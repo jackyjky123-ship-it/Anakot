@@ -853,6 +853,7 @@ pub fn handle_paint_canvas_input(
 #[allow(clippy::too_many_arguments)]
 fn draw_kf_btn(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     in_scroll: bool,
@@ -862,6 +863,7 @@ fn draw_kf_btn(
 ) -> bool {
     let resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         id,
@@ -912,6 +914,7 @@ fn draw_paint_slider_row(
     let kf_clicked = if let Some(active) = kf_active {
         draw_kf_btn(
             ui,
+            text,
             hits,
             input,
             in_scroll,
@@ -955,6 +958,7 @@ fn draw_section_header(
     ui.push_rounded_rect(hdr_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         icon,
         UiRect::new(x + 10.0, y + 7.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -968,6 +972,7 @@ fn draw_section_header(
     let reset_clicked = if let Some(rid) = reset_id {
         let resp = draw_icon_button(
             ui,
+            text,
             hits,
             input,
             rid,
@@ -1067,6 +1072,7 @@ pub fn render_paint_inspector_cards(
     let add_r = UiRect::new(ix + iw - 48.0, y, 22.0, btn_sz);
     let add_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:paint_pal_add",
@@ -1088,6 +1094,7 @@ pub fn render_paint_inspector_cards(
     let rem_r = UiRect::new(ix + iw - 22.0, y, 22.0, btn_sz);
     let rem_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:paint_pal_remove",
@@ -1131,6 +1138,7 @@ pub fn render_paint_inspector_cards(
     );
     if draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,

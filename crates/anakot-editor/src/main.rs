@@ -538,6 +538,7 @@ mod tests {
         assert!(!state.show_export_modal, "clicking modal backdrop closes modal");
 
         // 2. FPS dropdown click selects 60 fps WITHOUT focusing Canvas Width underneath.
+        state.idle_tab = state::InspectorIdleTab::Project;
         state.show_fps_dropdown = true;
         let insp_r = layout.inspector.unwrap();
         let fps_btn = ui_inspector::fps_dropdown_trigger_rect(insp_r);
@@ -1185,10 +1186,19 @@ mod tests {
         let vmod_id = clip.visual_modifiers[0].id.clone();
         let mod_path = format!("modifier.{vmod_id}.exposure");
         state.playhead_sec = 1.0;
-        // Scroll down so ColorCorrection exposure slider is visibly inside scroll_view.
-        state.inspector_scroll_y = 420.0;
+        // Dynamically scroll down so ColorCorrection exposure slider is visibly inside scroll_view.
         let mut warm_m = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_m, 1440.0, 900.0, 1.0);
+        let layout_m =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_m, 1440.0, 900.0, 1.0);
+        let insp_r_m = layout_m.inspector.unwrap();
+        if let Some(raw_sl) = renderer
+            .hits
+            .rect_of(&format!("inspector:mod_sl:{vmod_id}:exposure"))
+        {
+            state.inspector_scroll_y =
+                (state.inspector_scroll_y + raw_sl.y - (insp_r_m.y + 180.0)).max(0.0);
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_m, 1440.0, 900.0, 1.0);
+        }
         let kf_exp = renderer
             .hits
             .rect_of(&format!("inspector:stopwatch:{mod_path}"))
@@ -1466,13 +1476,22 @@ mod tests {
         let mut state = EditorState::new_demo(false);
         state.idle_tab = state::InspectorIdleTab::MediaBin;
 
-        // 1. Create folder via `+ Folder` button & inline confirm.
+        // 1. Open `+` media menu and create folder via `New Folder` & inline confirm.
         let mut inp = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+        let plus_btn = renderer
+            .hits
+            .rect_of("inspector:media_add_btn")
+            .expect("expected + add button in media tab");
+        let mut click_plus = InputState::new();
+        click_plus.mouse_pos = [plus_btn.x + 12.0, plus_btn.y + 12.0];
+        click_plus.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_plus, 1440.0, 900.0, 1.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         let add_f = renderer
             .hits
             .rect_of("inspector:media_add_folder")
-            .expect("expected + Folder button");
+            .expect("expected New Folder item in + popover");
         let mut click_add = InputState::new();
         click_add.mouse_pos = [add_f.x + 12.0, add_f.y + 12.0];
         click_add.on_left_press();
@@ -1775,6 +1794,16 @@ mod tests {
         state.idle_tab = state::InspectorIdleTab::MediaBin;
         let mut input = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        let plus = renderer
+            .hits
+            .rect_of("inspector:media_add_btn")
+            .expect("media tab must expose + add menu button");
+        let mut click_plus = InputState::new();
+        click_plus.mouse_pos = [plus.x + 10.0, plus.y + 10.0];
+        click_plus.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_plus, 1440.0, 900.0, 1.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:media_add_sequence").is_some());
         assert!(renderer.hits.rect_of("inspector:media_import_btn").is_some());
         assert!(renderer.hits.rect_of("inspector:media_import_folder_btn").is_some());
         assert!(
@@ -3846,12 +3875,16 @@ mod tests {
         assert!(renderer.hits.rect_of("inspector:clip_tab:1").is_some());
         assert!(renderer.hits.rect_of("inspector:clip_tab:2").is_none());
 
-        // Switching to Media idle tab after deselect exposes search + import controls.
+        // Switching to Media idle tab after deselect exposes search + `+` add menu.
         state.select_single_clip(None);
         state.idle_tab = state::InspectorIdleTab::MediaBin;
         renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         assert!(renderer.hits.rect_of("inspector:media_search").is_some());
-        assert!(renderer.hits.rect_of("inspector:media_import_btn").is_some());
+        assert!(renderer.hits.rect_of("inspector:media_add_btn").is_some());
+        assert!(
+            renderer.hits.rect_of("inspector:tts_script").is_none(),
+            "TTS must be removed from Media/Sequence tab"
+        );
     }
 
     #[test]
@@ -3863,7 +3896,7 @@ mod tests {
         let mut renderer = StudioRenderer::new(&ctx, target.format);
         let mut state = EditorState::new_demo(false);
 
-        // Video clip: verify Playback -> Transform -> Compositing -> Transitions -> Effects order
+        // Video clip: verify Playback -> Stabilization -> Compositing -> Transform -> Motion blur order
         state.select_single_clip(Some("clip-scene-1".into()));
         let mut next = state.manifest.clone();
         if let Some(c) = next.clips.iter_mut().find(|c| c.id == "clip-scene-1") {
@@ -3875,10 +3908,14 @@ mod tests {
 
         renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         let pb_r = renderer.hits.rect_of("inspector:playback_toggle").expect("Playback section");
-        let tr_r = renderer.hits.rect_of("inspector:transform_toggle").expect("Transform section");
+        let st_r = renderer.hits.rect_of("inspector:stabilization_toggle").expect("Stabilization section");
         let co_r = renderer.hits.rect_of("inspector:compositing_toggle").expect("Compositing section");
-        assert!(pb_r.y < tr_r.y, "Playback must precede Transform");
-        assert!(tr_r.y < co_r.y, "Transform must precede Compositing");
+        let tr_r = renderer.hits.rect_of("inspector:transform_toggle").expect("Transform section");
+        let mb_r = renderer.hits.rect_of("inspector:motion_blur_toggle").expect("Motion blur section");
+        assert!(pb_r.y < st_r.y, "Playback must precede Stabilization");
+        assert!(st_r.y < co_r.y, "Stabilization must precede Compositing");
+        assert!(co_r.y < tr_r.y, "Compositing must precede Transform");
+        assert!(tr_r.y < mb_r.y, "Transform must precede Motion blur");
 
         // Reset Playback affects ONLY Playback (Transform & Compositing stay untouched!)
         let reset_pb = renderer.hits.rect_of("inspector:reset_playback").unwrap();
@@ -4112,5 +4149,90 @@ mod tests {
         let tts_clip = state.manifest.clips.iter().find(|c| c.id == tts_cid).unwrap();
         assert_eq!(tts_clip.track_id, "track-a1");
         assert!((tts_clip.timeline_start - 4.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn left_panel_redesign_motion_blur_media_default_audio_tts_and_footer_nav() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // 1. Default idle screen is Media tab with Search + `+` button and NO TTS input
+        assert_eq!(state.idle_tab, state::InspectorIdleTab::MediaBin);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:media_search").is_some());
+        assert!(renderer.hits.rect_of("inspector:media_add_btn").is_some());
+        assert!(renderer.hits.rect_of("inspector:tts_script").is_none());
+
+        // 2. Clicking `+` -> `New Sequence` adds a sequence item cleanly
+        let before_bin = state.media_bin.len();
+        let plus = renderer.hits.rect_of("inspector:media_add_btn").unwrap();
+        let mut cp = InputState::new();
+        cp.mouse_pos = [plus.x + 10.0, plus.y + 10.0];
+        cp.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut cp, 1440.0, 900.0, 1.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let seq_row = renderer
+            .hits
+            .rect_of("inspector:media_add_sequence")
+            .expect("New Sequence must appear in + popover");
+        let mut cs = InputState::new();
+        cs.mouse_pos = [seq_row.x + 16.0, seq_row.y + 12.0];
+        cs.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut cs, 1440.0, 900.0, 1.0);
+        assert_eq!(state.media_bin.len(), before_bin + 1);
+        assert!(state.media_bin[0].motion_scene.is_some());
+
+        // 3. Selecting a Video clip shows Motion blur card; toggling Enabled persists defaults
+        state.select_single_clip(Some("clip-scene-1".into()));
+        let mut warm_v = InputState::new();
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm_v, 1440.0, 900.0, 1.0);
+        let insp_r = layout.inspector.unwrap();
+        let mb_en = renderer
+            .hits
+            .rect_of("inspector:motion_blur_enabled")
+            .expect("Motion blur enabled toggle must exist");
+        state.inspector_scroll_y = (mb_en.y - (insp_r.y + 160.0)).max(0.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let mb_en2 = renderer.hits.rect_of("inspector:motion_blur_enabled").unwrap();
+        let mut click_mb = InputState::new();
+        click_mb.mouse_pos = [mb_en2.x + 10.0, mb_en2.y + 10.0];
+        click_mb.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_mb, 1440.0, 900.0, 1.0);
+        let mb = state
+            .primary_selected_clip()
+            .unwrap()
+            .motion_blur
+            .as_ref()
+            .expect("motion_blur must be set");
+        assert!(mb.enabled);
+        assert!((mb.shutter_angle - 180.0).abs() < 1e-4);
+        assert!((mb.shutter_phase - (-90.0)).abs() < 1e-4);
+        assert_eq!(mb.samples, 8);
+
+        // 4. Clicking bottom-left Media icon returns directly from selected clip to Media tab
+        let media_footer = renderer
+            .hits
+            .rect_of("inspector:idle_tab:3")
+            .expect("bottom Media icon must exist");
+        assert!(media_footer.y > insp_r.y + insp_r.h - 40.0);
+        let mut click_mf = InputState::new();
+        click_mf.mouse_pos = [media_footer.x + 10.0, media_footer.y + 10.0];
+        click_mf.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_mf, 1440.0, 900.0, 1.0);
+        assert!(state.primary_selected_clip().is_none());
+        assert_eq!(state.idle_tab, state::InspectorIdleTab::MediaBin);
+
+        // 5. Audio voiceover flow opens Audio tab with TTS focused
+        assert!(state.begin_track_voiceover("track-a1"));
+        assert_eq!(state.idle_tab, state::InspectorIdleTab::Audio);
+        let mut vo_in = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut vo_in, 1440.0, 900.0, 1.0);
+        assert_eq!(vo_in.focused_field.as_deref(), Some("inspector:tts_script"));
+        assert!(renderer.hits.rect_of("inspector:tts_generate").is_some());
     }
 }

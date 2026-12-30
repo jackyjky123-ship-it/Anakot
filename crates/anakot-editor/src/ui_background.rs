@@ -74,6 +74,7 @@ fn toggle_stp_kf(state: &mut EditorState, clip_id: &str, key: &str, local_t: f64
 #[allow(clippy::too_many_arguments)]
 fn draw_kf_btn(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     in_scroll: bool,
@@ -83,6 +84,7 @@ fn draw_kf_btn(
 ) -> bool {
     let resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         id,
@@ -132,6 +134,7 @@ fn draw_bg_slider_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -186,6 +189,7 @@ fn draw_bg_color_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -244,6 +248,7 @@ fn draw_bg_mode_row<T: Copy + PartialEq>(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -311,6 +316,7 @@ fn draw_bg_linked_vec2_row(
     );
     let lock_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         &format!("{id}:link"),
@@ -402,6 +408,7 @@ fn draw_bg_seed_row(
     let mut rx = x + w - kf_w;
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -485,6 +492,7 @@ pub fn render_background_card(
     ui.push_rounded_rect(hdr_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         Icon::Wallpaper,
         UiRect::new(ix, card_top + 8.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -497,6 +505,7 @@ pub fn render_background_card(
     );
     let reset_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:bg_reset",

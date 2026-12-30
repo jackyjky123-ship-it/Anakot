@@ -10,4 +10,5 @@ arboard = { workspace = true }
 cosmic-text = { workspace = true }
 serde = { workspace = true }
 taffy = { workspace = true }
+tiny-skia = { workspace = true }
 wgpu = { workspace = true }

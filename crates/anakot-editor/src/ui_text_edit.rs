@@ -714,6 +714,7 @@ fn toggle_stp_kf(state: &mut EditorState, clip_id: &str, key: &str, local_t: f64
 #[allow(clippy::too_many_arguments)]
 fn draw_kf_btn(
     ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
     in_scroll: bool,
@@ -723,6 +724,7 @@ fn draw_kf_btn(
 ) -> bool {
     let resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         id,
@@ -772,6 +774,7 @@ fn draw_text_slider_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -826,6 +829,7 @@ fn draw_text_color_row(
     );
     let kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -885,6 +889,7 @@ fn draw_text_mode_row<T: Copy + PartialEq>(
     let kf_clicked = if let Some(active) = kf_active {
         draw_kf_btn(
             ui,
+            text,
             hits,
             input,
             in_scroll,
@@ -982,6 +987,7 @@ pub fn render_text_inspector_cards(
     ui.push_rounded_rect(hdr1, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         Icon::TextLayer,
         UiRect::new(ix, y + 8.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -1032,6 +1038,7 @@ pub fn render_text_inspector_cards(
     );
     let content_kf_clicked = draw_kf_btn(
         ui,
+        text,
         hits,
         input,
         in_scroll,
@@ -1133,6 +1140,7 @@ pub fn render_text_inspector_cards(
     let arrow_w = 22.0;
     let prev_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:text_font_prev",
@@ -1151,6 +1159,7 @@ pub fn render_text_inspector_cards(
     );
     let next_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:text_font_next",
@@ -1197,6 +1206,7 @@ pub fn render_text_inspector_cards(
                 if in_scroll
                     && draw_icon_button(
                         ui,
+                        text,
                         hits,
                         input,
                         &format!("inspector:text_fam_rm:{idx}"),
@@ -1253,6 +1263,7 @@ pub fn render_text_inspector_cards(
             );
             let add_fb_resp = draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("inspector:text_font_fb:{offset}"),
@@ -1428,6 +1439,7 @@ pub fn render_text_inspector_cards(
     ui.push_rounded_rect(hdr2, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
     draw_icon(
         ui,
+        text,
         Icon::Palette,
         UiRect::new(ix, y + 8.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -1440,6 +1452,7 @@ pub fn render_text_inspector_cards(
     );
     let reset_resp = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "inspector:text_appearance_reset",

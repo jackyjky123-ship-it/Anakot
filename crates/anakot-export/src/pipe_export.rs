@@ -24,8 +24,9 @@ use crate::ffmpeg::{
 };
 use crate::ExportError;
 use anakot_core::{
-    channel_of_track, eval_easing, evaluate_clip_property_at, evaluate_scene,
-    evaluate_visual_modifiers_at, infer_strip_type, resolve_background_for_clip, resolve_paint_at,
+    channel_of_track, eval_easing, evaluate_clip_property_at, evaluate_motion_blur_modifiers,
+    evaluate_scene, evaluate_visual_modifiers_at, infer_strip_type, resolve_background_for_clip,
+    resolve_paint_at,
     resolve_shape_for_clip, resolve_text_for_clip, BlendMode, Clip, ClipTransitions,
     EvaluatedPrimitiveKind, ExportProgress, ExportStatus, MotionScene, ProjectManifest, StripType,
     TextAlign as CoreTextAlign, TextValign as CoreTextValign, TrackKind, TransitionPlacement,
@@ -826,7 +827,8 @@ fn render_export_frame_to_target(
     for &(_ch, clip) in &active_clips {
         let local_t = (t - clip.timeline_start).max(0.0);
         let transition = active_transition_for_clip(clip, local_t);
-        let modifiers = evaluate_visual_modifiers_at(clip, local_t);
+        let mut modifiers = evaluate_visual_modifiers_at(clip, local_t);
+        modifiers.extend(evaluate_motion_blur_modifiers(clip, local_t, manifest.fps));
         let blend_mode = clip.blend_mode.unwrap_or(BlendMode::Normal);
         let st = clip.strip_type.unwrap_or_else(|| infer_strip_type(clip));
 

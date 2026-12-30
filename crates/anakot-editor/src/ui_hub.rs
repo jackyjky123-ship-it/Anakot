@@ -222,6 +222,7 @@ fn render_new_project_modal(
     let close_r = UiRect::new(card.x + card.w - 42.0, card.y + 14.0, 26.0, 26.0);
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "hub:new_modal:close",
@@ -482,6 +483,7 @@ fn render_open_path_modal(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "hub:open_modal:close",
@@ -633,7 +635,7 @@ pub fn render_hub(
     // Brand mark + app name + version
     let logo_sz = 30.0;
     let logo_r = UiRect::new(sidebar.x + 18.0, sidebar.y + 20.0, logo_sz, logo_sz);
-    crate::branding::draw_logo(ui, logo_r, brand_logo_uv);
+    crate::branding::draw_logo(ui, text, logo_r, brand_logo_uv);
     text.draw_label(
         ui,
         UiRect::new(logo_r.x + logo_r.w + 10.0, sidebar.y + 19.0, sidebar.w - 64.0, 17.0),
@@ -682,6 +684,7 @@ pub fn render_hub(
         };
         draw_icon(
             ui,
+            text,
             if filter == HubFilter::All {
                 Icon::Layout
             } else {
@@ -800,6 +803,7 @@ pub fn render_hub(
     let new_clicked = if compact {
         draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "welcome:new_project",
@@ -831,6 +835,7 @@ pub fn render_hub(
     let open_btn_r = UiRect::new(rx, top_y, open_btn_w, heading_h);
     let open_clicked = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "welcome:open_project",
@@ -890,6 +895,7 @@ pub fn render_hub(
         let clear_r = UiRect::new(search_r.x + search_r.w - 24.0, search_r.y + 6.0, 20.0, 20.0);
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "hub:search_clear",
@@ -924,6 +930,7 @@ pub fn render_hub(
         );
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "hub:error_dismiss",
@@ -994,6 +1001,7 @@ pub fn render_hub(
         ui.push_rounded_rect(icon_badge, BG_ELEVATED, 12.0, BORDER_SUBTLE, 1.0);
         draw_icon(
             ui,
+            text,
             Icon::FolderPlus,
             UiRect::new(icon_badge.x + 11.0, icon_badge.y + 11.0, 22.0, 22.0),
             ACCENT_LAVENDER,
@@ -1122,6 +1130,7 @@ pub fn render_hub(
             );
             draw_icon(
                 ui,
+                text,
                 Icon::Folder,
                 UiRect::new(badge_r.x + 9.0, badge_r.y + 9.0, 18.0, 18.0),
                 if missing {
@@ -1209,6 +1218,7 @@ pub fn render_hub(
             if menu_vis.h > 4.0
                 && draw_icon_button(
                     ui,
+                    text,
                     hits,
                     input,
                     &format!("hub:row_menu:{idx}"),
@@ -1261,6 +1271,7 @@ pub fn render_hub(
                 ui.push_rounded_rect(badge_r, ACCENT_SOFT, 8.0, theme::hex_alpha(0xcba6f7, 0.45), 1.0);
                 draw_icon(
                     ui,
+                    text,
                     Icon::Sparkles,
                     UiRect::new(badge_r.x + 9.0, badge_r.y + 9.0, 18.0, 18.0),
                     ACCENT_LAVENDER,
@@ -1351,6 +1362,7 @@ fn draw_sidebar_util_row(
     };
     draw_icon(
         ui,
+        text,
         icon,
         UiRect::new(rect.x + 10.0, rect.y + (rect.h - 13.0) * 0.5, 13.0, 13.0),
         fg,

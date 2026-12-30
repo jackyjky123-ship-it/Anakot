@@ -277,6 +277,7 @@ pub fn render_ai_panel(
     let hdr_y = rect.y + 8.0;
     draw_icon(
         ui,
+        text,
         Icon::Sparkles,
         UiRect::new(ix, hdr_y + 4.0, 14.0, 14.0),
         ACCENT_LAVENDER,
@@ -407,6 +408,7 @@ pub fn render_ai_panel(
     );
     draw_icon(
         ui,
+        text,
         Icon::ChevronDown,
         UiRect::new(prov_r.x + prov_r.w - 18.0, prov_r.y + 7.0, 12.0, 12.0),
         TEXT_SECONDARY,
@@ -448,6 +450,7 @@ pub fn render_ai_panel(
     );
     draw_icon(
         ui,
+        text,
         Icon::ChevronDown,
         UiRect::new(model_r.x + model_r.w - 18.0, model_r.y + 7.0, 12.0, 12.0),
         TEXT_SECONDARY,
@@ -478,6 +481,7 @@ pub fn render_ai_panel(
     );
     draw_icon(
         ui,
+        text,
         Icon::Sparkles,
         UiRect::new(think_r.x + 7.0, think_r.y + 6.0, 11.5, 11.5),
         ACCENT_LAVENDER,
@@ -491,6 +495,7 @@ pub fn render_ai_panel(
     );
     draw_icon(
         ui,
+        text,
         Icon::ChevronDown,
         UiRect::new(think_r.x + think_r.w - 16.0, think_r.y + 6.0, 11.0, 11.0),
         TEXT_SECONDARY,
@@ -751,6 +756,7 @@ pub fn render_ai_panel(
                             ui.push_rounded_rect(chip_r, BG_CARD, 5.0, BORDER_SUBTLE, 1.0);
                             draw_icon(
                                 ui,
+                                text,
                                 Icon::Image,
                                 UiRect::new(chip_r.x + 5.0, chip_r.y + 4.0, 11.0, 11.0),
                                 ACCENT_LAVENDER,
@@ -764,6 +770,7 @@ pub fn render_ai_panel(
                             let copy_r = UiRect::new(chip_r.x + chip_r.w - 20.0, chip_r.y + 1.0, 18.0, 17.0);
                             if draw_icon_button(
                                 ui,
+                                text,
                                 hits,
                                 input,
                                 &format!("chat:msg{msg_idx}:copy_img:{ii}"),
@@ -1035,6 +1042,7 @@ pub fn render_ai_panel(
                     );
                     draw_icon(
                         ui,
+                        text,
                         if run.code_preview_expanded {
                             Icon::ChevronDown
                         } else {
@@ -1177,6 +1185,7 @@ pub fn render_ai_panel(
             }
             if draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("chat:remove_q:{qi}"),
@@ -1214,6 +1223,7 @@ pub fn render_ai_panel(
         ui.push_rounded_rect(chip_r, ACCENT_SOFT, 6.0, ACCENT_MAUVE, 1.0);
         draw_icon(
             ui,
+            text,
             Icon::SelectObject,
             UiRect::new(chip_r.x + 7.0, chip_r.y + 5.0, 13.0, 13.0),
             ACCENT_LAVENDER,
@@ -1228,6 +1238,7 @@ pub fn render_ai_panel(
         );
         if draw_icon_button(
             ui,
+            text,
             hits,
             input,
             "chat:selected_object_clear",
@@ -1270,6 +1281,7 @@ pub fn render_ai_panel(
                 ui.push_rounded_rect(thumb_r, BG_INPUT, 4.0, BORDER_SUBTLE, 1.0);
                 draw_icon(
                     ui,
+                    text,
                     Icon::Image,
                     UiRect::new(thumb_r.x + 7.0, thumb_r.y + 7.0, 16.0, 16.0),
                     ACCENT_LAVENDER,
@@ -1279,6 +1291,7 @@ pub fn render_ai_panel(
             let rm_r = UiRect::new(cr.x + cr.w - 18.0, cr.y + 2.0, 16.0, 16.0);
             if draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("chat:remove_img:{idx}"),
@@ -1295,6 +1308,7 @@ pub fn render_ai_panel(
             let cp_r = UiRect::new(cr.x + cr.w - 18.0, cr.y + 20.0, 16.0, 16.0);
             if draw_icon_button(
                 ui,
+                text,
                 hits,
                 input,
                 &format!("chat:copy_pending_img:{idx}"),
@@ -1440,6 +1454,7 @@ pub fn render_ai_panel(
 
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "chat:attach_image",
@@ -1455,6 +1470,7 @@ pub fn render_ai_panel(
 
     if draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "chat:paste_image",
@@ -1477,6 +1493,7 @@ pub fn render_ai_panel(
 
     let send_clicked = draw_icon_button(
         ui,
+        text,
         hits,
         input,
         "chat:send",

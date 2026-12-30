@@ -1,8 +1,15 @@
-//! Crisp original geometric vector icons rendered directly through
-//! [`anakot_gpu::UiBatchRenderer`] using antialiased SDF lines, circles, and
-//! rounded rectangles. Zero external SVG/image dependencies.
+//! Official Lucide (`lucide.dev`, ISC license) vector icons for Anakot Studio.
+//!
+//! Each [`Icon`] embeds its official 24×24 Lucide SVG from `assets/icons/lucide/`
+//! at compile time, parses all SVG primitives (`<path>`, `<rect>`, `<circle>`,
+//! `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`) into exact `tiny-skia`
+//! vector paths, and rasterizes anti-aliased alpha coverage masks at the target
+//! physical pixel resolution for 1:1 HiDPI rendering via [`crate::TextRenderer`].
 
+use crate::text::TextRenderer;
 use anakot_gpu::{UiBatchRenderer, UiRect};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 /// Complete icon vocabulary for the Anakot native studio chrome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,755 +87,1000 @@ pub enum Icon {
     Edit,
 }
 
-/// Draw `icon` centered inside `rect` using `color`.
-pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32; 4]) {
-    let s = rect.w.min(rect.h);
-    let cx = rect.x + rect.w * 0.5;
-    let cy = rect.y + rect.h * 0.5;
-    let r = s * 0.42;
-    let stroke = (s * 0.105).clamp(1.25, 2.2);
+impl Icon {
+    /// All icon variants (used for exhaustive parser/rasterizer verification).
+    pub const ALL: &'static [Icon] = &[
+        Icon::PanelLeft,
+        Icon::PanelBottom,
+        Icon::PanelRight,
+        Icon::Export,
+        Icon::Menu,
+        Icon::Play,
+        Icon::Pause,
+        Icon::Rewind,
+        Icon::FastForward,
+        Icon::Fullscreen,
+        Icon::Magnet,
+        Icon::Keyframes,
+        Icon::Pointer,
+        Icon::Cut,
+        Icon::SelectObject,
+        Icon::Overwrite,
+        Icon::Block,
+        Icon::NewTrack,
+        Icon::Eye,
+        Icon::EyeOff,
+        Icon::Volume,
+        Icon::VolumeMute,
+        Icon::Plus,
+        Icon::Video,
+        Icon::Mic,
+        Icon::Sparkles,
+        Icon::Send,
+        Icon::Stop,
+        Icon::Check,
+        Icon::ChevronDown,
+        Icon::ChevronLeft,
+        Icon::ChevronRight,
+        Icon::Guides,
+        Icon::FollowAi,
+        Icon::Sliders,
+        Icon::Info,
+        Icon::Folder,
+        Icon::Close,
+        Icon::Bolt,
+        Icon::Undo,
+        Icon::Redo,
+        Icon::ArrowUp,
+        Icon::ArrowDown,
+        Icon::Copy,
+        Icon::Paste,
+        Icon::Reset,
+        Icon::Trash,
+        Icon::Search,
+        Icon::Link,
+        Icon::Download,
+        Icon::Activity,
+        Icon::Lock,
+        Icon::Unlock,
+        Icon::Stopwatch,
+        Icon::FolderPlus,
+        Icon::Minus,
+        Icon::Ruler,
+        Icon::TextLayer,
+        Icon::Shapes,
+        Icon::Palette,
+        Icon::Image,
+        Icon::Cube,
+        Icon::CodeBrackets,
+        Icon::Caption,
+        Icon::Playback,
+        Icon::VisualLayer,
+        Icon::Settings,
+        Icon::Wallpaper,
+        Icon::Layout,
+        Icon::MoreHorizontal,
+        Icon::Edit,
+    ];
 
-    match icon {
-        Icon::PanelLeft => {
-            let box_r = UiRect::new(cx - r, cy - r * 0.85, r * 2.0, r * 1.7);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
-            let div_x = box_r.x + box_r.w * 0.36;
-            ui.push_line([div_x, box_r.y + 1.0], [div_x, box_r.y + box_r.h - 1.0], stroke, color);
+    /// Canonical `lucide.dev` icon slug for this icon.
+    pub const fn lucide_name(self) -> &'static str {
+        match self {
+            Icon::PanelLeft => "panel-left",
+            Icon::PanelBottom => "panel-bottom",
+            Icon::PanelRight => "panel-right",
+            Icon::Export => "upload",
+            Icon::Menu => "menu",
+            Icon::Play => "play",
+            Icon::Pause => "pause",
+            Icon::Rewind => "rewind",
+            Icon::FastForward => "fast-forward",
+            Icon::Fullscreen => "maximize",
+            Icon::Magnet => "magnet",
+            Icon::Keyframes => "diamond",
+            Icon::Pointer => "mouse-pointer-2",
+            Icon::Cut => "scissors",
+            Icon::SelectObject => "square-dashed-mouse-pointer",
+            Icon::Overwrite => "bring-to-front",
+            Icon::Block => "columns-2",
+            Icon::NewTrack => "arrow-up-from-line",
+            Icon::Eye => "eye",
+            Icon::EyeOff => "eye-off",
+            Icon::Volume => "volume-2",
+            Icon::VolumeMute => "volume-x",
+            Icon::Plus => "plus",
+            Icon::Video => "video",
+            Icon::Mic => "mic",
+            Icon::Sparkles => "sparkles",
+            Icon::Send => "send-horizontal",
+            Icon::Stop => "square",
+            Icon::Check => "check",
+            Icon::ChevronDown => "chevron-down",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::Guides => "frame",
+            Icon::FollowAi => "crosshair",
+            Icon::Sliders => "sliders-horizontal",
+            Icon::Info => "info",
+            Icon::Folder => "folder",
+            Icon::Close => "x",
+            Icon::Bolt => "zap",
+            Icon::Undo => "undo-2",
+            Icon::Redo => "redo-2",
+            Icon::ArrowUp => "arrow-up",
+            Icon::ArrowDown => "arrow-down",
+            Icon::Copy => "copy",
+            Icon::Paste => "clipboard-paste",
+            Icon::Reset => "rotate-ccw",
+            Icon::Trash => "trash",
+            Icon::Search => "search",
+            Icon::Link => "link",
+            Icon::Download => "download",
+            Icon::Activity => "activity",
+            Icon::Lock => "lock",
+            Icon::Unlock => "lock-open",
+            Icon::Stopwatch => "timer",
+            Icon::FolderPlus => "folder-plus",
+            Icon::Minus => "minus",
+            Icon::Ruler => "ruler",
+            Icon::TextLayer => "type",
+            Icon::Shapes => "shapes",
+            Icon::Palette => "palette",
+            Icon::Image => "image",
+            Icon::Cube => "box",
+            Icon::CodeBrackets => "code",
+            Icon::Caption => "captions",
+            Icon::Playback => "gauge",
+            Icon::VisualLayer => "layers",
+            Icon::Settings => "settings",
+            Icon::Wallpaper => "wallpaper",
+            Icon::Layout => "layout-panel-left",
+            Icon::MoreHorizontal => "ellipsis",
+            Icon::Edit => "pencil",
         }
-        Icon::PanelBottom => {
-            let box_r = UiRect::new(cx - r, cy - r * 0.85, r * 2.0, r * 1.7);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
-            let div_y = box_r.y + box_r.h * 0.62;
-            ui.push_line([box_r.x + 1.0, div_y], [box_r.x + box_r.w - 1.0, div_y], stroke, color);
-        }
-        Icon::PanelRight => {
-            let box_r = UiRect::new(cx - r, cy - r * 0.85, r * 2.0, r * 1.7);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
-            let div_x = box_r.x + box_r.w * 0.64;
-            ui.push_line([div_x, box_r.y + 1.0], [div_x, box_r.y + box_r.h - 1.0], stroke, color);
-        }
-        Icon::Export => {
-            // Upward arrow out of tray
-            let tray_y = cy + r * 0.72;
-            ui.push_line([cx - r * 0.8, tray_y], [cx + r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx - r * 0.8, tray_y - r * 0.45], [cx - r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx + r * 0.8, tray_y - r * 0.45], [cx + r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx, cy + r * 0.25], [cx, cy - r * 0.82], stroke, color);
-            ui.push_line([cx - r * 0.42, cy - r * 0.4], [cx, cy - r * 0.85], stroke, color);
-            ui.push_line([cx + r * 0.42, cy - r * 0.4], [cx, cy - r * 0.85], stroke, color);
-        }
-        Icon::Menu => {
-            for dy in [-0.58, 0.0, 0.58] {
-                ui.push_line(
-                    [cx - r * 0.82, cy + r * dy],
-                    [cx + r * 0.82, cy + r * dy],
-                    stroke,
-                    color,
-                );
+    }
+
+    /// Official 24×24 Lucide SVG markup embedded at compile time.
+    pub const fn svg_source(self) -> &'static str {
+        match self {
+            Icon::PanelLeft => include_str!("../../../assets/icons/lucide/panel-left.svg"),
+            Icon::PanelBottom => include_str!("../../../assets/icons/lucide/panel-bottom.svg"),
+            Icon::PanelRight => include_str!("../../../assets/icons/lucide/panel-right.svg"),
+            Icon::Export => include_str!("../../../assets/icons/lucide/upload.svg"),
+            Icon::Menu => include_str!("../../../assets/icons/lucide/menu.svg"),
+            Icon::Play => include_str!("../../../assets/icons/lucide/play.svg"),
+            Icon::Pause => include_str!("../../../assets/icons/lucide/pause.svg"),
+            Icon::Rewind => include_str!("../../../assets/icons/lucide/rewind.svg"),
+            Icon::FastForward => include_str!("../../../assets/icons/lucide/fast-forward.svg"),
+            Icon::Fullscreen => include_str!("../../../assets/icons/lucide/maximize.svg"),
+            Icon::Magnet => include_str!("../../../assets/icons/lucide/magnet.svg"),
+            Icon::Keyframes => include_str!("../../../assets/icons/lucide/diamond.svg"),
+            Icon::Pointer => include_str!("../../../assets/icons/lucide/mouse-pointer-2.svg"),
+            Icon::Cut => include_str!("../../../assets/icons/lucide/scissors.svg"),
+            Icon::SelectObject => {
+                include_str!("../../../assets/icons/lucide/square-dashed-mouse-pointer.svg")
             }
-        }
-        Icon::Play => {
-            draw_triangle_right(ui, cx - r * 0.42, cy, r * 1.15, r * 1.35, color);
-        }
-        Icon::Pause => {
-            let bw = (r * 0.46).max(2.5);
-            let bh = r * 1.45;
-            ui.push_rounded_rect(
-                UiRect::new(cx - bw - r * 0.2, cy - bh * 0.5, bw, bh),
-                color,
-                1.5,
-                [0.0; 4],
-                0.0,
-            );
-            ui.push_rounded_rect(
-                UiRect::new(cx + r * 0.2, cy - bh * 0.5, bw, bh),
-                color,
-                1.5,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::Rewind => {
-            draw_triangle_left(ui, cx - r * 0.08, cy, r * 0.72, r * 1.05, color);
-            draw_triangle_left(ui, cx + r * 0.68, cy, r * 0.72, r * 1.05, color);
-        }
-        Icon::FastForward => {
-            draw_triangle_right(ui, cx - r * 0.72, cy, r * 0.72, r * 1.05, color);
-            draw_triangle_right(ui, cx + r * 0.04, cy, r * 0.72, r * 1.05, color);
-        }
-        Icon::Fullscreen => {
-            let arm = r * 0.48;
-            let k = r * 0.82;
-            // Four crisp corner brackets
-            ui.push_line([cx - k, cy - k], [cx - k + arm, cy - k], stroke, color);
-            ui.push_line([cx - k, cy - k], [cx - k, cy - k + arm], stroke, color);
-            ui.push_line([cx + k, cy - k], [cx + k - arm, cy - k], stroke, color);
-            ui.push_line([cx + k, cy - k], [cx + k, cy - k + arm], stroke, color);
-            ui.push_line([cx - k, cy + k], [cx - k + arm, cy + k], stroke, color);
-            ui.push_line([cx - k, cy + k], [cx - k, cy + k - arm], stroke, color);
-            ui.push_line([cx + k, cy + k], [cx + k - arm, cy + k], stroke, color);
-            ui.push_line([cx + k, cy + k], [cx + k, cy + k - arm], stroke, color);
-        }
-        Icon::Magnet => {
-            // U-shaped horseshoe magnet
-            let x0 = cx - r * 0.58;
-            let x1 = cx + r * 0.58;
-            let top = cy - r * 0.72;
-            let mid = cy + r * 0.22;
-            let bot = cy + r * 0.75;
-            ui.push_line([x0, top], [x0, mid], stroke * 1.15, color);
-            ui.push_line([x1, top], [x1, mid], stroke * 1.15, color);
-            ui.push_line([x0, mid], [cx - r * 0.3, bot], stroke * 1.15, color);
-            ui.push_line([cx - r * 0.3, bot], [cx + r * 0.3, bot], stroke * 1.15, color);
-            ui.push_line([cx + r * 0.3, bot], [x1, mid], stroke * 1.15, color);
-            // Pole tips
-            ui.push_line([x0 - 1.2, top + r * 0.32], [x0 + 1.2, top + r * 0.32], stroke, color);
-            ui.push_line([x1 - 1.2, top + r * 0.32], [x1 + 1.2, top + r * 0.32], stroke, color);
-        }
-        Icon::Keyframes => {
-            // Diamond outline + center dot
-            let d = r * 0.8;
-            ui.push_line([cx, cy - d], [cx + d, cy], stroke, color);
-            ui.push_line([cx + d, cy], [cx, cy + d], stroke, color);
-            ui.push_line([cx, cy + d], [cx - d, cy], stroke, color);
-            ui.push_line([cx - d, cy], [cx, cy - d], stroke, color);
-            ui.push_circle(cx, cy, stroke * 0.9, color, [0.0; 4], 0.0);
-        }
-        Icon::Pointer => {
-            // Clean arrow cursor
-            let tip = [cx - r * 0.45, cy - r * 0.8];
-            let bot = [cx - r * 0.45, cy + r * 0.65];
-            let mid = [cx - r * 0.02, cy + r * 0.28];
-            let wing = [cx + r * 0.58, cy + r * 0.2];
-            let tail = [cx + r * 0.35, cy + r * 0.82];
-            ui.push_line(tip, bot, stroke * 1.1, color);
-            ui.push_line(tip, wing, stroke * 1.1, color);
-            ui.push_line(bot, mid, stroke * 1.0, color);
-            ui.push_line(wing, mid, stroke * 1.0, color);
-            ui.push_line(mid, tail, stroke * 1.1, color);
-        }
-        Icon::Cut => {
-            // Scissors: two rings + crossing blades
-            let r_ring = r * 0.28;
-            ui.push_circle(cx - r * 0.48, cy + r * 0.52, r_ring, [0.0; 4], color, stroke);
-            ui.push_circle(cx + r * 0.48, cy + r * 0.52, r_ring, [0.0; 4], color, stroke);
-            ui.push_line([cx - r * 0.34, cy + r * 0.3], [cx + r * 0.55, cy - r * 0.78], stroke, color);
-            ui.push_line([cx + r * 0.34, cy + r * 0.3], [cx - r * 0.55, cy - r * 0.78], stroke, color);
-        }
-        Icon::SelectObject => {
-            // Adobe-style Object Selection: marquee corner brackets + target object + cursor
-            let k = r * 0.86;
-            let arm = r * 0.40;
-            ui.push_line([cx - k, cy - k], [cx - k + arm, cy - k], stroke, color);
-            ui.push_line([cx - k, cy - k], [cx - k, cy - k + arm], stroke, color);
-            ui.push_line([cx + k, cy - k], [cx + k - arm, cy - k], stroke, color);
-            ui.push_line([cx + k, cy - k], [cx + k, cy - k + arm], stroke, color);
-            ui.push_line([cx - k, cy + k], [cx - k + arm, cy + k], stroke, color);
-            ui.push_line([cx - k, cy + k], [cx - k, cy + k - arm], stroke, color);
-            ui.push_line([cx + k, cy + k], [cx + k - arm, cy + k], stroke, color);
-            ui.push_line([cx + k, cy + k], [cx + k, cy + k - arm], stroke, color);
-            // Target object circle
-            ui.push_circle(cx - r * 0.18, cy - r * 0.12, r * 0.26, [0.0; 4], color, stroke);
-            // Selection cursor arrow
-            let tip = [cx + r * 0.10, cy + r * 0.10];
-            let tail = [cx + r * 0.66, cy + r * 0.66];
-            ui.push_line(tip, tail, stroke * 1.15, color);
-            ui.push_line(tip, [cx + r * 0.34, cy + r * 0.16], stroke * 1.05, color);
-            ui.push_line([cx + r * 0.34, cy + r * 0.16], [cx + r * 0.16, cy + r * 0.34], stroke * 1.05, color);
-            ui.push_line([cx + r * 0.16, cy + r * 0.34], tip, stroke * 1.05, color);
-        }
-        Icon::Overwrite => {
-            // Overlapping clip bar inside frame
-            let frame = UiRect::new(cx - r * 0.85, cy - r * 0.62, r * 1.7, r * 1.24);
-            ui.push_rounded_rect(frame, [0.0; 4], 2.5, color, stroke);
-            ui.push_rounded_rect(
-                UiRect::new(cx - r * 0.38, cy - r * 0.34, r * 0.76, r * 0.68),
-                color,
-                1.5,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::Block => {
-            // Two adjacent non-overlapping blocks with stop wall
-            let gap = r * 0.16;
-            let bw = r * 0.68;
-            let bh = r * 1.15;
-            ui.push_rounded_rect(
-                UiRect::new(cx - gap - bw, cy - bh * 0.5, bw, bh),
-                [0.0; 4],
-                2.0,
-                color,
-                stroke,
-            );
-            ui.push_rounded_rect(
-                UiRect::new(cx + gap, cy - bh * 0.5, bw, bh),
-                [0.0; 4],
-                2.0,
-                color,
-                stroke,
-            );
-        }
-        Icon::NewTrack => {
-            // Stacked track + upward fork arrow
-            ui.push_line([cx - r * 0.78, cy + r * 0.45], [cx + r * 0.78, cy + r * 0.45], stroke, color);
-            ui.push_line([cx, cy + r * 0.45], [cx, cy - r * 0.55], stroke, color);
-            ui.push_line([cx - r * 0.38, cy - r * 0.18], [cx, cy - r * 0.62], stroke, color);
-            ui.push_line([cx + r * 0.38, cy - r * 0.18], [cx, cy - r * 0.62], stroke, color);
-        }
-        Icon::Eye => {
-            ui.push_circle(cx, cy, r * 0.34, color, [0.0; 4], 0.0);
-            ui.push_line([cx - r * 0.88, cy], [cx - r * 0.38, cy - r * 0.52], stroke, color);
-            ui.push_line([cx - r * 0.38, cy - r * 0.52], [cx + r * 0.38, cy - r * 0.52], stroke, color);
-            ui.push_line([cx + r * 0.38, cy - r * 0.52], [cx + r * 0.88, cy], stroke, color);
-            ui.push_line([cx - r * 0.88, cy], [cx - r * 0.38, cy + r * 0.52], stroke, color);
-            ui.push_line([cx - r * 0.38, cy + r * 0.52], [cx + r * 0.38, cy + r * 0.52], stroke, color);
-            ui.push_line([cx + r * 0.38, cy + r * 0.52], [cx + r * 0.88, cy], stroke, color);
-        }
-        Icon::EyeOff => {
-            draw_icon(ui, Icon::Eye, rect, [color[0], color[1], color[2], color[3] * 0.45]);
-            ui.push_line([cx - r * 0.82, cy + r * 0.72], [cx + r * 0.82, cy - r * 0.72], stroke, color);
-        }
-        Icon::Volume => {
-            // Speaker cone + sound wave
-            ui.push_rounded_rect(
-                UiRect::new(cx - r * 0.78, cy - r * 0.32, r * 0.42, r * 0.64),
-                color,
-                1.0,
-                [0.0; 4],
-                0.0,
-            );
-            ui.push_line([cx - r * 0.38, cy - r * 0.32], [cx + r * 0.15, cy - r * 0.72], stroke, color);
-            ui.push_line([cx - r * 0.38, cy + r * 0.32], [cx + r * 0.15, cy + r * 0.72], stroke, color);
-            ui.push_line([cx + r * 0.15, cy - r * 0.72], [cx + r * 0.15, cy + r * 0.72], stroke, color);
-            ui.push_line([cx + r * 0.5, cy - r * 0.38], [cx + r * 0.5, cy + r * 0.38], stroke, color);
-            ui.push_line([cx + r * 0.82, cy - r * 0.62], [cx + r * 0.82, cy + r * 0.62], stroke, color);
-        }
-        Icon::VolumeMute => {
-            ui.push_rounded_rect(
-                UiRect::new(cx - r * 0.78, cy - r * 0.32, r * 0.42, r * 0.64),
-                color,
-                1.0,
-                [0.0; 4],
-                0.0,
-            );
-            ui.push_line([cx + r * 0.12, cy - r * 0.38], [cx + r * 0.78, cy + r * 0.38], stroke, color);
-            ui.push_line([cx + r * 0.78, cy - r * 0.38], [cx + r * 0.12, cy + r * 0.38], stroke, color);
-        }
-        Icon::Plus => {
-            ui.push_line([cx - r * 0.68, cy], [cx + r * 0.68, cy], stroke, color);
-            ui.push_line([cx, cy - r * 0.68], [cx, cy + r * 0.68], stroke, color);
-        }
-        Icon::Video => {
-            let body = UiRect::new(cx - r * 0.85, cy - r * 0.55, r * 1.15, r * 1.1);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            ui.push_line([body.x + body.w, cy - r * 0.25], [cx + r * 0.88, cy - r * 0.5], stroke, color);
-            ui.push_line([body.x + body.w, cy + r * 0.25], [cx + r * 0.88, cy + r * 0.5], stroke, color);
-            ui.push_line([cx + r * 0.88, cy - r * 0.5], [cx + r * 0.88, cy + r * 0.5], stroke, color);
-        }
-        Icon::Mic => {
-            let cap = UiRect::new(cx - r * 0.34, cy - r * 0.82, r * 0.68, r * 1.0);
-            ui.push_rounded_rect(cap, [0.0; 4], r * 0.34, color, stroke);
-            ui.push_line([cx - r * 0.6, cy + r * 0.05], [cx - r * 0.6, cy + r * 0.32], stroke, color);
-            ui.push_line([cx + r * 0.6, cy + r * 0.05], [cx + r * 0.6, cy + r * 0.32], stroke, color);
-            ui.push_line([cx - r * 0.6, cy + r * 0.32], [cx + r * 0.6, cy + r * 0.32], stroke, color);
-            ui.push_line([cx, cy + r * 0.32], [cx, cy + r * 0.8], stroke, color);
-            ui.push_line([cx - r * 0.36, cy + r * 0.8], [cx + r * 0.36, cy + r * 0.8], stroke, color);
-        }
-        Icon::Sparkles => {
-            // 4-point crisp star + satellite dot
-            let d = r * 0.85;
-            ui.push_line([cx, cy - d], [cx, cy + d], stroke, color);
-            ui.push_line([cx - d, cy], [cx + d, cy], stroke, color);
-            ui.push_line([cx - d * 0.45, cy - d * 0.45], [cx + d * 0.45, cy + d * 0.45], stroke * 0.85, color);
-            ui.push_line([cx + d * 0.45, cy - d * 0.45], [cx - d * 0.45, cy + d * 0.45], stroke * 0.85, color);
-            ui.push_circle(cx + r * 0.68, cy - r * 0.68, stroke * 0.8, color, [0.0; 4], 0.0);
-        }
-        Icon::Send => {
-            ui.push_line([cx - r * 0.78, cy - r * 0.68], [cx + r * 0.85, cy], stroke, color);
-            ui.push_line([cx + r * 0.85, cy], [cx - r * 0.78, cy + r * 0.68], stroke, color);
-            ui.push_line([cx - r * 0.78, cy - r * 0.68], [cx - r * 0.32, cy], stroke, color);
-            ui.push_line([cx - r * 0.78, cy + r * 0.68], [cx - r * 0.32, cy], stroke, color);
-            ui.push_line([cx - r * 0.32, cy], [cx + r * 0.55, cy], stroke, color);
-        }
-        Icon::Stop => {
-            let side = r * 1.25;
-            ui.push_rounded_rect(
-                UiRect::new(cx - side * 0.5, cy - side * 0.5, side, side),
-                color,
-                2.5,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::Check => {
-            ui.push_line([cx - r * 0.72, cy + r * 0.05], [cx - r * 0.16, cy + r * 0.6], stroke * 1.15, color);
-            ui.push_line([cx - r * 0.16, cy + r * 0.6], [cx + r * 0.78, cy - r * 0.55], stroke * 1.15, color);
-        }
-        Icon::ChevronDown => {
-            ui.push_line([cx - r * 0.6, cy - r * 0.25], [cx, cy + r * 0.38], stroke, color);
-            ui.push_line([cx, cy + r * 0.38], [cx + r * 0.6, cy - r * 0.25], stroke, color);
-        }
-        Icon::ChevronLeft => {
-            ui.push_line([cx + r * 0.25, cy - r * 0.6], [cx - r * 0.38, cy], stroke, color);
-            ui.push_line([cx - r * 0.38, cy], [cx + r * 0.25, cy + r * 0.6], stroke, color);
-        }
-        Icon::ChevronRight => {
-            ui.push_line([cx - r * 0.25, cy - r * 0.6], [cx + r * 0.38, cy], stroke, color);
-            ui.push_line([cx + r * 0.38, cy], [cx - r * 0.25, cy + r * 0.6], stroke, color);
-        }
-        Icon::Guides => {
-            let box_r = UiRect::new(cx - r * 0.85, cy - r * 0.68, r * 1.7, r * 1.36);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.0, color, stroke);
-            let inner = UiRect::new(cx - r * 0.48, cy - r * 0.36, r * 0.96, r * 0.72);
-            ui.push_rounded_rect(inner, [0.0; 4], 1.5, color, stroke * 0.8);
-        }
-        Icon::FollowAi => {
-            // Target reticle + center pulse dot
-            ui.push_circle(cx, cy, r * 0.68, [0.0; 4], color, stroke);
-            ui.push_circle(cx, cy, r * 0.24, color, [0.0; 4], 0.0);
-            ui.push_line([cx, cy - r * 0.95], [cx, cy - r * 0.52], stroke, color);
-            ui.push_line([cx, cy + r * 0.52], [cx, cy + r * 0.95], stroke, color);
-            ui.push_line([cx - r * 0.95, cy], [cx - r * 0.52, cy], stroke, color);
-            ui.push_line([cx + r * 0.52, cy], [cx + r * 0.95, cy], stroke, color);
-        }
-        Icon::Sliders => {
-            for (dy, knob_x) in [(-0.48, -0.25), (0.0, 0.32), (0.48, -0.1)] {
-                ui.push_line([cx - r * 0.82, cy + r * dy], [cx + r * 0.82, cy + r * dy], stroke, color);
-                ui.push_circle(cx + r * knob_x, cy + r * dy, r * 0.2, color, [0.0; 4], 0.0);
-            }
-        }
-        Icon::Settings => {
-            // Gear: ring + center hub + 8 radial teeth
-            ui.push_circle(cx, cy, r * 0.48, [0.0; 4], color, stroke);
-            ui.push_circle(cx, cy, r * 0.16, color, [0.0; 4], 0.0);
-            for i in 0..8 {
-                let angle = i as f32 * std::f32::consts::TAU / 8.0;
-                let (sin, cos) = angle.sin_cos();
-                ui.push_line(
-                    [cx + cos * r * 0.46, cy + sin * r * 0.46],
-                    [cx + cos * r * 0.86, cy + sin * r * 0.86],
-                    stroke * 1.25,
-                    color,
-                );
-            }
-        }
-        Icon::Info => {
-            ui.push_circle(cx, cy, r * 0.82, [0.0; 4], color, stroke);
-            ui.push_circle(cx, cy - r * 0.38, stroke * 0.75, color, [0.0; 4], 0.0);
-            ui.push_line([cx, cy - r * 0.06], [cx, cy + r * 0.45], stroke, color);
-        }
-        Icon::Folder => {
-            let body = UiRect::new(cx - r * 0.85, cy - r * 0.45, r * 1.7, r * 1.15);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            ui.push_line([cx - r * 0.85, cy - r * 0.45], [cx - r * 0.65, cy - r * 0.72], stroke, color);
-            ui.push_line([cx - r * 0.65, cy - r * 0.72], [cx - r * 0.1, cy - r * 0.72], stroke, color);
-            ui.push_line([cx - r * 0.1, cy - r * 0.72], [cx + r * 0.12, cy - r * 0.45], stroke, color);
-        }
-        Icon::Close => {
-            let d = r * 0.62;
-            ui.push_line([cx - d, cy - d], [cx + d, cy + d], stroke, color);
-            ui.push_line([cx + d, cy - d], [cx - d, cy + d], stroke, color);
-        }
-        Icon::Bolt => {
-            ui.push_line([cx + r * 0.15, cy - r * 0.88], [cx - r * 0.45, cy + r * 0.06], stroke * 1.1, color);
-            ui.push_line([cx - r * 0.45, cy + r * 0.06], [cx + r * 0.45, cy + r * 0.06], stroke * 1.1, color);
-            ui.push_line([cx + r * 0.45, cy + r * 0.06], [cx - r * 0.15, cy + r * 0.88], stroke * 1.1, color);
-        }
-        Icon::Undo => {
-            ui.push_line([cx - r * 0.7, cy - r * 0.15], [cx + r * 0.35, cy - r * 0.15], stroke, color);
-            ui.push_line([cx + r * 0.35, cy - r * 0.15], [cx + r * 0.68, cy + r * 0.25], stroke, color);
-            ui.push_line([cx + r * 0.68, cy + r * 0.25], [cx + r * 0.35, cy + r * 0.62], stroke, color);
-            ui.push_line([cx - r * 0.7, cy - r * 0.15], [cx - r * 0.32, cy - r * 0.55], stroke, color);
-            ui.push_line([cx - r * 0.7, cy - r * 0.15], [cx - r * 0.32, cy + r * 0.25], stroke, color);
-        }
-        Icon::Redo => {
-            ui.push_line([cx + r * 0.7, cy - r * 0.15], [cx - r * 0.35, cy - r * 0.15], stroke, color);
-            ui.push_line([cx - r * 0.35, cy - r * 0.15], [cx - r * 0.68, cy + r * 0.25], stroke, color);
-            ui.push_line([cx - r * 0.68, cy + r * 0.25], [cx - r * 0.35, cy + r * 0.62], stroke, color);
-            ui.push_line([cx + r * 0.7, cy - r * 0.15], [cx + r * 0.32, cy - r * 0.55], stroke, color);
-            ui.push_line([cx + r * 0.7, cy - r * 0.15], [cx + r * 0.32, cy + r * 0.25], stroke, color);
-        }
-        Icon::ArrowUp => {
-            ui.push_line([cx, cy + r * 0.65], [cx, cy - r * 0.65], stroke, color);
-            ui.push_line([cx - r * 0.45, cy - r * 0.15], [cx, cy - r * 0.65], stroke, color);
-            ui.push_line([cx + r * 0.45, cy - r * 0.15], [cx, cy - r * 0.65], stroke, color);
-        }
-        Icon::ArrowDown => {
-            ui.push_line([cx, cy - r * 0.65], [cx, cy + r * 0.65], stroke, color);
-            ui.push_line([cx - r * 0.45, cy + r * 0.15], [cx, cy + r * 0.65], stroke, color);
-            ui.push_line([cx + r * 0.45, cy + r * 0.15], [cx, cy + r * 0.65], stroke, color);
-        }
-        Icon::Copy => {
-            let front = UiRect::new(cx - r * 0.22, cy - r * 0.22, r * 1.05, r * 1.05);
-            ui.push_rounded_rect(front, [0.0; 4], 2.0, color, stroke);
-            ui.push_line([cx - r * 0.78, cy + r * 0.32], [cx - r * 0.78, cy - r * 0.78], stroke, color);
-            ui.push_line([cx - r * 0.78, cy - r * 0.78], [cx + r * 0.32, cy - r * 0.78], stroke, color);
-        }
-        Icon::Paste => {
-            let board = UiRect::new(cx - r * 0.65, cy - r * 0.55, r * 1.3, r * 1.45);
-            ui.push_rounded_rect(board, [0.0; 4], 2.0, color, stroke);
-            let clip = UiRect::new(cx - r * 0.32, cy - r * 0.82, r * 0.64, r * 0.4);
-            ui.push_rounded_rect(clip, [0.0; 4], 1.5, color, stroke);
-        }
-        Icon::Reset => {
-            // Counter-clockwise reset arc + arrowhead
-            ui.push_circle(cx, cy, r * 0.62, [0.0; 4], color, stroke);
-            ui.push_line([cx - r * 0.75, cy - r * 0.52], [cx - r * 0.45, cy - r * 0.1], stroke, color);
-            ui.push_line([cx - r * 0.45, cy - r * 0.1], [cx - r * 0.05, cy - r * 0.36], stroke, color);
-        }
-        Icon::Trash => {
-            ui.push_line([cx - r * 0.78, cy - r * 0.52], [cx + r * 0.78, cy - r * 0.52], stroke, color);
-            ui.push_line([cx - r * 0.28, cy - r * 0.82], [cx + r * 0.28, cy - r * 0.82], stroke, color);
-            let body = UiRect::new(cx - r * 0.55, cy - r * 0.48, r * 1.1, r * 1.32);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            ui.push_line([cx - r * 0.18, cy - r * 0.18], [cx - r * 0.18, cy + r * 0.55], stroke * 0.85, color);
-            ui.push_line([cx + r * 0.18, cy - r * 0.18], [cx + r * 0.18, cy + r * 0.55], stroke * 0.85, color);
-        }
-        Icon::Search => {
-            ui.push_circle(cx - r * 0.18, cy - r * 0.18, r * 0.55, [0.0; 4], color, stroke);
-            ui.push_line([cx + r * 0.22, cy + r * 0.22], [cx + r * 0.82, cy + r * 0.82], stroke * 1.15, color);
-        }
-        Icon::Link => {
-            let left = UiRect::new(cx - r * 0.85, cy - r * 0.35, r * 0.85, r * 0.7);
-            let right = UiRect::new(cx, cy - r * 0.35, r * 0.85, r * 0.7);
-            ui.push_rounded_rect(left, [0.0; 4], r * 0.35, color, stroke);
-            ui.push_rounded_rect(right, [0.0; 4], r * 0.35, color, stroke);
-        }
-        Icon::Download => {
-            let tray_y = cy + r * 0.75;
-            ui.push_line([cx - r * 0.8, tray_y], [cx + r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx - r * 0.8, tray_y - r * 0.4], [cx - r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx + r * 0.8, tray_y - r * 0.4], [cx + r * 0.8, tray_y], stroke, color);
-            ui.push_line([cx, cy - r * 0.82], [cx, cy + r * 0.35], stroke, color);
-            ui.push_line([cx - r * 0.42, cy - r * 0.05], [cx, cy + r * 0.42], stroke, color);
-            ui.push_line([cx + r * 0.42, cy - r * 0.05], [cx, cy + r * 0.42], stroke, color);
-        }
-        Icon::Activity => {
-            ui.push_line([cx - r * 0.9, cy], [cx - r * 0.45, cy], stroke, color);
-            ui.push_line([cx - r * 0.45, cy], [cx - r * 0.18, cy - r * 0.7], stroke, color);
-            ui.push_line([cx - r * 0.18, cy - r * 0.7], [cx + r * 0.18, cy + r * 0.7], stroke, color);
-            ui.push_line([cx + r * 0.18, cy + r * 0.7], [cx + r * 0.45, cy], stroke, color);
-            ui.push_line([cx + r * 0.45, cy], [cx + r * 0.9, cy], stroke, color);
-        }
-        Icon::Lock => {
-            let body = UiRect::new(cx - r * 0.62, cy - r * 0.12, r * 1.24, r * 0.95);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            let shackle = UiRect::new(cx - r * 0.38, cy - r * 0.78, r * 0.76, r * 0.75);
-            ui.push_rounded_rect(shackle, [0.0; 4], r * 0.36, color, stroke);
-        }
-        Icon::Unlock => {
-            let body = UiRect::new(cx - r * 0.62, cy - r * 0.12, r * 1.24, r * 0.95);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            // Open shackle on left side
-            ui.push_line([cx - r * 0.36, cy - r * 0.12], [cx - r * 0.36, cy - r * 0.68], stroke, color);
-            ui.push_line([cx - r * 0.36, cy - r * 0.68], [cx + r * 0.28, cy - r * 0.68], stroke, color);
-            ui.push_line([cx + r * 0.28, cy - r * 0.68], [cx + r * 0.28, cy - r * 0.45], stroke, color);
-        }
-        Icon::Stopwatch => {
-            // Crystal-clear After Effects / Shrimply clock-stopwatch icon:
-            // thick round bezel, distinct crown button + stem, side pusher, bold hands.
-            let st = (s * 0.125).clamp(1.5, 2.5);
-            let dial_cy = cy + r * 0.16;
-            let dial_r = r * 0.68;
-            // Top flat crown button & stem
-            ui.push_line(
-                [cx - r * 0.34, cy - r * 0.88],
-                [cx + r * 0.34, cy - r * 0.88],
-                st * 1.15,
-                color,
-            );
-            ui.push_line(
-                [cx, cy - r * 0.88],
-                [cx, dial_cy - dial_r],
-                st,
-                color,
-            );
-            // Upper-right angled pusher button
-            ui.push_line(
-                [cx + dial_r * 0.64, dial_cy - dial_r * 0.64],
-                [cx + dial_r * 0.96, dial_cy - dial_r * 0.96],
-                st * 1.05,
-                color,
-            );
-            // Crisp circular clock face bezel
-            ui.push_circle(cx, dial_cy, dial_r, [0.0; 4], color, st);
-            // Center dot + high-contrast clock hands (12 o'clock and ~2 o'clock)
-            ui.push_circle(cx, dial_cy, (st * 0.65).max(1.2), color, [0.0; 4], 0.0);
-            ui.push_line([cx, dial_cy], [cx, dial_cy - dial_r * 0.54], st, color);
-            ui.push_line(
-                [cx, dial_cy],
-                [cx + dial_r * 0.42, dial_cy - dial_r * 0.18],
-                st * 0.95,
-                color,
-            );
-        }
-        Icon::Ruler => {
-            // Diagonal tilted ruler matching reference image 3 (with crisp edge ticks)
-            let ux = 0.707_106_77_f32;
-            let uy = -0.707_106_77_f32;
-            let nx = 0.707_106_77_f32;
-            let ny = 0.707_106_77_f32;
-            let hl = r * 0.88;
-            let hw = r * 0.34;
-            let pt = |u: f32, v: f32| [cx + ux * u + nx * v, cy + uy * u + ny * v];
-            let p0 = pt(-hl, -hw);
-            let p1 = pt(hl, -hw);
-            let p2 = pt(hl, hw);
-            let p3 = pt(-hl, hw);
-            ui.push_line(p0, p1, stroke * 1.05, color);
-            ui.push_line(p1, p2, stroke * 1.05, color);
-            ui.push_line(p2, p3, stroke * 1.05, color);
-            ui.push_line(p3, p0, stroke * 1.05, color);
-            // Crisp measurement ticks along the upper-left edge
-            for (idx, frac) in [-0.55_f32, -0.22, 0.11, 0.44].iter().enumerate() {
-                let u = hl * *frac;
-                let depth = if idx % 2 == 0 { hw * 0.95 } else { hw * 0.52 };
-                ui.push_line(pt(u, -hw), pt(u, -hw + depth), stroke * 0.9, color);
-            }
-        }
-        Icon::TextLayer => {
-            // Bold geometric capital 'A' matching track header & text clips in reference image 4
-            let top = [cx, cy - r * 0.78];
-            let bl = [cx - r * 0.62, cy + r * 0.78];
-            let br = [cx + r * 0.62, cy + r * 0.78];
-            ui.push_line(top, bl, stroke * 1.35, color);
-            ui.push_line(top, br, stroke * 1.35, color);
-            ui.push_line(
-                [cx - r * 0.38, cy + r * 0.24],
-                [cx + r * 0.38, cy + r * 0.24],
-                stroke * 1.25,
-                color,
-            );
-        }
-        Icon::Shapes => {
-            // Cluster of 3 geometric primitives (triangle, circle, square) matching reference image 4
-            // Top-left triangle
-            ui.push_line([cx - r * 0.45, cy - r * 0.72], [cx - r * 0.85, cy - r * 0.08], stroke, color);
-            ui.push_line([cx - r * 0.45, cy - r * 0.72], [cx - r * 0.05, cy - r * 0.08], stroke, color);
-            ui.push_line([cx - r * 0.85, cy - r * 0.08], [cx - r * 0.05, cy - r * 0.08], stroke, color);
-            // Bottom-left circle
-            ui.push_circle(cx - r * 0.32, cy + r * 0.44, r * 0.32, color, [0.0; 4], 0.0);
-            // Right square
-            ui.push_rounded_rect(
-                UiRect::new(cx + r * 0.14, cy - r * 0.36, r * 0.66, r * 0.66),
-                color,
-                1.0,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::Palette => {
-            // Artist palette + brush stroke matching Effect Layer icon in reference image 4
-            ui.push_circle(cx, cy + r * 0.04, r * 0.76, [0.0; 4], color, stroke);
-            ui.push_circle(cx - r * 0.32, cy - r * 0.22, stroke * 0.72, color, [0.0; 4], 0.0);
-            ui.push_circle(cx + r * 0.12, cy - r * 0.34, stroke * 0.72, color, [0.0; 4], 0.0);
-            ui.push_circle(cx + r * 0.38, cy + r * 0.04, stroke * 0.72, color, [0.0; 4], 0.0);
-            ui.push_circle(cx - r * 0.22, cy + r * 0.34, stroke * 0.72, color, [0.0; 4], 0.0);
-            // Diagonal brush handle
-            ui.push_line(
-                [cx + r * 0.08, cy + r * 0.56],
-                [cx + r * 0.86, cy - r * 0.72],
-                stroke * 1.05,
-                color,
-            );
-        }
-        Icon::Image => {
-            // Framed landscape picture icon matching Image clip in reference image 4
-            let frame = UiRect::new(cx - r * 0.84, cy - r * 0.68, r * 1.68, r * 1.36);
-            ui.push_rounded_rect(frame, [0.0; 4], 2.0, color, stroke);
-            ui.push_circle(cx - r * 0.36, cy - r * 0.26, r * 0.16, color, [0.0; 4], 0.0);
-            ui.push_line([frame.x + 1.5, frame.y + frame.h - 2.0], [cx - r * 0.16, cy + r * 0.08], stroke, color);
-            ui.push_line([cx - r * 0.16, cy + r * 0.08], [cx + r * 0.22, cy + r * 0.38], stroke, color);
-            ui.push_line([cx + r * 0.22, cy + r * 0.38], [cx + r * 0.52, cy + r * 0.06], stroke, color);
-            ui.push_line([cx + r * 0.52, cy + r * 0.06], [frame.x + frame.w - 1.5, frame.y + frame.h - 2.0], stroke, color);
-        }
-        Icon::Cube => {
-            // Isometric 3D cube matching reference image 4
-            let top = [cx, cy - r * 0.82];
-            let tl = [cx - r * 0.72, cy - r * 0.42];
-            let tr = [cx + r * 0.72, cy - r * 0.42];
-            let mid = [cx, cy];
-            let bl = [cx - r * 0.72, cy + r * 0.42];
-            let br = [cx + r * 0.72, cy + r * 0.42];
-            let bot = [cx, cy + r * 0.82];
-            ui.push_line(top, tl, stroke, color);
-            ui.push_line(top, tr, stroke, color);
-            ui.push_line(tl, bl, stroke, color);
-            ui.push_line(tr, br, stroke, color);
-            ui.push_line(bl, bot, stroke, color);
-            ui.push_line(br, bot, stroke, color);
-            ui.push_line(tl, mid, stroke * 0.9, color);
-            ui.push_line(tr, mid, stroke * 0.9, color);
-            ui.push_line(mid, bot, stroke * 0.9, color);
-        }
-        Icon::CodeBrackets => {
-            // Crisp `< >` expression/keyframe graph toggle matching reference image 2
-            let d = r * 0.44;
-            ui.push_line([cx - r * 0.22, cy - d], [cx - r * 0.72, cy], stroke * 1.1, color);
-            ui.push_line([cx - r * 0.72, cy], [cx - r * 0.22, cy + d], stroke * 1.1, color);
-            ui.push_line([cx + r * 0.22, cy - d], [cx + r * 0.72, cy], stroke * 1.1, color);
-            ui.push_line([cx + r * 0.72, cy], [cx + r * 0.22, cy + d], stroke * 1.1, color);
-        }
-        Icon::Caption => {
-            // Rounded CC badge icon matching S0 track header in reference image 1
-            let box_r = UiRect::new(cx - r * 0.86, cy - r * 0.62, r * 1.72, r * 1.24);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
-            // Left C
-            ui.push_line([cx - r * 0.14, cy - r * 0.28], [cx - r * 0.48, cy - r * 0.28], stroke, color);
-            ui.push_line([cx - r * 0.48, cy - r * 0.28], [cx - r * 0.48, cy + r * 0.28], stroke, color);
-            ui.push_line([cx - r * 0.48, cy + r * 0.28], [cx - r * 0.14, cy + r * 0.28], stroke, color);
-            // Right C
-            ui.push_line([cx + r * 0.48, cy - r * 0.28], [cx + r * 0.14, cy - r * 0.28], stroke, color);
-            ui.push_line([cx + r * 0.14, cy - r * 0.28], [cx + r * 0.14, cy + r * 0.28], stroke, color);
-            ui.push_line([cx + r * 0.14, cy + r * 0.28], [cx + r * 0.48, cy + r * 0.28], stroke, color);
-        }
-        Icon::Playback => {
-            // Speedometer / gauge arc + needle matching Playback tab icon in reference image 2
-            ui.push_circle(cx, cy + r * 0.1, r * 0.72, [0.0; 4], color, stroke);
-            ui.push_line([cx, cy + r * 0.1], [cx + r * 0.42, cy - r * 0.34], stroke * 1.05, color);
-            ui.push_circle(cx, cy + r * 0.1, stroke * 0.75, color, [0.0; 4], 0.0);
-        }
-        Icon::VisualLayer => {
-            // Framed visual split icon matching Visual tab icon in reference image 2
-            let box_r = UiRect::new(cx - r * 0.82, cy - r * 0.72, r * 1.64, r * 1.44);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.0, color, stroke);
-            ui.push_rounded_rect(
-                UiRect::new(box_r.x + 1.5, box_r.y + 1.5, box_r.w * 0.45, box_r.h - 3.0),
-                color,
-                1.0,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::FolderPlus => {
-            let body = UiRect::new(cx - r * 0.85, cy - r * 0.42, r * 1.7, r * 1.15);
-            ui.push_rounded_rect(body, [0.0; 4], 2.0, color, stroke);
-            ui.push_line([cx - r * 0.85, cy - r * 0.42], [cx - r * 0.65, cy - r * 0.72], stroke, color);
-            ui.push_line([cx - r * 0.65, cy - r * 0.72], [cx - r * 0.1, cy - r * 0.72], stroke, color);
-            ui.push_line([cx - r * 0.1, cy - r * 0.72], [cx + r * 0.12, cy - r * 0.42], stroke, color);
-            // Small plus inside folder
-            let pcy = cy + r * 0.16;
-            ui.push_line([cx - r * 0.34, pcy], [cx + r * 0.34, pcy], stroke * 0.95, color);
-            ui.push_line([cx, pcy - r * 0.34], [cx, pcy + r * 0.34], stroke * 0.95, color);
-        }
-        Icon::Minus => {
-            ui.push_line([cx - r * 0.68, cy], [cx + r * 0.68, cy], stroke, color);
-        }
-        Icon::Wallpaper => {
-            // Framed backdrop with diagonal horizon/sun accent (Background clip action)
-            let frame = UiRect::new(cx - r * 0.88, cy - r * 0.72, r * 1.76, r * 1.44);
-            ui.push_rounded_rect(frame, [0.0; 4], 2.0, color, stroke);
-            // Subtle horizon ridge & top-left dot
-            ui.push_line(
-                [frame.x + stroke, frame.y + frame.h * 0.74],
-                [cx - r * 0.14, cy + r * 0.04],
-                stroke * 0.9,
-                color,
-            );
-            ui.push_line(
-                [cx - r * 0.14, cy + r * 0.04],
-                [cx + r * 0.24, cy + r * 0.36],
-                stroke * 0.9,
-                color,
-            );
-            ui.push_line(
-                [cx + r * 0.24, cy + r * 0.36],
-                [frame.x + frame.w - stroke, cy - r * 0.06],
-                stroke * 0.9,
-                color,
-            );
-            ui.push_circle(
-                cx - r * 0.36,
-                cy - r * 0.26,
-                (stroke * 0.9).max(1.3),
-                color,
-                [0.0; 4],
-                0.0,
-            );
-        }
-        Icon::Layout => {
-            let box_r = UiRect::new(cx - r, cy - r * 0.86, r * 2.0, r * 1.72);
-            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
-            let div_x = box_r.x + box_r.w * 0.38;
-            let div_y = box_r.y + box_r.h * 0.62;
-            ui.push_line([box_r.x + 1.0, div_y], [box_r.x + box_r.w - 1.0, div_y], stroke, color);
-            ui.push_line([div_x, box_r.y + 1.0], [div_x, div_y], stroke, color);
-        }
-        Icon::MoreHorizontal => {
-            let dot_r = (s * 0.095).clamp(1.2, 2.0);
-            for dx in [-0.55, 0.0, 0.55] {
-                ui.push_circle(cx + r * dx, cy, dot_r, color, [0.0; 4], 0.0);
-            }
-        }
-        Icon::Edit => {
-            // Diagonal pencil body + tip + baseline
-            ui.push_line(
-                [cx - r * 0.58, cy + r * 0.58],
-                [cx + r * 0.54, cy - r * 0.54],
-                stroke * 1.15,
-                color,
-            );
-            ui.push_line(
-                [cx - r * 0.78, cy + r * 0.78],
-                [cx - r * 0.52, cy + r * 0.52],
-                stroke * 0.9,
-                color,
-            );
-            ui.push_line(
-                [cx + r * 0.28, cy - r * 0.74],
-                [cx + r * 0.74, cy - r * 0.28],
-                stroke,
-                color,
-            );
+            Icon::Overwrite => include_str!("../../../assets/icons/lucide/bring-to-front.svg"),
+            Icon::Block => include_str!("../../../assets/icons/lucide/columns-2.svg"),
+            Icon::NewTrack => include_str!("../../../assets/icons/lucide/arrow-up-from-line.svg"),
+            Icon::Eye => include_str!("../../../assets/icons/lucide/eye.svg"),
+            Icon::EyeOff => include_str!("../../../assets/icons/lucide/eye-off.svg"),
+            Icon::Volume => include_str!("../../../assets/icons/lucide/volume-2.svg"),
+            Icon::VolumeMute => include_str!("../../../assets/icons/lucide/volume-x.svg"),
+            Icon::Plus => include_str!("../../../assets/icons/lucide/plus.svg"),
+            Icon::Video => include_str!("../../../assets/icons/lucide/video.svg"),
+            Icon::Mic => include_str!("../../../assets/icons/lucide/mic.svg"),
+            Icon::Sparkles => include_str!("../../../assets/icons/lucide/sparkles.svg"),
+            Icon::Send => include_str!("../../../assets/icons/lucide/send-horizontal.svg"),
+            Icon::Stop => include_str!("../../../assets/icons/lucide/square.svg"),
+            Icon::Check => include_str!("../../../assets/icons/lucide/check.svg"),
+            Icon::ChevronDown => include_str!("../../../assets/icons/lucide/chevron-down.svg"),
+            Icon::ChevronLeft => include_str!("../../../assets/icons/lucide/chevron-left.svg"),
+            Icon::ChevronRight => include_str!("../../../assets/icons/lucide/chevron-right.svg"),
+            Icon::Guides => include_str!("../../../assets/icons/lucide/frame.svg"),
+            Icon::FollowAi => include_str!("../../../assets/icons/lucide/crosshair.svg"),
+            Icon::Sliders => include_str!("../../../assets/icons/lucide/sliders-horizontal.svg"),
+            Icon::Info => include_str!("../../../assets/icons/lucide/info.svg"),
+            Icon::Folder => include_str!("../../../assets/icons/lucide/folder.svg"),
+            Icon::Close => include_str!("../../../assets/icons/lucide/x.svg"),
+            Icon::Bolt => include_str!("../../../assets/icons/lucide/zap.svg"),
+            Icon::Undo => include_str!("../../../assets/icons/lucide/undo-2.svg"),
+            Icon::Redo => include_str!("../../../assets/icons/lucide/redo-2.svg"),
+            Icon::ArrowUp => include_str!("../../../assets/icons/lucide/arrow-up.svg"),
+            Icon::ArrowDown => include_str!("../../../assets/icons/lucide/arrow-down.svg"),
+            Icon::Copy => include_str!("../../../assets/icons/lucide/copy.svg"),
+            Icon::Paste => include_str!("../../../assets/icons/lucide/clipboard-paste.svg"),
+            Icon::Reset => include_str!("../../../assets/icons/lucide/rotate-ccw.svg"),
+            Icon::Trash => include_str!("../../../assets/icons/lucide/trash.svg"),
+            Icon::Search => include_str!("../../../assets/icons/lucide/search.svg"),
+            Icon::Link => include_str!("../../../assets/icons/lucide/link.svg"),
+            Icon::Download => include_str!("../../../assets/icons/lucide/download.svg"),
+            Icon::Activity => include_str!("../../../assets/icons/lucide/activity.svg"),
+            Icon::Lock => include_str!("../../../assets/icons/lucide/lock.svg"),
+            Icon::Unlock => include_str!("../../../assets/icons/lucide/lock-open.svg"),
+            Icon::Stopwatch => include_str!("../../../assets/icons/lucide/timer.svg"),
+            Icon::FolderPlus => include_str!("../../../assets/icons/lucide/folder-plus.svg"),
+            Icon::Minus => include_str!("../../../assets/icons/lucide/minus.svg"),
+            Icon::Ruler => include_str!("../../../assets/icons/lucide/ruler.svg"),
+            Icon::TextLayer => include_str!("../../../assets/icons/lucide/type.svg"),
+            Icon::Shapes => include_str!("../../../assets/icons/lucide/shapes.svg"),
+            Icon::Palette => include_str!("../../../assets/icons/lucide/palette.svg"),
+            Icon::Image => include_str!("../../../assets/icons/lucide/image.svg"),
+            Icon::Cube => include_str!("../../../assets/icons/lucide/box.svg"),
+            Icon::CodeBrackets => include_str!("../../../assets/icons/lucide/code.svg"),
+            Icon::Caption => include_str!("../../../assets/icons/lucide/captions.svg"),
+            Icon::Playback => include_str!("../../../assets/icons/lucide/gauge.svg"),
+            Icon::VisualLayer => include_str!("../../../assets/icons/lucide/layers.svg"),
+            Icon::Settings => include_str!("../../../assets/icons/lucide/settings.svg"),
+            Icon::Wallpaper => include_str!("../../../assets/icons/lucide/wallpaper.svg"),
+            Icon::Layout => include_str!("../../../assets/icons/lucide/layout-panel-left.svg"),
+            Icon::MoreHorizontal => include_str!("../../../assets/icons/lucide/ellipsis.svg"),
+            Icon::Edit => include_str!("../../../assets/icons/lucide/pencil.svg"),
         }
     }
 }
 
-/// Filled right-pointing triangle approximated with tightly stacked SDF segments.
-fn draw_triangle_right(
+/// Draw `icon` centered inside `rect` using `color`, backed by official Lucide
+/// 24×24 SVG paths rasterized at 1:1 physical pixels into `text`'s GPU atlas.
+pub fn draw_icon(
     ui: &mut UiBatchRenderer,
-    left_x: f32,
-    cy: f32,
-    width: f32,
-    height: f32,
+    text: &mut TextRenderer,
+    icon: Icon,
+    rect: UiRect,
     color: [f32; 4],
 ) {
-    let steps = 7;
-    let half_h = height * 0.5;
-    for i in 0..steps {
-        let t = i as f32 / (steps - 1) as f32;
-        let x = left_x + width * t;
-        let span = half_h * (1.0 - t);
-        ui.push_line(
-            [x, cy - span],
-            [x, cy + span],
-            (width / steps as f32 * 1.45).max(1.5),
-            color,
-        );
+    text.draw_icon(ui, icon, rect, color);
+}
+
+/// Rasterize `icon` into a `phys_size × phys_size` single-channel alpha coverage
+/// mask (`0..=255` per pixel) using `tiny-skia` with Lucide's standard 24×24
+/// viewBox, `stroke-width: 2`, round line caps, and round line joins.
+pub fn rasterize_icon_mask(icon: Icon, phys_size: u32) -> Option<Vec<u8>> {
+    let size = phys_size.clamp(8, 256);
+    let mut pixmap = Pixmap::new(size, size)?;
+    let (stroke_paths, fill_paths) = parse_lucide_svg(icon.svg_source());
+    if stroke_paths.is_empty() && fill_paths.is_empty() {
+        return None;
+    }
+
+    let scale = size as f32 / 24.0;
+    // Standard Lucide stroke width is 2.0 in 24×24 viewBox units. At small 1x
+    // pixel sizes (e.g. 12px), clamp the minimum stroke to 1.15 physical px so
+    // thin strokes never look washed out on non-HiDPI monitors.
+    let stroke_width = 2.0_f32.max(1.15 / scale);
+    let transform = Transform::from_scale(scale, scale);
+
+    let mut paint = Paint::default();
+    paint.set_color(Color::WHITE);
+    paint.anti_alias = true;
+
+    let stroke = Stroke {
+        width: stroke_width,
+        miter_limit: 4.0,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        dash: None,
+    };
+
+    for path in &fill_paths {
+        pixmap.fill_path(path, &paint, FillRule::Winding, transform, None);
+    }
+    for path in &stroke_paths {
+        pixmap.stroke_path(path, &paint, &stroke, transform, None);
+    }
+
+    // Premultiplied white onto transparent: alpha channel holds exact anti-aliased coverage.
+    let data = pixmap.data();
+    let mut mask = Vec::with_capacity((size * size) as usize);
+    for px in data.as_chunks::<4>().0 {
+        mask.push(px[3]);
+    }
+    Some(mask)
+}
+
+/// Parse an official Lucide `<svg>` document into `(stroke_paths, fill_paths)`
+/// in the 24×24 viewBox coordinate space.
+fn parse_lucide_svg(svg: &str) -> (Vec<Path>, Vec<Path>) {
+    let mut stroke_paths = Vec::new();
+    let mut fill_paths = Vec::new();
+
+    let mut rest = svg;
+    while let Some(lt) = rest.find('<') {
+        rest = &rest[lt + 1..];
+        let Some(gt) = rest.find('>') else {
+            break;
+        };
+        let tag_body = rest[..gt].trim();
+        rest = &rest[gt + 1..];
+
+        if tag_body.is_empty()
+            || tag_body.starts_with('/')
+            || tag_body.starts_with('!')
+            || tag_body.starts_with('?')
+        {
+            continue;
+        }
+
+        let tag_body = tag_body.trim_end_matches('/').trim();
+        let mut split_idx = tag_body.len();
+        for (i, ch) in tag_body.char_indices() {
+            if ch.is_ascii_whitespace() {
+                split_idx = i;
+                break;
+            }
+        }
+        let tag_name = &tag_body[..split_idx];
+        let attr_str = &tag_body[split_idx..];
+
+        let fill_current = attr_value(attr_str, "fill")
+            .map(|v| v != "none")
+            .unwrap_or(false);
+
+        let parsed_path = match tag_name {
+            "path" => attr_value(attr_str, "d").and_then(parse_svg_path),
+            "rect" => build_rect_path(attr_str),
+            "circle" => build_circle_path(attr_str),
+            "ellipse" => build_ellipse_path(attr_str),
+            "line" => build_line_path(attr_str),
+            "polyline" => build_poly_path(attr_str, false),
+            "polygon" => build_poly_path(attr_str, true),
+            _ => None,
+        };
+
+        if let Some(path) = parsed_path {
+            if fill_current {
+                fill_paths.push(path.clone());
+            }
+            stroke_paths.push(path);
+        }
+    }
+
+    (stroke_paths, fill_paths)
+}
+
+fn attr_value<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = attrs.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let key = &bytes[start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let quote = bytes[i];
+        if quote != b'"' && quote != b'\'' {
+            continue;
+        }
+        i += 1;
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let val_end = i;
+        if i < bytes.len() {
+            i += 1;
+        }
+        if key == name_bytes {
+            return Some(&attrs[val_start..val_end]);
+        }
+    }
+    None
+}
+
+fn attr_f32(attrs: &str, name: &str, default: f32) -> f32 {
+    attr_value(attrs, name)
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .unwrap_or(default)
+}
+
+fn build_line_path(attrs: &str) -> Option<Path> {
+    let x1 = attr_f32(attrs, "x1", 0.0);
+    let y1 = attr_f32(attrs, "y1", 0.0);
+    let x2 = attr_f32(attrs, "x2", 0.0);
+    let y2 = attr_f32(attrs, "y2", 0.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x1, y1);
+    pb.line_to(x2, y2);
+    pb.finish()
+}
+
+fn build_circle_path(attrs: &str) -> Option<Path> {
+    let cx = attr_f32(attrs, "cx", 0.0);
+    let cy = attr_f32(attrs, "cy", 0.0);
+    let r = attr_f32(attrs, "r", 0.0);
+    if r <= 0.0 {
+        return None;
+    }
+    PathBuilder::from_circle(cx, cy, r)
+}
+
+fn build_ellipse_path(attrs: &str) -> Option<Path> {
+    let cx = attr_f32(attrs, "cx", 0.0);
+    let cy = attr_f32(attrs, "cy", 0.0);
+    let rx = attr_f32(attrs, "rx", 0.0);
+    let ry = attr_f32(attrs, "ry", 0.0);
+    if rx <= 0.0 || ry <= 0.0 {
+        return None;
+    }
+    let rect = tiny_skia::Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0)?;
+    PathBuilder::from_oval(rect)
+}
+
+fn build_rect_path(attrs: &str) -> Option<Path> {
+    let x = attr_f32(attrs, "x", 0.0);
+    let y = attr_f32(attrs, "y", 0.0);
+    let w = attr_f32(attrs, "width", 0.0);
+    let h = attr_f32(attrs, "height", 0.0);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let rx_opt = attr_value(attrs, "rx").and_then(|s| s.trim().parse::<f32>().ok());
+    let ry_opt = attr_value(attrs, "ry").and_then(|s| s.trim().parse::<f32>().ok());
+    let (mut rx, mut ry) = match (rx_opt, ry_opt) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, a),
+        (None, Some(b)) => (b, b),
+        (None, None) => (0.0, 0.0),
+    };
+    rx = rx.clamp(0.0, w * 0.5);
+    ry = ry.clamp(0.0, h * 0.5);
+
+    let mut pb = PathBuilder::new();
+    if rx <= 0.001 && ry <= 0.001 {
+        pb.move_to(x, y);
+        pb.line_to(x + w, y);
+        pb.line_to(x + w, y + h);
+        pb.line_to(x, y + h);
+        pb.close();
+        return pb.finish();
+    }
+
+    // Standard cubic Bezier rounded-rect (kappa ≈ 0.55228475).
+    const K: f32 = 0.552_284_8;
+    let kx = rx * K;
+    let ky = ry * K;
+    let x1 = x + w;
+    let y1 = y + h;
+
+    pb.move_to(x + rx, y);
+    pb.line_to(x1 - rx, y);
+    pb.cubic_to(x1 - rx + kx, y, x1, y + ry - ky, x1, y + ry);
+    pb.line_to(x1, y1 - ry);
+    pb.cubic_to(x1, y1 - ry + ky, x1 - rx + kx, y1, x1 - rx, y1);
+    pb.line_to(x + rx, y1);
+    pb.cubic_to(x + rx - kx, y1, x, y1 - ry + ky, x, y1 - ry);
+    pb.line_to(x, y + ry);
+    pb.cubic_to(x, y + ry - ky, x + rx - kx, y, x + rx, y);
+    pb.close();
+    pb.finish()
+}
+
+fn build_poly_path(attrs: &str, closed: bool) -> Option<Path> {
+    let pts = attr_value(attrs, "points")?;
+    let mut cur = PathCursor::new(pts);
+    let mut pb = PathBuilder::new();
+    let mut first = true;
+    while let (Some(x), Some(y)) = (cur.next_number(), cur.next_number()) {
+        if first {
+            pb.move_to(x, y);
+            first = false;
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    if first {
+        return None;
+    }
+    if closed {
+        pb.close();
+    }
+    pb.finish()
+}
+
+struct PathCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> PathCursor<'a> {
+    fn new(s: &'a str) -> Self {
+        Self {
+            bytes: s.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_sep(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_whitespace() || b == b',' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek_command(&mut self) -> Option<u8> {
+        self.skip_sep();
+        if self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+            Some(self.bytes[self.pos])
+        } else {
+            None
+        }
+    }
+
+    fn has_more_numbers(&mut self) -> bool {
+        self.skip_sep();
+        if self.pos >= self.bytes.len() {
+            return false;
+        }
+        let b = self.bytes[self.pos];
+        b.is_ascii_digit() || b == b'-' || b == b'+' || b == b'.'
+    }
+
+    fn next_flag(&mut self) -> Option<bool> {
+        self.skip_sep();
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        match self.bytes[self.pos] {
+            b'0' => {
+                self.pos += 1;
+                Some(false)
+            }
+            b'1' => {
+                self.pos += 1;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    fn next_number(&mut self) -> Option<f32> {
+        self.skip_sep();
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        let start = self.pos;
+        if self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-' {
+            self.pos += 1;
+        }
+        let mut saw_digit = false;
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            saw_digit = true;
+            self.pos += 1;
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+            self.pos += 1;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                saw_digit = true;
+                self.pos += 1;
+            }
+        }
+        if !saw_digit {
+            self.pos = start;
+            return None;
+        }
+        if self.pos < self.bytes.len()
+            && (self.bytes[self.pos] == b'e' || self.bytes[self.pos] == b'E')
+        {
+            let exp_start = self.pos;
+            self.pos += 1;
+            if self.pos < self.bytes.len()
+                && (self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-')
+            {
+                self.pos += 1;
+            }
+            let mut saw_exp = false;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                saw_exp = true;
+                self.pos += 1;
+            }
+            if !saw_exp {
+                self.pos = exp_start;
+            }
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
     }
 }
 
-/// Filled left-pointing triangle approximated with tightly stacked SDF segments.
-fn draw_triangle_left(
-    ui: &mut UiBatchRenderer,
-    right_x: f32,
-    cy: f32,
-    width: f32,
-    height: f32,
-    color: [f32; 4],
+/// Full SVG 1.1 path `d` attribute parser (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`,
+/// `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`).
+fn parse_svg_path(d: &str) -> Option<Path> {
+    let mut cur = PathCursor::new(d);
+    let mut pb = PathBuilder::new();
+    let mut x = 0.0_f32;
+    let mut y = 0.0_f32;
+    let mut start_x = 0.0_f32;
+    let mut start_y = 0.0_f32;
+    let mut last_ctrl_x = 0.0_f32;
+    let mut last_ctrl_y = 0.0_f32;
+    let mut last_cmd = 0u8;
+
+    while let Some(cmd) = cur.peek_command() {
+        cur.pos += 1;
+        match cmd {
+            b'M' | b'm' => {
+                let rel = cmd == b'm';
+                let mut first = true;
+                while cur.has_more_numbers() {
+                    let (Some(nx), Some(ny)) = (cur.next_number(), cur.next_number()) else {
+                        break;
+                    };
+                    let tx = if rel { x + nx } else { nx };
+                    let ty = if rel { y + ny } else { ny };
+                    if first {
+                        pb.move_to(tx, ty);
+                        start_x = tx;
+                        start_y = ty;
+                        first = false;
+                    } else {
+                        pb.line_to(tx, ty);
+                    }
+                    x = tx;
+                    y = ty;
+                }
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            b'L' | b'l' => {
+                let rel = cmd == b'l';
+                while cur.has_more_numbers() {
+                    let (Some(nx), Some(ny)) = (cur.next_number(), cur.next_number()) else {
+                        break;
+                    };
+                    x = if rel { x + nx } else { nx };
+                    y = if rel { y + ny } else { ny };
+                    pb.line_to(x, y);
+                }
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            b'H' | b'h' => {
+                let rel = cmd == b'h';
+                while cur.has_more_numbers() {
+                    let Some(nx) = cur.next_number() else {
+                        break;
+                    };
+                    x = if rel { x + nx } else { nx };
+                    pb.line_to(x, y);
+                }
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            b'V' | b'v' => {
+                let rel = cmd == b'v';
+                while cur.has_more_numbers() {
+                    let Some(ny) = cur.next_number() else {
+                        break;
+                    };
+                    y = if rel { y + ny } else { ny };
+                    pb.line_to(x, y);
+                }
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            b'C' | b'c' => {
+                let rel = cmd == b'c';
+                while cur.has_more_numbers() {
+                    let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                    ) else {
+                        break;
+                    };
+                    let (cx1, cy1, cx2, cy2, tx, ty) = if rel {
+                        (x + x1, y + y1, x + x2, y + y2, x + x3, y + y3)
+                    } else {
+                        (x1, y1, x2, y2, x3, y3)
+                    };
+                    pb.cubic_to(cx1, cy1, cx2, cy2, tx, ty);
+                    last_ctrl_x = cx2;
+                    last_ctrl_y = cy2;
+                    x = tx;
+                    y = ty;
+                }
+                last_cmd = cmd;
+            }
+            b'S' | b's' => {
+                let rel = cmd == b's';
+                while cur.has_more_numbers() {
+                    let (Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                    ) else {
+                        break;
+                    };
+                    let (cx1, cy1) = if matches!(last_cmd, b'C' | b'c' | b'S' | b's') {
+                        (2.0 * x - last_ctrl_x, 2.0 * y - last_ctrl_y)
+                    } else {
+                        (x, y)
+                    };
+                    let (cx2, cy2, tx, ty) = if rel {
+                        (x + x2, y + y2, x + x3, y + y3)
+                    } else {
+                        (x2, y2, x3, y3)
+                    };
+                    pb.cubic_to(cx1, cy1, cx2, cy2, tx, ty);
+                    last_ctrl_x = cx2;
+                    last_ctrl_y = cy2;
+                    x = tx;
+                    y = ty;
+                    last_cmd = cmd;
+                }
+                last_cmd = cmd;
+            }
+            b'Q' | b'q' => {
+                let rel = cmd == b'q';
+                while cur.has_more_numbers() {
+                    let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                    ) else {
+                        break;
+                    };
+                    let (qx, qy, tx, ty) = if rel {
+                        (x + x1, y + y1, x + x2, y + y2)
+                    } else {
+                        (x1, y1, x2, y2)
+                    };
+                    pb.quad_to(qx, qy, tx, ty);
+                    last_ctrl_x = qx;
+                    last_ctrl_y = qy;
+                    x = tx;
+                    y = ty;
+                }
+                last_cmd = cmd;
+            }
+            b'T' | b't' => {
+                let rel = cmd == b't';
+                while cur.has_more_numbers() {
+                    let (Some(x2), Some(y2)) = (cur.next_number(), cur.next_number()) else {
+                        break;
+                    };
+                    let (qx, qy) = if matches!(last_cmd, b'Q' | b'q' | b'T' | b't') {
+                        (2.0 * x - last_ctrl_x, 2.0 * y - last_ctrl_y)
+                    } else {
+                        (x, y)
+                    };
+                    let (tx, ty) = if rel { (x + x2, y + y2) } else { (x2, y2) };
+                    pb.quad_to(qx, qy, tx, ty);
+                    last_ctrl_x = qx;
+                    last_ctrl_y = qy;
+                    x = tx;
+                    y = ty;
+                    last_cmd = cmd;
+                }
+                last_cmd = cmd;
+            }
+            b'A' | b'a' => {
+                let rel = cmd == b'a';
+                while cur.has_more_numbers() {
+                    let (
+                        Some(rx),
+                        Some(ry),
+                        Some(x_rot),
+                        Some(large_arc),
+                        Some(sweep),
+                        Some(nx),
+                        Some(ny),
+                    ) = (
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_number(),
+                        cur.next_flag(),
+                        cur.next_flag(),
+                        cur.next_number(),
+                        cur.next_number(),
+                    )
+                    else {
+                        break;
+                    };
+                    let (tx, ty) = if rel { (x + nx, y + ny) } else { (nx, ny) };
+                    append_svg_arc(&mut pb, x, y, rx, ry, x_rot, large_arc, sweep, tx, ty);
+                    x = tx;
+                    y = ty;
+                }
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            b'Z' | b'z' => {
+                pb.close();
+                x = start_x;
+                y = start_y;
+                last_ctrl_x = x;
+                last_ctrl_y = y;
+                last_cmd = cmd;
+            }
+            _ => break,
+        }
+    }
+
+    pb.finish()
+}
+
+/// Convert an SVG elliptical arc command into exact cubic Bézier segments per
+/// W3C SVG 1.1 Appendix F.6.5 & F.6.6.
+#[allow(clippy::too_many_arguments)]
+fn append_svg_arc(
+    pb: &mut PathBuilder,
+    x1: f32,
+    y1: f32,
+    rx_in: f32,
+    ry_in: f32,
+    x_axis_rotation_deg: f32,
+    large_arc: bool,
+    sweep: bool,
+    x2: f32,
+    y2: f32,
 ) {
-    let steps = 7;
-    let half_h = height * 0.5;
-    for i in 0..steps {
-        let t = i as f32 / (steps - 1) as f32;
-        let x = right_x - width * t;
-        let span = half_h * (1.0 - t);
-        ui.push_line(
-            [x, cy - span],
-            [x, cy + span],
-            (width / steps as f32 * 1.45).max(1.5),
-            color,
-        );
+    if (x1 - x2).abs() < 1e-6 && (y1 - y2).abs() < 1e-6 {
+        return;
+    }
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx < 1e-6 || ry < 1e-6 {
+        pb.line_to(x2, y2);
+        return;
+    }
+
+    let phi = x_axis_rotation_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+
+    let dx2 = (x1 - x2) * 0.5;
+    let dy2 = (y1 - y2) * 0.5;
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+    // Ensure radii are large enough (F.6.6.2).
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let x1p2 = x1p * x1p;
+    let y1p2 = y1p * y1p;
+
+    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+    let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-12);
+    let coef = (num / den).sqrt() * if large_arc == sweep { -1.0 } else { 1.0 };
+
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+
+    let cx = cos_phi * cxp - sin_phi * cyp + (x1 + x2) * 0.5;
+    let cy = sin_phi * cxp + cos_phi * cyp + (y1 + y2) * 0.5;
+
+    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+        let dot = ux * vx + uy * vy;
+        let len = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt().max(1e-12);
+        let cos_a = (dot / len).clamp(-1.0, 1.0);
+        let sign = if ux * vy - uy * vx < 0.0 { -1.0 } else { 1.0 };
+        sign * cos_a.acos()
+    };
+
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+
+    let theta1 = angle(1.0, 0.0, ux, uy);
+    let mut dtheta = angle(ux, uy, vx, vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += TAU;
+    }
+
+    // Split into segments of at most 90 degrees and approximate each with a cubic Bezier.
+    let segs = (dtheta.abs() / FRAC_PI_2).ceil().max(1.0) as usize;
+    let delta = dtheta / segs as f32;
+    let alpha = (4.0 / 3.0) * (delta * 0.25).tan();
+
+    let mut t = theta1;
+    for _ in 0..segs {
+        let t_next = t + delta;
+        let (sin_t, cos_t) = t.sin_cos();
+        let (sin_n, cos_n) = t_next.sin_cos();
+
+        let p1x = cos_t - alpha * sin_t;
+        let p1y = sin_t + alpha * cos_t;
+        let p2x = cos_n + alpha * sin_n;
+        let p2y = sin_n - alpha * cos_n;
+
+        let map = |px: f32, py: f32| -> (f32, f32) {
+            let sx = rx * px;
+            let sy = ry * py;
+            (
+                cos_phi * sx - sin_phi * sy + cx,
+                sin_phi * sx + cos_phi * sy + cy,
+            )
+        };
+
+        let (c1x, c1y) = map(p1x, p1y);
+        let (c2x, c2y) = map(p2x, p2y);
+        let (ex, ey) = map(cos_n, sin_n);
+        pb.cubic_to(c1x, c1y, c2x, c2y, ex, ey);
+        t = t_next;
+    }
+    let _ = PI;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_lucide_icons_parse_and_rasterize_cleanly() {
+        assert_eq!(Icon::ALL.len(), 71);
+        for &icon in Icon::ALL {
+            for phys_size in [12u32, 16, 24, 32] {
+                let mask = rasterize_icon_mask(icon, phys_size).unwrap_or_else(|| {
+                    panic!(
+                        "Lucide icon {:?} ({}) failed to rasterize at {}px",
+                        icon,
+                        icon.lucide_name(),
+                        phys_size
+                    )
+                });
+                assert_eq!(mask.len(), (phys_size * phys_size) as usize);
+                let lit_pixels = mask.iter().filter(|&&a| a > 32).count();
+                assert!(
+                    lit_pixels >= 6,
+                    "Lucide icon {:?} ({}) produced nearly empty mask ({lit_pixels} lit px) at {phys_size}px",
+                    icon,
+                    icon.lucide_name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_arc_flags_and_palette_filled_dots_parse() {
+        // Test compact arc syntax with no spaces between flags and numbers.
+        let p = parse_svg_path("M4 12a8 8 0 0116 0").expect("compact arc should parse");
+        assert!(p.bounds().width() > 15.0);
+
+        // Palette icon has 4 filled paint dots + 1 stroked body path.
+        let (stroke_paths, fill_paths) = parse_lucide_svg(Icon::Palette.svg_source());
+        assert_eq!(stroke_paths.len(), 5);
+        assert_eq!(fill_paths.len(), 4);
     }
 }

@@ -143,6 +143,7 @@ pub fn render_mcp_modal(
     // Header
     draw_icon(
         overlay,
+        text,
         Icon::Link,
         UiRect::new(mr.x + 16.0, mr.y + 14.0, 16.0, 16.0),
         ACCENT_LAVENDER,
@@ -155,6 +156,7 @@ pub fn render_mcp_modal(
     );
     if draw_icon_button(
         overlay,
+        text,
         hits,
         input,
         "modal:close_mcp",

@@ -2,7 +2,7 @@
 //! dispatcher for Anakot Studio.
 
 use crate::renderer::StudioRenderer;
-use crate::state::EditorState;
+use crate::state::{CursorKind, EditorState};
 use crate::ui_updater::UpdaterUiPhase;
 use anakot_core::{CollisionMode, RationalTime, RippleTrimSide, TimelineTool};
 use anakot_gpu::{GpuContext, SurfaceState};
@@ -14,7 +14,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowAttributes, WindowId};
+use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
 struct WindowGpu {
     window: Arc<Window>,
@@ -30,6 +30,8 @@ pub struct AnakotApp {
     gpu: Option<WindowGpu>,
     last_frame: Instant,
     initial_size: (u32, u32),
+    last_cursor: CursorKind,
+    last_title: String,
 }
 
 impl AnakotApp {
@@ -40,6 +42,8 @@ impl AnakotApp {
             gpu: None,
             last_frame: Instant::now(),
             initial_size: (width, height),
+            last_cursor: CursorKind::Default,
+            last_title: String::new(),
         }
     }
 
@@ -61,7 +65,46 @@ impl AnakotApp {
 /// Dispatch global studio keyboard shortcuts when no text field has focus.
 pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut InputState) {
     if state.welcome_active {
-        input.keys_pressed.clear();
+        if input.focused_field.is_some() {
+            return;
+        }
+        let mods = input.modifiers;
+        let keys = std::mem::take(&mut input.keys_pressed);
+        for key in keys {
+            match key {
+                KeyAction::Escape => {
+                    state.hub.new_modal.open = false;
+                    state.hub.open_path_modal_open = false;
+                    state.hub.overflow_entry_id = None;
+                    state.hub.overflow_anchor = None;
+                    state.hub.renaming_entry_id = None;
+                    state.show_settings_modal = false;
+                    state.show_mcp_modal = false;
+                    if state.updater.modal_open {
+                        state.updater.dismiss_later();
+                    }
+                }
+                KeyAction::Character(ref ch) if mods.primary() => {
+                    let modal_open = state.hub.new_modal.open
+                        || state.hub.open_path_modal_open
+                        || state.show_settings_modal
+                        || state.show_mcp_modal
+                        || state.updater.modal_open;
+                    if !modal_open {
+                        match ch.to_ascii_lowercase().as_str() {
+                            "n" => state.open_new_project_modal(),
+                            "o" => state.open_file_dialog(
+                                crate::state::FileDialogTarget::OpenWelcomeProject,
+                            ),
+                            "f" => input.focus("hub:search"),
+                            "," => state.open_settings(),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         return;
     }
     if input.focused_field.is_some() {
@@ -91,6 +134,8 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
                 state.show_settings_modal = false;
                 state.show_mcp_modal = false;
                 state.show_header_menu = false;
+                state.show_workspace_menu = false;
+                state.track_add_menu = None;
                 state.show_add_modifier_menu = false;
                 state.open_transition_picker = None;
                 state.show_blend_menu = false;
@@ -101,7 +146,7 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
                 state.show_fps_dropdown = false;
                 state.select_object_mode = false;
                 if state.layout_cfg.fullscreen_preview {
-                    state.layout_cfg.fullscreen_preview = false;
+                    state.toggle_preview_workspace();
                 }
             }
             KeyAction::Space => {
@@ -125,13 +170,13 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
                 if mods.primary() {
                     match lower.as_str() {
                         "1" => {
-                            state.layout_cfg.show_inspector = !state.layout_cfg.show_inspector;
+                            state.toggle_inspector_pane();
                         }
                         "2" => {
-                            state.layout_cfg.show_timeline = !state.layout_cfg.show_timeline;
+                            state.toggle_timeline_pane();
                         }
                         "3" => {
-                            state.layout_cfg.show_ai_panel = !state.layout_cfg.show_ai_panel;
+                            state.toggle_ai_pane();
                         }
                         "e" => {
                             state.show_export_modal = !state.show_export_modal;
@@ -199,8 +244,7 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
                         "q" => state.ripple_trim_selected(RippleTrimSide::Start),
                         "w" => state.ripple_trim_selected(RippleTrimSide::End),
                         "f" => {
-                            state.layout_cfg.fullscreen_preview =
-                                !state.layout_cfg.fullscreen_preview;
+                            state.toggle_preview_workspace();
                         }
                         "r" => {
                             state.show_ruler = !state.show_ruler;
@@ -419,6 +463,7 @@ impl ApplicationHandler for AnakotApp {
                                 .texture
                                 .create_view(&wgpu::TextureViewDescriptor::default());
                             let was_welcome = self.state.welcome_active;
+                            let prev_layout_cfg = self.state.layout_cfg;
                             gpu.renderer.render_frame(
                                 &gpu.ctx,
                                 &view,
@@ -429,7 +474,27 @@ impl ApplicationHandler for AnakotApp {
                                 sf,
                             );
                             frame.present();
-                            if was_welcome != self.state.welcome_active {
+                            if self.state.cursor_kind != self.last_cursor {
+                                self.last_cursor = self.state.cursor_kind;
+                                let icon = match self.last_cursor {
+                                    CursorKind::Default => CursorIcon::Default,
+                                    CursorKind::ColResize => CursorIcon::ColResize,
+                                    CursorKind::RowResize => CursorIcon::RowResize,
+                                };
+                                gpu.window.set_cursor(icon);
+                            }
+                            let desired_title = if self.state.welcome_active {
+                                "Anakot Studio — Projects".to_string()
+                            } else {
+                                format!("Anakot Studio — {}", self.state.manifest.name)
+                            };
+                            if desired_title != self.last_title {
+                                self.last_title = desired_title.clone();
+                                gpu.window.set_title(&desired_title);
+                            }
+                            if was_welcome != self.state.welcome_active
+                                || prev_layout_cfg != self.state.layout_cfg
+                            {
                                 gpu.window.request_redraw();
                             }
                         }

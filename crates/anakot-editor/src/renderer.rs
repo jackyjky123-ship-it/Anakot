@@ -2,10 +2,10 @@
 //! `StageCompositor`, `WaveformRenderer`, `TextRenderer`, split-pane resizers,
 //! modals (Export / Shortcuts), and headless `--snapshot <out.png>` PNG capture.
 
-use crate::state::{ActiveDrag, EditorState, StageMediaStatus};
+use crate::state::{ActiveDrag, AppMode, CursorKind, EditorState, StageMediaStatus};
 use crate::{
-    ui_chat, ui_header, ui_inspector, ui_mcp, ui_preview, ui_settings, ui_timeline, ui_updater,
-    ui_welcome,
+    ui_chat, ui_header, ui_hub, ui_inspector, ui_mcp, ui_preview, ui_settings, ui_timeline,
+    ui_updater,
 };
 use anakot_gpu::{
     GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer,
@@ -16,8 +16,10 @@ use anakot_ui::theme::{
     RADIUS_CONTROL, STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use anakot_ui::{
-    compute_studio_layout, draw_icon_button, draw_text_button, draw_text_input, ButtonTone, HitMap,
-    Icon, InputState, StudioLayout, TextAlign, TextRenderer, TextStyle,
+    ai_width_bounds, compute_studio_layout, draw_icon_button, draw_splitter, draw_text_button,
+    draw_text_input, inspector_width_bounds, timeline_height_bounds, ButtonTone, HitMap, Icon,
+    InputState, SplitterOrientation, StudioLayout, TextAlign, TextRenderer, TextStyle,
+    AI_COLLAPSE_THRESHOLD, INSPECTOR_COLLAPSE_THRESHOLD, TIMELINE_COLLAPSE_THRESHOLD,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,7 @@ const STAGE_MEDIA_TEX_KEY: &str = "__stage_media__";
 pub struct StudioRenderer {
     pub ui_base: UiBatchRenderer,
     pub ui_overlay: UiBatchRenderer,
+    pub ui_popover: UiBatchRenderer,
     pub compositor: StageCompositor,
     pub waveform: WaveformRenderer,
     pub text: TextRenderer,
@@ -36,6 +39,7 @@ pub struct StudioRenderer {
     uploaded_stage_media: HashMap<String, (PathBuf, u64)>,
     base_atlas_ver: u64,
     overlay_atlas_ver: u64,
+    popover_atlas_ver: u64,
     stage_target: OffscreenTarget,
 }
 
@@ -48,6 +52,7 @@ impl StudioRenderer {
         Self {
             ui_base: UiBatchRenderer::new(ctx, target_format),
             ui_overlay: UiBatchRenderer::new(ctx, target_format),
+            ui_popover: UiBatchRenderer::new(ctx, target_format),
             compositor,
             waveform: WaveformRenderer::new(ctx, target_format),
             text: TextRenderer::new(),
@@ -56,6 +61,7 @@ impl StudioRenderer {
             uploaded_stage_media: HashMap::new(),
             base_atlas_ver: 0,
             overlay_atlas_ver: 0,
+            popover_atlas_ver: 0,
             stage_target,
         }
     }
@@ -86,6 +92,7 @@ impl StudioRenderer {
         scale_factor: f32,
     ) -> StudioLayout {
         self.hits.clear();
+        state.cursor_kind = CursorKind::Default;
         let layout = compute_studio_layout(
             logical_w,
             logical_h,
@@ -103,6 +110,8 @@ impl StudioRenderer {
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.ui_overlay
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
+        self.ui_popover
+            .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
         self.waveform
             .begin_frame(logical_w, logical_h, scale_factor, state.time_sec);
 
@@ -113,90 +122,122 @@ impl StudioRenderer {
                 .register_rgba_image("anakot-brand-logo", w, h, rgba)
         });
 
-        // Welcome / Recent Projects launcher: full-window screen before Studio editor.
-        if state.welcome_active {
+        // Projects Hub dashboard: full-window startup screen before entering Studio.
+        if state.app_mode() == AppMode::Hub {
             let t = state.time_sec;
-            let welcome_modal =
-                state.updater.modal_open || state.show_settings_modal || state.show_mcp_modal;
-            let mut welcome_masked_input = input.clone();
-            if welcome_modal {
-                welcome_masked_input.mouse_pressed = false;
-                welcome_masked_input.mouse_down = false;
-                welcome_masked_input.right_pressed = false;
-                welcome_masked_input.double_clicked = false;
-                welcome_masked_input.wheel_delta = [0.0, 0.0];
-                welcome_masked_input.keys_pressed.clear();
+            let hub_modal = state.updater.modal_open
+                || state.show_settings_modal
+                || state.show_mcp_modal
+                || state.hub.new_modal.open
+                || state.hub.open_path_modal_open;
+            let mut hub_masked_input = input.clone();
+            if hub_modal {
+                hub_masked_input.mouse_pressed = false;
+                hub_masked_input.mouse_down = false;
+                hub_masked_input.right_pressed = false;
+                hub_masked_input.double_clicked = false;
+                hub_masked_input.wheel_delta = [0.0, 0.0];
+                hub_masked_input.keys_pressed.clear();
+            } else {
+                // Intercept per-row overflow popover BEFORE hub list receives clicks.
+                if ui_hub::render_hub_overflow_popover(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    input,
+                ) {
+                    input.mouse_pressed = false;
+                    input.mouse_down = false;
+                    input.wheel_delta = [0.0, 0.0];
+                }
             }
             {
-                let welcome_input: &mut InputState = if welcome_modal {
-                    &mut welcome_masked_input
+                let hub_input: &mut InputState = if hub_modal {
+                    &mut hub_masked_input
                 } else {
                     input
                 };
-                ui_welcome::render_welcome(
+                ui_hub::render_hub(
                     state,
                     layout.window,
                     &mut self.ui_base,
                     &mut self.text,
                     &mut self.hits,
-                    welcome_input,
+                    hub_input,
                     brand_logo_uv,
                     t,
                 );
             }
-            let mut fresh_welcome_modal_input = input.clone();
-            fresh_welcome_modal_input.mouse_pressed = false;
-            fresh_welcome_modal_input.mouse_down = false;
-            let welcome_modal_input: &InputState = if welcome_modal {
+            let mut fresh_hub_modal_input = input.clone();
+            fresh_hub_modal_input.mouse_pressed = false;
+            fresh_hub_modal_input.mouse_down = false;
+            let hub_modal_input: &InputState = if hub_modal {
                 input
             } else {
-                &fresh_welcome_modal_input
+                &fresh_hub_modal_input
             };
             if state.updater.modal_open {
-                let mut modal_input = (*welcome_modal_input).clone();
+                let mut modal_input = (*hub_modal_input).clone();
                 ui_updater::render_update_modal(
                     &mut state.updater,
                     layout.window,
-                    &mut self.ui_overlay,
+                    &mut self.ui_popover,
                     &mut self.text,
                     &mut self.hits,
                     &mut modal_input,
                 );
             } else if state.show_settings_modal {
-                let modal_input = (*welcome_modal_input).clone();
+                let modal_input = (*hub_modal_input).clone();
                 ui_settings::render_settings_modal(
                     state,
                     layout.window,
-                    &mut self.ui_overlay,
+                    &mut self.ui_popover,
                     &mut self.text,
                     &mut self.hits,
                     &modal_input,
                 );
             } else if state.show_mcp_modal {
-                let modal_input = (*welcome_modal_input).clone();
+                let modal_input = (*hub_modal_input).clone();
                 ui_mcp::render_mcp_modal(
                     state,
                     layout.window,
-                    &mut self.ui_overlay,
+                    &mut self.ui_popover,
                     &mut self.text,
                     &mut self.hits,
                     &modal_input,
                 );
+            } else if state.hub.new_modal.open || state.hub.open_path_modal_open {
+                let mut modal_input = (*hub_modal_input).clone();
+                ui_hub::render_hub_modals(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    &mut modal_input,
+                );
+                input.focused_field = modal_input.focused_field;
             }
             self.text
                 .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
             self.text
                 .sync_atlas(ctx, &mut self.ui_overlay, &mut self.overlay_atlas_ver);
-            state.last_draw_primitives =
-                self.ui_base.primitive_count() + self.ui_overlay.primitive_count();
+            self.text
+                .sync_atlas(ctx, &mut self.ui_popover, &mut self.popover_atlas_ver);
+            state.last_draw_primitives = self.ui_base.primitive_count()
+                + self.ui_overlay.primitive_count()
+                + self.ui_popover.primitive_count();
             let mut encoder = ctx
                 .device()
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("anakot-welcome-frame"),
+                    label: Some("anakot-hub-frame"),
                 });
             self.ui_base
                 .render(ctx, &mut encoder, target_view, Some(theme::clear_color()));
             self.ui_overlay.render(ctx, &mut encoder, target_view, None);
+            self.ui_popover.render(ctx, &mut encoder, target_view, None);
             ctx.queue().submit(Some(encoder.finish()));
             return layout;
         }
@@ -217,23 +258,44 @@ impl StudioRenderer {
             masked_input.wheel_delta = [0.0, 0.0];
             masked_input.keys_pressed.clear();
         } else {
-            // Render & handle any open floating dropdown/popover on `ui_overlay` BEFORE underlying
-            // panels so option selection & outside-click dismissal never click through.
+            // Render & handle any open floating dropdown/popover on `ui_popover` BEFORE underlying
+            // panels so option selection & outside-click dismissal never click through, while
+            // rendering on top of stage overlays, playheads, and splitters in the final pass.
             let mut popover_consumed = ui_header::render_header_menu_popover(
                 state,
                 layout.header,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 input,
             );
+            if !popover_consumed {
+                popover_consumed = ui_header::render_workspace_menu_popover(
+                    state,
+                    layout.header,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    input,
+                );
+            }
+            if !popover_consumed {
+                popover_consumed = ui_timeline::render_track_add_menu_popover(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    input,
+                );
+            }
             if !popover_consumed {
                 if let Some(insp_rect) = layout.inspector {
                     if ui_inspector::render_inspector_popovers(
                         state,
                         insp_rect,
                         layout.window,
-                        &mut self.ui_overlay,
+                        &mut self.ui_popover,
                         &mut self.text,
                         &mut self.hits,
                         input,
@@ -247,7 +309,7 @@ impl StudioRenderer {
                     if ui_chat::render_chat_dropdown_popovers(
                         state,
                         ai_rect,
-                        &mut self.ui_overlay,
+                        &mut self.ui_popover,
                         &mut self.text,
                         &mut self.hits,
                         input,
@@ -266,7 +328,11 @@ impl StudioRenderer {
         let panel_input: &mut InputState = if modal_open { &mut masked_input } else { input };
 
         // Handle split-pane resize drags cleanly before panels render.
-        handle_splitters(state, &layout, panel_input);
+        let splitter_consumed = handle_splitters(state, &layout, panel_input);
+        if splitter_consumed {
+            panel_input.mouse_pressed = false;
+            panel_input.double_clicked = false;
+        }
 
         // 1. Top 40px minimal header
         ui_header::render_header(
@@ -325,6 +391,9 @@ impl StudioRenderer {
             &mut self.hits,
             panel_input,
         );
+
+        // Draw subtle 1 px splitters with accent highlight on hover / active drag.
+        render_splitters(state, &layout, &mut self.ui_overlay, &mut self.hits, panel_input);
 
         // Collect ALL visible visual clips active at `playhead_sec` in ascending channel order
         // so live preview matches `pipe_export` 1:1 (Background, Color, Motion, Movie, Image, Shape, Paint).
@@ -466,7 +535,7 @@ impl StudioRenderer {
             ui_updater::render_update_modal(
                 &mut state.updater,
                 layout.window,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 modal_input,
@@ -475,7 +544,7 @@ impl StudioRenderer {
             render_export_modal(
                 state,
                 layout.window,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 modal_input,
@@ -484,7 +553,7 @@ impl StudioRenderer {
             render_shortcuts_modal(
                 state,
                 layout.window,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 modal_input,
@@ -493,7 +562,7 @@ impl StudioRenderer {
             ui_settings::render_settings_modal(
                 state,
                 layout.window,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 modal_input,
@@ -502,7 +571,7 @@ impl StudioRenderer {
             ui_mcp::render_mcp_modal(
                 state,
                 layout.window,
-                &mut self.ui_overlay,
+                &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
                 modal_input,
@@ -522,11 +591,13 @@ impl StudioRenderer {
             finalize_drag(state);
         }
 
-        // Sync glyph atlas to both base and overlay renderers if new glyphs rasterized.
+        // Sync glyph atlas to base, overlay, and topmost popover renderers if new glyphs rasterized.
         self.text
             .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
         self.text
             .sync_atlas(ctx, &mut self.ui_overlay, &mut self.overlay_atlas_ver);
+        self.text
+            .sync_atlas(ctx, &mut self.ui_popover, &mut self.popover_atlas_ver);
 
         // Resize offscreen stage target if viewport grew significantly.
         let desired_sw = ((layout.preview_stage.w * scale_factor).round() as u32).clamp(160, 1920);
@@ -536,8 +607,9 @@ impl StudioRenderer {
         }
 
         // Record UI primitive telemetry for the Inspector Performance tab.
-        state.last_draw_primitives =
-            self.ui_base.primitive_count() + self.ui_overlay.primitive_count();
+        state.last_draw_primitives = self.ui_base.primitive_count()
+            + self.ui_overlay.primitive_count()
+            + self.ui_popover.primitive_count();
 
         // Single command encoder for the entire frame (zero CPU readback!).
         let mut encoder = ctx
@@ -790,8 +862,11 @@ impl StudioRenderer {
             8.0,
         );
 
-        // Pass E: Crisp cosmic-text stage overlays, guides, playhead, snap guides, popovers & modals
+        // Pass E: Crisp cosmic-text stage overlays, guides, playhead, snap guides & splitters
         self.ui_overlay.render(ctx, &mut encoder, target_view, None);
+
+        // Pass F: Topmost opaque floating popovers & modals (always above playhead & splitters)
+        self.ui_popover.render(ctx, &mut encoder, target_view, None);
 
         ctx.queue().submit(Some(encoder.finish()));
 
@@ -835,53 +910,179 @@ impl StudioRenderer {
     }
 }
 
-fn handle_splitters(state: &mut EditorState, layout: &StudioLayout, input: &InputState) {
+fn handle_splitters(state: &mut EditorState, layout: &StudioLayout, input: &InputState) -> bool {
+    let left_hov = layout
+        .left_splitter
+        .is_some_and(|r| r.contains(input.mouse_pos[0], input.mouse_pos[1]));
+    let right_hov = layout
+        .right_splitter
+        .is_some_and(|r| r.contains(input.mouse_pos[0], input.mouse_pos[1]));
+    let tl_hov = layout
+        .timeline_splitter
+        .is_some_and(|r| r.contains(input.mouse_pos[0], input.mouse_pos[1]));
+
+    let dragging_v = matches!(
+        state.active_drag,
+        Some(ActiveDrag::ResizeLeftPane { .. } | ActiveDrag::ResizeRightPane { .. })
+    );
+    let dragging_h = matches!(state.active_drag, Some(ActiveDrag::ResizeTimeline { .. }));
+
+    if dragging_v || left_hov || right_hov {
+        state.cursor_kind = CursorKind::ColResize;
+    } else if dragging_h || tl_hov {
+        state.cursor_kind = CursorKind::RowResize;
+    }
+
+    // Double-click resets the hovered splitter to the current preset's default dimension.
+    if input.double_clicked {
+        if left_hov {
+            state.active_drag = None;
+            state.reset_inspector_width();
+            state.show_toast("Reset left panel width");
+            return true;
+        }
+        if right_hov {
+            state.active_drag = None;
+            state.reset_ai_width();
+            state.show_toast("Reset AI panel width");
+            return true;
+        }
+        if tl_hov {
+            state.active_drag = None;
+            state.reset_timeline_height();
+            state.show_toast("Reset timeline height");
+            return true;
+        }
+    }
+
+    let mut consumed = false;
     if state.active_drag.is_none() && input.mouse_pressed {
-        if let Some(r) = layout.left_splitter {
-            if r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-                state.active_drag = Some(ActiveDrag::ResizeLeftPane {
-                    start_x: input.mouse_pos[0],
-                    initial_w: state.layout_cfg.inspector_width,
-                });
-                return;
-            }
-        }
-        if let Some(r) = layout.right_splitter {
-            if r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-                state.active_drag = Some(ActiveDrag::ResizeRightPane {
-                    start_x: input.mouse_pos[0],
-                    initial_w: state.layout_cfg.ai_panel_width,
-                });
-                return;
-            }
-        }
-        if let Some(r) = layout.timeline_splitter {
-            if r.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-                state.active_drag = Some(ActiveDrag::ResizeTimeline {
-                    start_y: input.mouse_pos[1],
-                    initial_h: state.layout_cfg.timeline_height,
-                });
-                return;
-            }
+        if left_hov {
+            state.active_drag = Some(ActiveDrag::ResizeLeftPane {
+                start_x: input.mouse_pos[0],
+                initial_w: layout
+                    .inspector
+                    .map(|r| r.w)
+                    .unwrap_or(state.layout_cfg.inspector_width),
+            });
+            consumed = true;
+        } else if right_hov {
+            state.active_drag = Some(ActiveDrag::ResizeRightPane {
+                start_x: input.mouse_pos[0],
+                initial_w: layout
+                    .ai_panel
+                    .map(|r| r.w)
+                    .unwrap_or(state.layout_cfg.ai_panel_width),
+            });
+            consumed = true;
+        } else if tl_hov {
+            state.active_drag = Some(ActiveDrag::ResizeTimeline {
+                start_y: input.mouse_pos[1],
+                initial_h: layout
+                    .timeline
+                    .map(|r| r.h)
+                    .unwrap_or(state.layout_cfg.timeline_height),
+            });
+            consumed = true;
         }
     }
 
     if input.mouse_down {
+        let win_w = layout.window.w;
+        let win_h = layout.window.h;
+        let active_ai_w = layout.ai_panel.map(|r| r.w).unwrap_or(0.0);
+        let active_insp_w = layout.inspector.map(|r| r.w).unwrap_or(0.0);
+
         match state.active_drag {
             Some(ActiveDrag::ResizeLeftPane { start_x, initial_w }) => {
-                state.layout_cfg.inspector_width =
-                    (initial_w + (input.mouse_pos[0] - start_x)).clamp(210.0, 420.0);
+                let raw_w = initial_w + (input.mouse_pos[0] - start_x);
+                if raw_w < INSPECTOR_COLLAPSE_THRESHOLD {
+                    // Explicit reversible collapse: remember last open width so restoring feels natural.
+                    state.layout_cfg.inspector_width = initial_w;
+                    state.layout_cfg.show_inspector = false;
+                    state.active_drag = None;
+                    state.persist_workspace_preferences();
+                    state.show_toast("Inspector collapsed (Ctrl+1 to restore)");
+                } else {
+                    let (min_w, max_w) = inspector_width_bounds(win_w, active_ai_w);
+                    state.layout_cfg.inspector_width = raw_w.clamp(min_w, max_w);
+                }
             }
             Some(ActiveDrag::ResizeRightPane { start_x, initial_w }) => {
-                state.layout_cfg.ai_panel_width =
-                    (initial_w - (input.mouse_pos[0] - start_x)).clamp(260.0, 480.0);
+                let raw_w = initial_w - (input.mouse_pos[0] - start_x);
+                if raw_w < AI_COLLAPSE_THRESHOLD {
+                    state.layout_cfg.ai_panel_width = initial_w;
+                    state.layout_cfg.show_ai_panel = false;
+                    state.active_drag = None;
+                    state.persist_workspace_preferences();
+                    state.show_toast("AI panel collapsed (Ctrl+3 to restore)");
+                } else {
+                    let (min_w, max_w) = ai_width_bounds(win_w, active_insp_w);
+                    state.layout_cfg.ai_panel_width = raw_w.clamp(min_w, max_w);
+                }
             }
             Some(ActiveDrag::ResizeTimeline { start_y, initial_h }) => {
-                state.layout_cfg.timeline_height =
-                    (initial_h - (input.mouse_pos[1] - start_y)).clamp(160.0, 460.0);
+                let raw_h = initial_h - (input.mouse_pos[1] - start_y);
+                if raw_h < TIMELINE_COLLAPSE_THRESHOLD {
+                    state.layout_cfg.timeline_height = initial_h;
+                    state.layout_cfg.show_timeline = false;
+                    state.active_drag = None;
+                    state.persist_workspace_preferences();
+                    state.show_toast("Timeline collapsed (Ctrl+2 to restore)");
+                } else {
+                    let (min_h, max_h) = timeline_height_bounds(win_h);
+                    state.layout_cfg.timeline_height = raw_h.clamp(min_h, max_h);
+                }
             }
             _ => {}
         }
+    }
+
+    consumed
+}
+
+fn render_splitters(
+    state: &EditorState,
+    layout: &StudioLayout,
+    overlay: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+) {
+    if let Some(r) = layout.left_splitter {
+        draw_splitter(
+            overlay,
+            hits,
+            input,
+            "splitter:left",
+            r,
+            SplitterOrientation::Vertical,
+            matches!(state.active_drag, Some(ActiveDrag::ResizeLeftPane { .. })),
+            25,
+        );
+    }
+    if let Some(r) = layout.right_splitter {
+        draw_splitter(
+            overlay,
+            hits,
+            input,
+            "splitter:right",
+            r,
+            SplitterOrientation::Vertical,
+            matches!(state.active_drag, Some(ActiveDrag::ResizeRightPane { .. })),
+            25,
+        );
+    }
+    if let Some(r) = layout.timeline_splitter {
+        draw_splitter(
+            overlay,
+            hits,
+            input,
+            "splitter:timeline",
+            r,
+            SplitterOrientation::Horizontal,
+            matches!(state.active_drag, Some(ActiveDrag::ResizeTimeline { .. })),
+            25,
+        );
     }
 }
 
@@ -893,6 +1094,11 @@ fn finalize_drag(state: &mut EditorState) {
     state.marquee_rect = None;
 
     match drag {
+        ActiveDrag::ResizeLeftPane { .. }
+        | ActiveDrag::ResizeRightPane { .. }
+        | ActiveDrag::ResizeTimeline { .. } => {
+            state.persist_workspace_preferences();
+        }
         ActiveDrag::MoveClips { initial_manifest, .. }
         | ActiveDrag::MoveStageClip { initial_manifest, .. }
         | ActiveDrag::TrimClip { initial_manifest, .. }

@@ -207,15 +207,37 @@ fn validate_manifest(manifest: &ProjectManifest) -> Result<(), WorkspaceError> {
     Ok(())
 }
 
-/// Create a new project folder, scaffolding assets, motion, `project.json`, and `AGENT_GUIDE.md`.
+/// Create a new project folder with default 1920x1080 @ 30fps settings.
 pub fn create_project(
     root_dir: impl AsRef<Path>,
     name: &str,
+) -> Result<ProjectManifest, WorkspaceError> {
+    create_project_with_settings(root_dir, name, 1920, 1080, 30.0)
+}
+
+/// Create a new project folder with explicit canvas dimensions and frame rate,
+/// scaffolding assets, motion, `project.json`, and `AGENT_GUIDE.md`.
+pub fn create_project_with_settings(
+    root_dir: impl AsRef<Path>,
+    name: &str,
+    width: u32,
+    height: u32,
+    fps: f64,
 ) -> Result<ProjectManifest, WorkspaceError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(WorkspaceError::InvalidName(
             "project name cannot be empty".to_string(),
+        ));
+    }
+    if width == 0 || height == 0 {
+        return Err(WorkspaceError::InvalidProject(
+            "canvas dimensions must be positive".to_string(),
+        ));
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err(WorkspaceError::InvalidProject(
+            "fps must be positive".to_string(),
         ));
     }
     let root = prepare_root(root_dir.as_ref())?;
@@ -234,9 +256,9 @@ pub fn create_project(
         id: format!("proj_{}", uuid::Uuid::new_v4().simple()),
         name: name.to_string(),
         root_dir: root.to_string_lossy().into_owned(),
-        width: 1920,
-        height: 1080,
-        fps: 30.0,
+        width,
+        height,
+        fps,
         tracks: default_tracks(),
         clips: Vec::new(),
         templates: Vec::new(),

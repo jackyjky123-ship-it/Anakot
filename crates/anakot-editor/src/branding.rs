@@ -94,11 +94,22 @@ mod tests {
         let (w, h, rgba) = logo_rgba().expect("embedded logo PNG should decode");
         assert_eq!((w, h), (256, 256));
         assert_eq!(rgba.len(), 256 * 256 * 4);
-        // Center of the supplied logo is the lavender/periwinkle play mark.
-        let center = ((128 * 256 + 128) * 4) as usize;
-        assert!(rgba[center + 2] > rgba[center], "expected cool purple/blue center");
-        // Outer background is Catppuccin Mocha base (#1e1e2e).
-        assert_eq!(&rgba[0..3], &[0x1e, 0x1e, 0x2e]);
+        let px = |x: usize, y: usize| {
+            let i = (y * 256 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        // Outer rounded-squircle corner is transparent.
+        assert_eq!(px(0, 0)[3], 0, "expected transparent rounded corner");
+        // Badge interior is dark Catppuccin Mocha navy (~#1e1e2d).
+        let bg = px(20, 128);
+        assert_eq!(bg[3], 255);
+        assert!(bg[0] < 45 && bg[1] < 45 && bg[2] < 60, "expected dark navy badge interior, got {bg:?}");
+        // Upper ribbon carries Anakot mauve (~#cca5f7).
+        let mauve = px(90, 70);
+        assert!(mauve[0] > 180 && mauve[2] > 220 && mauve[3] == 255, "expected mauve ribbon, got {mauve:?}");
+        // Lower-right play tip carries Anakot sky-cyan (~#89dae9).
+        let sky = px(190, 145);
+        assert!(sky[1] > 190 && sky[2] > 210 && sky[3] == 255, "expected sky-cyan tip, got {sky:?}");
     }
 
     #[test]

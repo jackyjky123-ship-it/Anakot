@@ -17,9 +17,11 @@ mod state;
 mod ui_background;
 mod ui_chat;
 mod ui_header;
+mod ui_hub;
 mod ui_inspector;
 mod ui_mcp;
 mod ui_paint;
+mod ui_preferences;
 mod ui_preview;
 mod ui_properties;
 mod ui_settings;
@@ -27,7 +29,6 @@ mod ui_shape;
 mod ui_text_edit;
 mod ui_timeline;
 mod ui_updater;
-mod ui_welcome;
 mod welcome;
 
 use crate::app::AnakotApp;
@@ -40,6 +41,7 @@ struct CliArgs {
     snapshot: Option<PathBuf>,
     width: u32,
     height: u32,
+    workspace: Option<anakot_ui::WorkspacePreset>,
     demo_ai_streaming: bool,
     demo_update_modal: bool,
     demo_modifiers: bool,
@@ -48,6 +50,11 @@ struct CliArgs {
     demo_mcp: bool,
     demo_shortcuts: bool,
     welcome: bool,
+    demo_hub_new_modal: bool,
+    demo_hub_missing: bool,
+    demo_hub_empty: bool,
+    demo_hub_overflow: bool,
+    demo_add_menu: bool,
 }
 
 /// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
@@ -80,6 +87,7 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         snapshot: None,
         width: 1440,
         height: 900,
+        workspace: None,
         demo_ai_streaming: false,
         demo_update_modal: false,
         demo_modifiers: false,
@@ -88,6 +96,11 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_mcp: false,
         demo_shortcuts: false,
         welcome: false,
+        demo_hub_new_modal: false,
+        demo_hub_missing: false,
+        demo_hub_empty: false,
+        demo_hub_overflow: false,
+        demo_add_menu: false,
     };
 
     while let Some(arg) = args.next() {
@@ -112,6 +125,12 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
                     cli.height = h.clamp(420, 2160);
                 }
             }
+            "--workspace" => {
+                if let Some(w) = args.next().and_then(|s| anakot_ui::WorkspacePreset::from_cli_str(s))
+                {
+                    cli.workspace = Some(w);
+                }
+            }
             "--demo-ai-streaming" => {
                 cli.demo_ai_streaming = true;
             }
@@ -133,16 +152,35 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-shortcuts" => {
                 cli.demo_shortcuts = true;
             }
-            "--welcome" => {
+            "--welcome" | "--hub" => {
                 cli.welcome = true;
+            }
+            "--demo-hub-new-modal" => {
+                cli.welcome = true;
+                cli.demo_hub_new_modal = true;
+            }
+            "--demo-hub-missing" => {
+                cli.welcome = true;
+                cli.demo_hub_missing = true;
+            }
+            "--demo-hub-empty" => {
+                cli.welcome = true;
+                cli.demo_hub_empty = true;
+            }
+            "--demo-hub-overflow" => {
+                cli.welcome = true;
+                cli.demo_hub_overflow = true;
+            }
+            "--demo-add-menu" => {
+                cli.demo_add_menu = true;
             }
             "--help" | "-h" => {
                 println!(
                     "Anakot Studio — Pure-Rust wgpu + Slang NLE & Real-Time AI Co-Editor\n\
                      \n\
                      USAGE:\n\
-                       anakot [--project <dir>] [--welcome] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--welcome] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp] [--demo-shortcuts]\n\
+                       anakot [--project <dir>] [--welcome] [--workspace <edit|effects|ai|preview>] [--width 1440] [--height 900]\n\
+                       anakot --snapshot <out.png> [--welcome] [--workspace <edit|effects|ai|preview>] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp] [--demo-shortcuts]\n\
                        anakot --mcp [--project <dir>]\n\
                        anakot --mcp-install <antigravity|claude|codex|opencode|all>\n\
                        anakot --mcp-status\n\
@@ -210,7 +248,14 @@ fn main() {
         }
     };
 
+    if let Some(preset) = cli.workspace {
+        state.select_workspace_preset(preset);
+    }
+
     if cli.demo_ai_streaming {
+        if cli.workspace.is_none() {
+            state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
+        }
         state.chat.seed_demo_streaming_state();
         state.ai_pulse_clips.insert("clip-scene-2".into(), 0.9);
     }
@@ -246,6 +291,50 @@ fn main() {
 
     if cli.demo_shortcuts {
         state.open_shortcuts_modal();
+    }
+
+    if cli.demo_hub_empty {
+        state.hub.catalog.entries.clear();
+        state.welcome_recent.clear();
+        state.hub.filter = state::HubFilter::Local;
+    }
+
+    if cli.demo_hub_missing {
+        state.hub.catalog.entries = vec![
+            anakot_project::ProjectCatalogEntry {
+                id: "cat_demo_missing".into(),
+                name: "Archived Documentary Cut".into(),
+                path: PathBuf::from("/tmp/anakot-nonexistent-missing-folder"),
+                created_at: "2026-12-20T10:00:00Z".into(),
+                last_opened_at: "2026-12-29T18:00:00Z".into(),
+            },
+        ];
+        state.hub.filter = state::HubFilter::All;
+    }
+
+    if cli.demo_hub_overflow {
+        if state.hub.catalog.entries.is_empty() {
+            state.hub.catalog.entries.push(anakot_project::ProjectCatalogEntry {
+                id: "cat_demo_ovf".into(),
+                name: "Product Launch Trailer".into(),
+                path: std::env::temp_dir(),
+                created_at: "2026-12-20T10:00:00Z".into(),
+                last_opened_at: "2026-12-30T08:00:00Z".into(),
+            });
+        }
+        state.hub.overflow_entry_id = Some(state.hub.catalog.entries[0].id.clone());
+        state.hub.overflow_anchor = Some(anakot_gpu::UiRect::new(1050.0, 96.0, 28.0, 28.0));
+    }
+
+    if cli.demo_hub_new_modal {
+        state.open_new_project_modal();
+    }
+
+    if cli.demo_add_menu {
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: anakot_gpu::UiRect::new(112.0, 682.0, 21.0, 21.0),
+        });
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -285,6 +374,7 @@ mod tests {
         let target = ctx.create_offscreen_target(1440, 900);
         let mut renderer = StudioRenderer::new(&ctx, target.format);
         let mut state = EditorState::new_demo(false);
+        state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
         state.chat.seed_demo_streaming_state();
         let mut input = InputState::new();
 
@@ -472,6 +562,7 @@ mod tests {
         );
 
         // 3. Clicking outside an open dropdown dismisses it cleanly.
+        state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
         state.chat.show_provider_menu = true;
         let mut outside = InputState::new();
         outside.mouse_pos = [20.0, 20.0];
@@ -830,10 +921,18 @@ mod tests {
         );
 
         let title_r = renderer_c.hits.rect_of("header:title").unwrap();
-        let ai_status_r = renderer_c.hits.rect_of("header:ai_status").unwrap();
+        let ws_r = renderer_c.hits.rect_of("header:workspace_menu").unwrap();
         assert!(
-            title_r.x + title_r.w <= ai_status_r.x + 1.0,
-            "header title must not overlap AI status pill at 960x600"
+            title_r.x + title_r.w <= ws_r.x + 1.0,
+            "header title must not overlap workspace menu at 960x600"
+        );
+        assert!(
+            renderer_c.hits.rect_of("header:ai_status").is_none(),
+            "AI status pill should be removed from header"
+        );
+        assert!(
+            renderer_c.hits.rect_of("header:save_status").is_none(),
+            "Demo/Saved status chip should be removed from header"
         );
         if let Some(badge_r) = renderer_c.hits.rect_of("header:update_badge") {
             assert!(
@@ -1014,9 +1113,18 @@ mod tests {
         state.seed_demo_modifiers();
         state.playhead_sec = 1.0;
 
-        // Warm-up to get Opacity stopwatch & slider rects.
+        // Warm-up to get Opacity stopwatch & slider rects, scrolling Compositing into view.
         let mut inp = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+        let layout = renderer.render_frame(&ctx, &target.view, &mut state, &mut inp, 1440.0, 900.0, 1.0);
+        let insp_r = layout.inspector.unwrap();
+        let kf_op0 = renderer
+            .hits
+            .rect_of("inspector:stopwatch:transform.opacity")
+            .unwrap();
+        if kf_op0.y + kf_op0.h > insp_r.y + insp_r.h - 40.0 {
+            state.inspector_scroll_y = (kf_op0.y - insp_r.y - 180.0).max(0.0);
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        }
         let kf_op = renderer
             .hits
             .rect_of("inspector:stopwatch:transform.opacity")
@@ -1135,15 +1243,21 @@ mod tests {
 
         // [MEDIUM-1] Toggling modifier #0 while scrolled down must NOT truncate inspector_content_h or jump scroll.
         let mut warm = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let layout = renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let insp_r = layout.inspector.unwrap();
         let full_h = state.inspector_content_h;
-        state.inspector_scroll_y = 260.0;
-        let mut warm2 = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm2, 1440.0, 900.0, 1.0);
-
         let mod0_id = state.primary_selected_clip().unwrap().visual_modifiers[0]
             .id
             .clone();
+        // Scroll down so modifier #0's enable button lands squarely inside the visible viewport.
+        let en0_initial = renderer
+            .hits
+            .rect_of(&format!("inspector:vmod_en:{mod0_id}"))
+            .expect("expected initial vmod_en rect");
+        state.inspector_scroll_y = (en0_initial.y - insp_r.y - 240.0).max(0.0);
+        let mut warm2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm2, 1440.0, 900.0, 1.0);
+        let actual_scroll = state.inspector_scroll_y;
         let en0 = renderer
             .hits
             .rect_of(&format!("inspector:vmod_en:{mod0_id}"))
@@ -1162,7 +1276,7 @@ mod tests {
             state.inspector_content_h,
             full_h
         );
-        assert!((state.inspector_scroll_y - 260.0).abs() < 1.0);
+        assert!((state.inspector_scroll_y - actual_scroll).abs() < 1.0);
 
         // [MEDIUM-2] Updater startup_check_pending keeps is_busy() true until CheckFinished is drained.
         let tmp = tempfile::tempdir().unwrap();
@@ -1245,7 +1359,15 @@ mod tests {
 
         // 1. Initially Stopwatch is OFF: `< ◆ >` nav controls are hidden.
         let mut warm = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        let insp_r = layout.inspector.unwrap();
+        let init_sl = renderer.hits.rect_of("inspector:slider:Opacity").unwrap();
+        if init_sl.y + init_sl.h > insp_r.y + insp_r.h - 24.0 {
+            state.inspector_scroll_y =
+                (init_sl.y + init_sl.h - (insp_r.y + insp_r.h - 60.0)).max(0.0);
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
+        }
         let sw_r = renderer
             .hits
             .rect_of("inspector:stopwatch:transform.opacity")
@@ -1474,15 +1596,21 @@ mod tests {
 
         let name_r = renderer.hits.rect_of("track:select:track-v2").unwrap();
         let vis_r = renderer.hits.rect_of("track:vis:track-v2").unwrap();
-        let lock_r = renderer.hits.rect_of("track:lock:track-v2").unwrap();
         let add_r = renderer.hits.rect_of("track:add:track-v2").unwrap();
+        let kind_r = renderer.hits.rect_of("track:kind_action:track-v2").unwrap();
         assert!(name_r.x + name_r.w <= vis_r.x + 0.5);
-        assert!(vis_r.x + vis_r.w <= lock_r.x + 0.5);
-        assert!(lock_r.x + lock_r.w <= add_r.x + 0.5);
+        assert!(vis_r.x + vis_r.w <= add_r.x + 0.5);
+        assert!(add_r.x + add_r.w <= kind_r.x + 0.5);
 
-        // 3. Track Lock blocks Cut tool edits, unlocking allows Cut split cleanly.
+        // 3. Track Lock (via `+` menu -> Lock Track) blocks Cut tool edits; unlocking allows Cut split cleanly.
+        let mut open_add = InputState::new();
+        open_add.mouse_pos = [add_r.x + 10.0, add_r.y + 10.0];
+        open_add.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut open_add, 960.0, 600.0, 1.0);
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut InputState::new(), 960.0, 600.0, 1.0);
+        let lock_row = renderer.hits.rect_of("timeline:add_menu:lock_track").unwrap();
         let mut click_lock = InputState::new();
-        click_lock.mouse_pos = [lock_r.x + 10.0, lock_r.y + 10.0];
+        click_lock.mouse_pos = [lock_row.x + 16.0, lock_row.y + 12.0];
         click_lock.on_left_press();
         renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut click_lock, 960.0, 600.0, 1.0);
         assert!(st_c.manifest.tracks.iter().find(|t| t.id == "track-v2").unwrap().locked);
@@ -1496,9 +1624,15 @@ mod tests {
         renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut try_cut, 960.0, 600.0, 1.0);
         assert_eq!(st_c.manifest.clips.len(), clips_before, "locked track must block Cut tool");
 
-        // Unlock & Cut succeeds!
+        // Unlock via `+` menu & Cut succeeds!
+        let mut open_add2 = InputState::new();
+        open_add2.mouse_pos = [add_r.x + 10.0, add_r.y + 10.0];
+        open_add2.on_left_press();
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut open_add2, 960.0, 600.0, 1.0);
+        renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut InputState::new(), 960.0, 600.0, 1.0);
+        let unlock_row = renderer.hits.rect_of("timeline:add_menu:lock_track").unwrap();
         let mut unlock_click = InputState::new();
-        unlock_click.mouse_pos = [lock_r.x + 10.0, lock_r.y + 10.0];
+        unlock_click.mouse_pos = [unlock_row.x + 16.0, unlock_row.y + 12.0];
         unlock_click.on_left_press();
         renderer.render_frame(&ctx, &compact.view, &mut st_c, &mut unlock_click, 960.0, 600.0, 1.0);
         let mut cut_now = InputState::new();
@@ -1574,6 +1708,17 @@ mod tests {
         release.mouse_pos = [cx + 5.0, cy + 5.0];
         release.on_left_release();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut release, 1440.0, 900.0, 1.0);
+        // Selecting a stage object auto-reveals the AI panel; render the follow-up frame.
+        assert!(state.layout_cfg.show_ai_panel);
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut InputState::new(),
+            1440.0,
+            900.0,
+            1.0,
+        );
 
         let sel = state
             .stage_selected_object
@@ -1705,7 +1850,7 @@ mod tests {
         );
         assert_eq!(persisted[0].name, "Existing Project");
 
-        // Re-open welcome and click New Project: creates a fresh project folder and enters Studio.
+        // Re-open hub and click New Project: opens New Project modal, then Create enters Studio.
         state.welcome_active = true;
         renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
         let new_r = renderer.hits.rect_of("welcome:new_project").unwrap();
@@ -1721,7 +1866,25 @@ mod tests {
             900.0,
             1.0,
         );
-        assert!(!state.welcome_active, "New Project must enter Studio");
+        assert!(state.hub.new_modal.open, "New Project must open creation modal");
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+        let create_r = renderer
+            .hits
+            .rect_of("hub:new_modal:create")
+            .expect("New Project modal must expose Create Project button");
+        let mut click_create = InputState::new();
+        click_create.mouse_pos = [create_r.x + create_r.w * 0.5, create_r.y + create_r.h * 0.5];
+        click_create.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_create,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        assert!(!state.welcome_active, "Create Project must enter Studio");
         let root = state.project_root.clone().expect("new project root");
         assert!(root.join("project.json").is_file());
         assert!(root.starts_with(projects_dir.canonicalize().unwrap_or(projects_dir.clone())));
@@ -1893,10 +2056,9 @@ mod tests {
 
         for key in [
             "preview:ruler",
-            "track:add_text:track-v2",
-            "track:add_shape:track-v2",
-            "track:add_paint:track-v2",
-            "track:add_background:track-v2",
+            "track:vis:track-v2",
+            "track:add:track-v2",
+            "track:kind_action:track-v2",
             "inspector:compositing_toggle",
             "inspector:transform_toggle",
             "inspector:transitions_toggle",
@@ -1947,8 +2109,7 @@ mod tests {
         renderer.render_frame(&ctx, &target.view, &mut state, &mut m_drag, 1440.0, 900.0, 1.0);
         assert!(state.ruler_measure.is_some());
 
-        // Quick-add Background and Text Layer directly from Video track header icons at free playhead slots.
-        let bg_btn = renderer.hits.rect_of("track:add_background:track-v2").unwrap();
+        // Add Background and Text Layer at free playhead slots (via core helper & `+` menu).
         let mut m_rel = InputState::new();
         m_rel.mouse_pos = m_drag.mouse_pos;
         m_rel.on_left_release();
@@ -1956,20 +2117,23 @@ mod tests {
 
         let clips_before = state.manifest.clips.len();
         state.playhead_sec = 9.0;
-        let mut click_bg = InputState::new();
-        click_bg.mouse_pos = [bg_btn.x + 8.0, bg_btn.y + 8.0];
-        click_bg.on_left_press();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_bg, 1440.0, 900.0, 1.0);
+        state.add_background_layer_on_track("track-v2");
         assert_eq!(state.manifest.clips.len(), clips_before + 1);
         let added_bg = state.primary_selected_clip().unwrap();
         assert_eq!(added_bg.strip_type, Some(anakot_core::StripType::Background));
         assert!(added_bg.background.is_some());
         assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
 
-        let txt_btn = renderer.hits.rect_of("track:add_text:track-v2").unwrap();
+        let add_btn = renderer.hits.rect_of("track:add:track-v2").unwrap();
         state.playhead_sec = 14.0;
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: add_btn,
+        });
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let txt_row = renderer.hits.rect_of("timeline:add_menu:text").unwrap();
         let mut click_txt = InputState::new();
-        click_txt.mouse_pos = [txt_btn.x + 8.0, txt_btn.y + 8.0];
+        click_txt.mouse_pos = [txt_row.x + 12.0, txt_row.y + 12.0];
         click_txt.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_txt, 1440.0, 900.0, 1.0);
         assert_eq!(state.manifest.clips.len(), clips_before + 2);
@@ -2252,6 +2416,7 @@ mod tests {
         };
         let target = ctx.create_offscreen_target(1440, 900);
         let mut renderer = StudioRenderer::new(&ctx, target.format);
+        state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
         let mut idle = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut idle, 1440.0, 900.0, 1.0);
         let mcp_btn = renderer
@@ -2579,39 +2744,28 @@ mod tests {
         let mut warm = InputState::new();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut warm, 1440.0, 900.0, 1.0);
 
-        // 1. Track header icon visibility: Video = Text/Shape/Paint/Background, Caption = Text only, Audio = none.
+        // 1. Clean Shrimply-style track headers expose [Pill] [Vis] [+] [KindIcon], and `+` popover exposes context actions.
+        for tid in ["track-v2", caption_track_id.as_str(), audio_track_id.as_str()] {
+            assert!(renderer.hits.rect_of(&format!("track:select:{tid}")).is_some());
+            assert!(renderer.hits.rect_of(&format!("track:vis:{tid}")).is_some());
+            assert!(renderer.hits.rect_of(&format!("track:add:{tid}")).is_some());
+            assert!(renderer.hits.rect_of(&format!("track:kind_action:{tid}")).is_some());
+        }
+        let v2_add = renderer.hits.rect_of("track:add:track-v2").unwrap();
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: v2_add,
+        });
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         for key in [
-            "track:add_text:track-v2",
-            "track:add_shape:track-v2",
-            "track:add_paint:track-v2",
-            "track:add_background:track-v2",
+            "timeline:add_menu:import_media",
+            "timeline:add_menu:text",
+            "timeline:add_menu:shape",
+            "timeline:add_menu:paint",
         ] {
-            assert!(
-                renderer.hits.rect_of(key).is_some(),
-                "Video row must expose `{key}`"
-            );
+            assert!(renderer.hits.rect_of(key).is_some(), "Video `+` menu must expose `{key}`");
         }
-        assert!(
-            renderer
-                .hits
-                .rect_of(&format!("track:add_text:{caption_track_id}"))
-                .is_some(),
-            "Caption row must expose Text quick-add button"
-        );
-        for forbidden in [
-            format!("track:add_shape:{caption_track_id}"),
-            format!("track:add_paint:{caption_track_id}"),
-            format!("track:add_background:{caption_track_id}"),
-            format!("track:add_text:{audio_track_id}"),
-            format!("track:add_shape:{audio_track_id}"),
-            format!("track:add_paint:{audio_track_id}"),
-            format!("track:add_background:{audio_track_id}"),
-        ] {
-            assert!(
-                renderer.hits.rect_of(&forbidden).is_none(),
-                "unexpected quick-add button `{forbidden}`"
-            );
-        }
+        state.track_add_menu = None;
 
         // 2. Locked track refuses Text, Shape, Paint, and Background with message & ZERO mutation.
         let mut lock_m = state.manifest.clone();
@@ -2625,24 +2779,26 @@ mod tests {
         let locked_manifest_snapshot = state.manifest.clone();
         let undo_before_locked = state.history.can_undo();
 
-        let mut warm2 = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm2, 1440.0, 900.0, 1.0);
-        for btn_key in [
-            "track:add_text:track-v2",
-            "track:add_shape:track-v2",
-            "track:add_paint:track-v2",
-            "track:add_background:track-v2",
+        for menu_key in [
+            "timeline:add_menu:text",
+            "timeline:add_menu:shape",
+            "timeline:add_menu:paint",
         ] {
-            let r = renderer.hits.rect_of(btn_key).unwrap();
+            state.track_add_menu = Some(state::TrackAddMenuState {
+                track_id: "track-v2".into(),
+                anchor: v2_add,
+            });
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+            let r = renderer.hits.rect_of(menu_key).unwrap();
             let mut click = InputState::new();
-            click.mouse_pos = [r.x + 8.0, r.y + 8.0];
+            click.mouse_pos = [r.x + 12.0, r.y + 12.0];
             click.on_left_press();
             renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
-            assert_eq!(state.manifest, locked_manifest_snapshot, "locked track `{btn_key}` mutated manifest");
+            assert_eq!(state.manifest, locked_manifest_snapshot, "locked track `{menu_key}` mutated manifest");
             let toast_msg = state.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or("");
             assert!(
                 toast_msg.to_ascii_lowercase().contains("locked"),
-                "locked track `{btn_key}` must explain refusal in toast, got `{toast_msg}`"
+                "locked track `{menu_key}` must explain refusal in toast, got `{toast_msg}`"
             );
         }
         assert_eq!(state.history.can_undo(), undo_before_locked);
@@ -2661,11 +2817,14 @@ mod tests {
         state.playhead_sec = 1.0;
         let clips_before = state.manifest.clips.len();
         let tracks_before = state.manifest.tracks.len();
-        let mut warm3 = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm3, 1440.0, 900.0, 1.0);
-        let shp_btn = renderer.hits.rect_of("track:add_shape:track-v2").unwrap();
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: v2_add,
+        });
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let shp_row = renderer.hits.rect_of("timeline:add_menu:shape").unwrap();
         let mut click_occ = InputState::new();
-        click_occ.mouse_pos = [shp_btn.x + 8.0, shp_btn.y + 8.0];
+        click_occ.mouse_pos = [shp_row.x + 12.0, shp_row.y + 12.0];
         click_occ.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_occ, 1440.0, 900.0, 1.0);
         assert_eq!(state.manifest.clips.len(), clips_before);
@@ -2675,8 +2834,14 @@ mod tests {
         // 3b. Free slot on V2 at t=9.0s inserts frame-snapped 4s Shape with 1 undo entry.
         state.playhead_sec = 9.0;
         state.inspector_scroll_y = 180.0;
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: v2_add,
+        });
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let shp_row2 = renderer.hits.rect_of("timeline:add_menu:shape").unwrap();
         let mut click_shp = InputState::new();
-        click_shp.mouse_pos = [shp_btn.x + 8.0, shp_btn.y + 8.0];
+        click_shp.mouse_pos = [shp_row2.x + 12.0, shp_row2.y + 12.0];
         click_shp.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_shp, 1440.0, 900.0, 1.0);
 
@@ -2707,14 +2872,13 @@ mod tests {
             .hidden = true;
         state.commit_manifest(hide_cap);
         state.playhead_sec = 2.0;
-        let mut warm4 = InputState::new();
-        renderer.render_frame(&ctx, &target.view, &mut state, &mut warm4, 1440.0, 900.0, 1.0);
-        let cap_txt_btn = renderer
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let cap_kind_btn = renderer
             .hits
-            .rect_of(&format!("track:add_text:{caption_track_id}"))
+            .rect_of(&format!("track:kind_action:{caption_track_id}"))
             .unwrap();
         let mut click_cap = InputState::new();
-        click_cap.mouse_pos = [cap_txt_btn.x + 8.0, cap_txt_btn.y + 8.0];
+        click_cap.mouse_pos = [cap_kind_btn.x + 8.0, cap_kind_btn.y + 8.0];
         click_cap.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_cap, 1440.0, 900.0, 1.0);
         let cap_clip = state.primary_selected_clip().unwrap();
@@ -3228,5 +3392,725 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             assert!(bytes.len() > 2000 && bytes[0..8] == [137, 80, 78, 71, 13, 10, 26, 10]);
         }
+    }
+
+    #[test]
+    fn phase1_default_edit_preset_hides_ai_and_persists_layout() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs_path = tmp.path().join("ui.json");
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.ui_prefs_store_path = prefs_path.clone();
+        state.persist_ui_prefs = true;
+
+        // Default Edit workspace hides AI panel while keeping Inspector + Timeline open.
+        let mut idle = InputState::new();
+        let layout = renderer.render_frame(&ctx, &target.view, &mut state, &mut idle, 1440.0, 900.0, 1.0);
+        assert_eq!(state.workspace_prefs.active_preset, anakot_ui::WorkspacePreset::Edit);
+        assert!(layout.inspector.is_some());
+        assert!(layout.timeline.is_some());
+        assert!(layout.ai_panel.is_none());
+        assert!(renderer.hits.rect_of("header:workspace_menu").is_some());
+
+        // Clicking header AI toggle opens AI panel and persists it.
+        let ai_btn = renderer.hits.rect_of("header:toggle_ai").unwrap();
+        let mut click_ai = InputState::new();
+        click_ai.mouse_pos = [ai_btn.x + ai_btn.w * 0.5, ai_btn.y + ai_btn.h * 0.5];
+        click_ai.on_left_press();
+        let _ = renderer.render_frame(&ctx, &target.view, &mut state, &mut click_ai, 1440.0, 900.0, 1.0);
+        assert!(state.layout_cfg.show_ai_panel);
+
+        // Customize AI width, toggle closed with Ctrl+3, reopen with Ctrl+3 -> remembers width.
+        state.layout_cfg.ai_panel_width = 410.0;
+        state.persist_workspace_preferences();
+
+        let mut k = InputState::new();
+        k.modifiers.ctrl = true;
+        k.keys_pressed.push(anakot_ui::KeyAction::Character("3".into()));
+        crate::app::dispatch_global_shortcuts(&mut state, &mut k);
+        assert!(!state.layout_cfg.show_ai_panel);
+        assert!((state.layout_cfg.ai_panel_width - 410.0).abs() < 0.1);
+
+        let mut k2 = InputState::new();
+        k2.modifiers.ctrl = true;
+        k2.keys_pressed.push(anakot_ui::KeyAction::Character("3".into()));
+        crate::app::dispatch_global_shortcuts(&mut state, &mut k2);
+        assert!(state.layout_cfg.show_ai_panel);
+        assert!((state.layout_cfg.ai_panel_width - 410.0).abs() < 0.1);
+
+        // Reloading from disk recovers the saved AI width and visibility.
+        let reloaded = crate::ui_preferences::load_workspace_preferences_from(&prefs_path);
+        assert!(reloaded.edit.show_ai_panel);
+        assert!((reloaded.edit.ai_panel_width - 410.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn phase1_workspace_menu_switches_presets_blocks_click_through_and_resets() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let mut idle = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle, 1440.0, 900.0, 1.0);
+
+        // Open Workspace menu
+        let ws_btn = renderer.hits.rect_of("header:workspace_menu").unwrap();
+        let mut open_click = InputState::new();
+        open_click.mouse_pos = [ws_btn.x + ws_btn.w * 0.5, ws_btn.y + ws_btn.h * 0.5];
+        open_click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut open_click, 1440.0, 900.0, 1.0);
+        assert!(state.show_workspace_menu);
+
+        // Render menu to register popover hit targets
+        let mut idle2 = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut idle2, 1440.0, 900.0, 1.0);
+        let eff_row = renderer.hits.rect_of("header:workspace_menu:effects").unwrap();
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+
+        // Click outside (over transport play/pause) -> closes menu WITHOUT toggling playback!
+        assert!(!state.is_playing);
+        let mut outside = InputState::new();
+        outside.mouse_pos = [play_r.x + play_r.w * 0.5, play_r.y + play_r.h * 0.5];
+        outside.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut outside, 1440.0, 900.0, 1.0);
+        assert!(!state.show_workspace_menu);
+        assert!(!state.is_playing, "workspace popover must block click-through");
+
+        // Reopen and switch to Effects preset
+        state.show_workspace_menu = true;
+        let mut click_eff = InputState::new();
+        click_eff.mouse_pos = [eff_row.x + 20.0, eff_row.y + eff_row.h * 0.5];
+        click_eff.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_eff, 1440.0, 900.0, 1.0);
+        assert_eq!(state.workspace_prefs.active_preset, anakot_ui::WorkspacePreset::Effects);
+        assert!(!state.show_workspace_menu);
+        assert!((state.layout_cfg.inspector_width - 384.0).abs() < 0.1);
+
+        // Customize Effects width, enter Preview, exit via Escape -> restores Effects custom width
+        state.layout_cfg.inspector_width = 455.0;
+        state.persist_workspace_preferences();
+        state.select_workspace_preset(anakot_ui::WorkspacePreset::Preview);
+        let preview_layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(preview_layout.inspector.is_none());
+        assert!(preview_layout.ai_panel.is_none());
+        assert!(preview_layout.timeline.is_none());
+
+        let mut esc = InputState::new();
+        esc.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        crate::app::dispatch_global_shortcuts(&mut state, &mut esc);
+        assert_eq!(state.workspace_prefs.active_preset, anakot_ui::WorkspacePreset::Effects);
+        assert!((state.layout_cfg.inspector_width - 455.0).abs() < 0.1);
+
+        // Reset Layout via menu restores Effects defaults
+        state.show_workspace_menu = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let reset_r = renderer.hits.rect_of("header:workspace_menu:reset").unwrap();
+        let mut click_reset = InputState::new();
+        click_reset.mouse_pos = [reset_r.x + 20.0, reset_r.y + reset_r.h * 0.5];
+        click_reset.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_reset, 1440.0, 900.0, 1.0);
+        assert!((state.layout_cfg.inspector_width - 384.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn phase1_splitter_cursor_drag_double_click_reset_and_reversible_collapse() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        let layout = renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let left_sp = layout.left_splitter.expect("left splitter");
+        let tl_sp = layout.timeline_splitter.expect("timeline splitter");
+
+        // Hovering splitters sets matching resize cursor
+        let mut hov_left = InputState::new();
+        hov_left.mouse_pos = [left_sp.x + left_sp.w * 0.5, left_sp.y + 100.0];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut hov_left, 1440.0, 900.0, 1.0);
+        assert_eq!(state.cursor_kind, state::CursorKind::ColResize);
+
+        let mut hov_tl = InputState::new();
+        hov_tl.mouse_pos = [tl_sp.x + 200.0, tl_sp.y + tl_sp.h * 0.5];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut hov_tl, 1440.0, 900.0, 1.0);
+        assert_eq!(state.cursor_kind, state::CursorKind::RowResize);
+
+        // Drag left splitter wider by +120px
+        let start_x = left_sp.x + left_sp.w * 0.5;
+        let mut press = InputState::new();
+        press.mouse_pos = [start_x, left_sp.y + 120.0];
+        press.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut press, 1440.0, 900.0, 1.0);
+
+        let mut drag = InputState::new();
+        drag.mouse_pos = [start_x + 120.0, left_sp.y + 120.0];
+        drag.mouse_down = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut drag, 1440.0, 900.0, 1.0);
+        assert!((state.layout_cfg.inspector_width - 436.0).abs() < 1.5);
+
+        let mut release = InputState::new();
+        release.mouse_pos = [start_x + 120.0, left_sp.y + 120.0];
+        release.on_left_release();
+        let after_drag = renderer.render_frame(&ctx, &target.view, &mut state, &mut release, 1440.0, 900.0, 1.0);
+        assert!(state.active_drag.is_none());
+
+        // Double-click left splitter -> resets back to Edit default (316px)
+        let sp2 = after_drag.left_splitter.unwrap();
+        let mut dbl = InputState::new();
+        dbl.mouse_pos = [sp2.x + sp2.w * 0.5, sp2.y + 120.0];
+        dbl.double_clicked = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut dbl, 1440.0, 900.0, 1.0);
+        assert!((state.layout_cfg.inspector_width - 316.0).abs() < 0.5);
+
+        // Dragging below collapse threshold collapses Inspector while preserving open width
+        let layout3 = renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let sp3 = layout3.left_splitter.unwrap();
+        let mut p_col = InputState::new();
+        p_col.mouse_pos = [sp3.x + sp3.w * 0.5, sp3.y + 120.0];
+        p_col.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut p_col, 1440.0, 900.0, 1.0);
+
+        let mut drag_col = InputState::new();
+        drag_col.mouse_pos = [40.0, sp3.y + 120.0];
+        drag_col.mouse_down = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut drag_col, 1440.0, 900.0, 1.0);
+        assert!(!state.layout_cfg.show_inspector);
+        assert!((state.layout_cfg.inspector_width - 316.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn phase1_responsive_header_and_presets_never_overlap_across_sizes() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let sizes = [
+            (720u32, 480u32),
+            (960, 600),
+            (1280, 720),
+            (1440, 900),
+            (1920, 1080),
+        ];
+        for (w, h) in sizes {
+            let target = ctx.create_offscreen_target(w, h);
+            let mut renderer = StudioRenderer::new(&ctx, target.format);
+            let mut state = EditorState::new_demo(false);
+            state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
+            let saved_cfg = state.layout_cfg;
+
+            let layout = renderer.render_frame(
+                &ctx,
+                &target.view,
+                &mut state,
+                &mut InputState::new(),
+                w as f32,
+                h as f32,
+                1.0,
+            );
+            // Responsive hiding must NEVER overwrite saved preferences
+            assert_eq!(state.layout_cfg, saved_cfg);
+            if w == 720 {
+                assert!(layout.ai_panel.is_none(), "AI must hide first at 720px");
+                assert!(layout.inspector.is_some());
+            } else {
+                assert!(layout.ai_panel.is_some(), "AI should fit at {w}x{h}");
+            }
+
+            // Header controls must never overlap
+            let tl_btn = renderer.hits.rect_of("header:toggle_timeline").unwrap();
+            let ai_btn = renderer.hits.rect_of("header:toggle_ai").unwrap();
+            let title_r = renderer.hits.rect_of("header:title").unwrap();
+            let ws_r = renderer.hits.rect_of("header:workspace_menu").unwrap();
+            let exp_r = renderer.hits.rect_of("header:export").unwrap();
+            assert!(tl_btn.x + tl_btn.w <= ai_btn.x + 1.0, "timeline toggle overlaps AI toggle at {w}x{h}");
+            assert!(ai_btn.x + ai_btn.w <= title_r.x + 1.0, "left toggles overlap title at {w}x{h}");
+            assert!(title_r.x + title_r.w <= ws_r.x + 1.0, "title overlaps workspace menu at {w}x{h}");
+            assert!(ws_r.x + ws_r.w <= exp_r.x + 1.0, "workspace menu overlaps export at {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn phase2_hub_filters_search_demo_row_and_empty_state() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_a = tmp.path().join("Documentary Cut");
+        let proj_b = tmp.path().join("Reel Promo");
+        anakot_project::create_project(&proj_a, "Documentary Cut").unwrap();
+        anakot_project::create_project(&proj_b, "Reel Promo").unwrap();
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.welcome_active = true;
+        state.hub.catalog.register_and_touch(&proj_a, "Documentary Cut");
+        state.hub.catalog.register_and_touch(&proj_b, "Reel Promo");
+
+        // All view shows both local projects plus Demo Project row.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("hub:nav:all").is_some());
+        assert!(renderer.hits.rect_of("hub:nav:local").is_some());
+        assert!(renderer.hits.rect_of("hub:demo_project").is_some());
+        assert!(renderer.hits.rect_of("welcome:recent:0").is_some());
+        assert!(renderer.hits.rect_of("welcome:recent:1").is_some());
+
+        // Switching to Local hides Demo Project.
+        let local_nav = renderer.hits.rect_of("hub:nav:local").unwrap();
+        let mut click_local = InputState::new();
+        click_local.mouse_pos = [local_nav.x + 20.0, local_nav.y + 16.0];
+        click_local.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_local, 1440.0, 900.0, 1.0);
+        assert_eq!(state.hub.filter, state::HubFilter::Local);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("hub:demo_project").is_none());
+
+        // Search filters case-insensitively by name/path.
+        state.hub.search_edit.set_text("documentary");
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("welcome:recent:0").is_some());
+        assert!(renderer.hits.rect_of("welcome:recent:1").is_none());
+
+        // Empty state shows New Project & Open Project Folder actions.
+        state.hub.search_edit.set_text("no-such-project-xyz");
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("hub:empty:new").is_some());
+        assert!(renderer.hits.rect_of("hub:empty:open").is_some());
+
+        // Clicking Demo Project from All view enters Studio in Demo mode.
+        state.hub.search_edit.set_text("");
+        state.hub.filter = state::HubFilter::All;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let demo_r = renderer.hits.rect_of("hub:demo_project").unwrap();
+        let mut click_demo = InputState::new();
+        click_demo.mouse_pos = [demo_r.x + 30.0, demo_r.y + 20.0];
+        click_demo.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_demo, 1440.0, 900.0, 1.0);
+        assert!(!state.welcome_active);
+        assert_eq!(state.save_status, state::ProjectSaveStatus::Demo);
+    }
+
+    #[test]
+    fn phase2_hub_new_project_modal_custom_resolution_fps_and_open_path_fallback() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let projects_root = tmp.path().join("Projects");
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.welcome_active = true;
+        state.open_new_project_modal();
+        state.hub.new_modal.name_edit.set_text("Vertical Short");
+        state
+            .hub
+            .new_modal
+            .location_edit
+            .set_text(projects_root.to_string_lossy().into_owned());
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        // Select Vertical 9:16 (index 1) and 60 fps (index 2)
+        let res1 = renderer.hits.rect_of("hub:new_modal:res:1").unwrap();
+        let mut click_res = InputState::new();
+        click_res.mouse_pos = [res1.x + res1.w * 0.5, res1.y + res1.h * 0.5];
+        click_res.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_res, 1440.0, 900.0, 1.0);
+        assert_eq!(state.hub.new_modal.resolution_idx, 1);
+
+        let fps2 = renderer.hits.rect_of("hub:new_modal:fps:2").unwrap();
+        let mut click_fps = InputState::new();
+        click_fps.mouse_pos = [fps2.x + fps2.w * 0.5, fps2.y + fps2.h * 0.5];
+        click_fps.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_fps, 1440.0, 900.0, 1.0);
+        assert_eq!(state.hub.new_modal.fps_idx, 2);
+
+        let create_r = renderer.hits.rect_of("hub:new_modal:create").unwrap();
+        let mut click_create = InputState::new();
+        click_create.mouse_pos = [create_r.x + create_r.w * 0.5, create_r.y + create_r.h * 0.5];
+        click_create.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_create, 1440.0, 900.0, 1.0);
+
+        assert!(!state.welcome_active);
+        assert_eq!(state.manifest.name, "Vertical Short");
+        assert_eq!(state.manifest.width, 1080);
+        assert_eq!(state.manifest.height, 1920);
+        assert!((state.manifest.fps - 60.0).abs() < 0.01);
+        let created_root = state.project_root.clone().unwrap();
+
+        // Returning to Hub saves project & releases watcher, then Open by Path reopens it.
+        state.go_to_welcome();
+        assert!(state.welcome_active);
+        state.open_hub_path_modal();
+        state
+            .hub
+            .open_path_edit
+            .set_text(created_root.to_string_lossy().into_owned());
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let open_r = renderer.hits.rect_of("hub:open_modal:open").unwrap();
+        let mut click_open = InputState::new();
+        click_open.mouse_pos = [open_r.x + open_r.w * 0.5, open_r.y + open_r.h * 0.5];
+        click_open.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_open, 1440.0, 900.0, 1.0);
+        assert!(!state.welcome_active);
+        assert_eq!(state.manifest.name, "Vertical Short");
+    }
+
+    #[test]
+    fn phase2_hub_overflow_menu_rename_remove_and_missing_folder() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let old_cfg = std::env::var_os("ANAKOT_CONFIG_DIR");
+        std::env::set_var("ANAKOT_CONFIG_DIR", &cfg_dir);
+
+        let proj = tmp.path().join("Safe Folder");
+        anakot_project::create_project(&proj, "Safe Folder").unwrap();
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.welcome_active = true;
+        let entry = state.hub.catalog.register_and_touch(&proj, "Safe Folder");
+        state.save_hub_catalog();
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let menu_r = renderer.hits.rect_of("hub:row_menu:0").unwrap();
+        let mut click_menu = InputState::new();
+        click_menu.mouse_pos = [menu_r.x + menu_r.w * 0.5, menu_r.y + menu_r.h * 0.5];
+        click_menu.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_menu, 1440.0, 900.0, 1.0);
+        assert_eq!(state.hub.overflow_entry_id.as_deref(), Some(entry.id.as_str()));
+
+        // Render overflow popover and click Rename
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("hub:overflow:open").is_some());
+        assert!(renderer.hits.rect_of("hub:overflow:reveal").is_some());
+        let rename_r = renderer.hits.rect_of("hub:overflow:rename").unwrap();
+        let mut click_rename = InputState::new();
+        click_rename.mouse_pos = [rename_r.x + 20.0, rename_r.y + 14.0];
+        click_rename.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_rename, 1440.0, 900.0, 1.0);
+        assert_eq!(state.hub.renaming_entry_id.as_deref(), Some(entry.id.as_str()));
+
+        state.rename_hub_entry(&entry.id, "Director Cut").unwrap();
+        assert_eq!(state.hub.catalog.find_by_id(&entry.id).unwrap().name, "Director Cut");
+        assert!(proj.join("project.json").is_file(), "rename must not move/delete folder");
+
+        // Re-open overflow and click Remove from List -> removes entry without deleting disk files
+        state.hub.overflow_entry_id = Some(entry.id.clone());
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let remove_r = renderer.hits.rect_of("hub:overflow:remove").unwrap();
+        let mut click_remove = InputState::new();
+        click_remove.mouse_pos = [remove_r.x + 20.0, remove_r.y + 14.0];
+        click_remove.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_remove, 1440.0, 900.0, 1.0);
+        assert!(state.hub.catalog.entries.is_empty());
+        assert!(proj.join("project.json").is_file(), "Remove from List must NEVER delete files");
+
+        match old_cfg {
+            Some(v) => std::env::set_var("ANAKOT_CONFIG_DIR", v),
+            None => std::env::remove_var("ANAKOT_CONFIG_DIR"),
+        }
+    }
+
+    #[test]
+    fn phase3_left_dock_single_clean_tab_strip_and_effect_source_tabs() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // Idle left dock shows one clean tab strip (no stacked dock:mode bar).
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("dock:mode:0").is_none());
+        assert!(renderer.hits.rect_of("inspector:idle_tab:3").is_some());
+
+        // Selecting a clip shows clean `Effect | Source` tabs only (no 3rd competing tab!).
+        state.select_single_clip(Some("clip-scene-1".into()));
+        assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:clip_tab:0").is_some());
+        assert!(renderer.hits.rect_of("inspector:clip_tab:1").is_some());
+        assert!(renderer.hits.rect_of("inspector:clip_tab:2").is_none());
+
+        // Switching to Media idle tab after deselect exposes search + import controls.
+        state.select_single_clip(None);
+        state.idle_tab = state::InspectorIdleTab::MediaBin;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:media_search").is_some());
+        assert!(renderer.hits.rect_of("inspector:media_import_btn").is_some());
+    }
+
+    #[test]
+    fn phase3_effect_source_sections_order_resets_and_audio_inspector() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // Video clip: verify Playback -> Transform -> Compositing -> Transitions -> Effects order
+        state.select_single_clip(Some("clip-scene-1".into()));
+        let mut next = state.manifest.clone();
+        if let Some(c) = next.clips.iter_mut().find(|c| c.id == "clip-scene-1") {
+            c.fade_in = Some(0.5);
+            c.transform.x = 120.0;
+            c.transform.opacity = 0.6;
+        }
+        state.commit_manifest(next);
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let pb_r = renderer.hits.rect_of("inspector:playback_toggle").expect("Playback section");
+        let tr_r = renderer.hits.rect_of("inspector:transform_toggle").expect("Transform section");
+        let co_r = renderer.hits.rect_of("inspector:compositing_toggle").expect("Compositing section");
+        assert!(pb_r.y < tr_r.y, "Playback must precede Transform");
+        assert!(tr_r.y < co_r.y, "Transform must precede Compositing");
+
+        // Reset Playback affects ONLY Playback (Transform & Compositing stay untouched!)
+        let reset_pb = renderer.hits.rect_of("inspector:reset_playback").unwrap();
+        let mut click_rpb = InputState::new();
+        click_rpb.mouse_pos = [reset_pb.x + 10.0, reset_pb.y + 10.0];
+        click_rpb.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_rpb, 1440.0, 900.0, 1.0);
+        let c = state.primary_selected_clip().unwrap();
+        assert!((c.fade_in.unwrap_or(0.0)).abs() < 1e-4, "Playback fade_in reset");
+        assert!((c.transform.x - 120.0).abs() < 1e-4, "Transform must not be touched by Playback reset");
+        assert!((c.transform.opacity - 0.6).abs() < 1e-4, "Compositing must not be touched by Playback reset");
+
+        // Source tab exposes Replace/Relink Source and Clip Metadata
+        state.clip_tab = state::InspectorClipTab::Source;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:relink_source").is_some());
+        assert!(renderer.hits.rect_of("inspector:clip_name").is_some());
+
+        // Audio clip: verify Playback -> Audio Mix -> Audio Effects and isolated Audio Mix reset
+        let audio_id = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.kind == anakot_core::TrackKind::Audio)
+            .unwrap()
+            .id
+            .clone();
+        state.select_single_clip(Some(audio_id.clone()));
+        let mut next_a = state.manifest.clone();
+        if let Some(ac) = next_a.clips.iter_mut().find(|c| c.id == audio_id) {
+            ac.fade_in = Some(0.4);
+            ac.volume = 0.5;
+            ac.pan = Some(-0.5);
+        }
+        state.commit_manifest(next_a);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let apb = renderer.hits.rect_of("inspector:playback_toggle").expect("Audio Playback section");
+        let amix = renderer.hits.rect_of("inspector:audio_mix_toggle").expect("Audio Mix section");
+        assert!(apb.y < amix.y, "Playback must precede Audio Mix");
+
+        let reset_mix = renderer.hits.rect_of("inspector:reset_audio_mix").unwrap();
+        let mut click_rmix = InputState::new();
+        click_rmix.mouse_pos = [reset_mix.x + 10.0, reset_mix.y + 10.0];
+        click_rmix.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_rmix, 1440.0, 900.0, 1.0);
+        let ac = state.primary_selected_clip().unwrap();
+        assert!((ac.volume - 1.0).abs() < 1e-4, "Audio Mix volume reset");
+        assert!((ac.pan.unwrap_or(0.0)).abs() < 1e-4, "Audio Mix pan reset");
+        assert!((ac.fade_in.unwrap_or(0.0) - 0.4).abs() < 1e-4, "Playback fade_in preserved");
+    }
+
+    #[test]
+    fn phase3_media_search_and_keyboard_modifier_selection() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+
+        // 1. Media search filters visible rows live
+        state.idle_tab = state::InspectorIdleTab::MediaBin;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:bin:0").is_some());
+        state.media_search_edit.set_text("definitely-nonexistent-media-xyz");
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("inspector:bin:0").is_none());
+        assert!(renderer.hits.rect_of("inspector:media_search_clear").is_some());
+
+        // 2. Add Modifier popover supports slug search + ArrowDown + Enter keyboard selection
+        state.select_single_clip(Some("clip-scene-1".into()));
+        state.show_add_modifier_menu = true;
+        state.add_modifier_is_audio = false;
+        state.modifier_search_edit.set_text("vignette");
+        state.modifier_popover_selected_idx = 0;
+
+        let mut kb = InputState::new();
+        kb.focus("popover:add_mod_search");
+        kb.keys_pressed.push(anakot_ui::KeyAction::Enter);
+        let mods_before = state.primary_selected_clip().unwrap().visual_modifiers.len();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut kb, 1440.0, 900.0, 1.0);
+        assert!(!state.show_add_modifier_menu, "Enter must pick modifier and close popover");
+        assert_eq!(
+            state.primary_selected_clip().unwrap().visual_modifiers.len(),
+            mods_before + 1
+        );
+    }
+
+    #[test]
+    fn phase4_track_add_menu_context_actions_toggle_escape_and_outside_click() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+
+        // 1. Clicking Video track `+` opens popover with Import Media, Text, Shape, Paint
+        let v_add = renderer.hits.rect_of("track:add:track-v2").unwrap();
+        let mut click_v = InputState::new();
+        click_v.mouse_pos = [v_add.x + v_add.w * 0.5, v_add.y + v_add.h * 0.5];
+        click_v.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_v, 1440.0, 900.0, 1.0);
+        assert!(state.track_add_menu.is_some());
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("timeline:add_menu:import_media").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:text").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:shape").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:paint").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:import_audio").is_none());
+        assert!(renderer.hits.rect_of("timeline:add_menu:voiceover").is_none());
+
+        // 2. Second click on the same `+` button toggles the menu closed!
+        let mut click_v2 = InputState::new();
+        click_v2.mouse_pos = [v_add.x + v_add.w * 0.5, v_add.y + v_add.h * 0.5];
+        click_v2.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_v2, 1440.0, 900.0, 1.0);
+        assert!(state.track_add_menu.is_none(), "second click on + must toggle menu closed");
+
+        // 3. Audio track `+` shows Import Audio + Voiceover/TTS only, and Escape closes it.
+        let a_add = renderer.hits.rect_of("track:add:track-a1").unwrap();
+        let mut click_a = InputState::new();
+        click_a.mouse_pos = [a_add.x + a_add.w * 0.5, a_add.y + a_add.h * 0.5];
+        click_a.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_a, 1440.0, 900.0, 1.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("timeline:add_menu:import_audio").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:voiceover").is_some());
+        assert!(renderer.hits.rect_of("timeline:add_menu:text").is_none());
+
+        let mut esc = InputState::new();
+        esc.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        crate::app::dispatch_global_shortcuts(&mut state, &mut esc);
+        assert!(state.track_add_menu.is_none(), "Escape must close track add menu");
+
+        // 4. Outside click closes popover WITHOUT clicking through to transport play/pause.
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: v_add,
+        });
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+        let mut outside = InputState::new();
+        outside.mouse_pos = [play_r.x + play_r.w * 0.5, play_r.y + play_r.h * 0.5];
+        outside.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut outside, 1440.0, 900.0, 1.0);
+        assert!(state.track_add_menu.is_none());
+        assert!(!state.is_playing, "track add popover must block click-through");
+    }
+
+    #[test]
+    fn phase4_insert_text_media_voiceover_locked_track_guard_and_single_undo() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_root = tmp.path().join("Phase4Proj");
+        anakot_project::create_project(&proj_root, "Phase4Proj").unwrap();
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::open_folder(&proj_root, false).unwrap();
+        state.playhead_sec = 2.0;
+
+        // 1. Insert Text via Video track `+` menu -> creates 1 clip at playhead, persists, 1 undo.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let v_add = renderer.hits.rect_of("track:add:track-v2").unwrap();
+        state.track_add_menu = Some(state::TrackAddMenuState {
+            track_id: "track-v2".into(),
+            anchor: v_add,
+        });
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let txt_row = renderer.hits.rect_of("timeline:add_menu:text").unwrap();
+        let mut click_txt = InputState::new();
+        click_txt.mouse_pos = [txt_row.x + 20.0, txt_row.y + 12.0];
+        click_txt.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_txt, 1440.0, 900.0, 1.0);
+        assert_eq!(state.manifest.clips.len(), 1);
+        assert!((state.manifest.clips[0].timeline_start - 2.0).abs() < 0.05);
+        // Persisted to disk
+        let disk_manifest = anakot_project::open_project(&proj_root).unwrap();
+        assert_eq!(disk_manifest.clips.len(), 1);
+        // Single undo removes it
+        state.undo();
+        assert!(state.manifest.clips.is_empty());
+
+        // 2. Import real PNG fixture onto V1 at playhead -> creates 1 clip, 1 undo, refuses locked/incompatible track.
+        let png_path = tmp.path().join("frame.png");
+        let rgba = vec![200u8; 16 * 16 * 4];
+        renderer::write_rgba8_png(&png_path, 16, 16, &rgba).unwrap();
+
+        let cid = state
+            .insert_media_on_track_at("track-v1", anakot_core::TrackKind::Video, 3.0, &png_path)
+            .expect("media insert on unlocked V1 must succeed");
+        assert!(state.manifest.clips.iter().any(|c| c.id == cid && c.track_id == "track-v1"));
+
+        // Incompatible track (Video into Audio track A1) -> rejected with toast, zero mutation.
+        let count_before = state.manifest.clips.len();
+        assert!(state
+            .insert_media_on_track_at("track-a1", anakot_core::TrackKind::Video, 3.0, &png_path)
+            .is_err());
+        assert_eq!(state.manifest.clips.len(), count_before);
+
+        // Locked track -> rejected with clear toast, NEVER silently mutates another track!
+        let mut locked_m = state.manifest.clone();
+        locked_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-a1")
+            .unwrap()
+            .locked = true;
+        state.commit_manifest(locked_m);
+        assert!(!state.begin_track_voiceover("track-a1"));
+        assert!(state.toast.as_ref().is_some_and(|(m, _)| m.contains("locked")));
+
+        // Unlock A1 -> Voiceover flow captures track + playhead and inserts generated clip cleanly!
+        let mut unlocked_m = state.manifest.clone();
+        unlocked_m
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "track-a1")
+            .unwrap()
+            .locked = false;
+        state.commit_manifest(unlocked_m);
+        state.playhead_sec = 4.5;
+        assert!(state.begin_track_voiceover("track-a1"));
+        let tts_cid = state
+            .add_generated_tts_clip("assets/vo.wav".into(), 2.2, vec![0.4; 32])
+            .expect("TTS clip must insert on A1");
+        let tts_clip = state.manifest.clips.iter().find(|c| c.id == tts_cid).unwrap();
+        assert_eq!(tts_clip.track_id, "track-a1");
+        assert!((tts_clip.timeline_start - 4.5).abs() < 0.01);
     }
 }

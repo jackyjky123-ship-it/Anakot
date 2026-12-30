@@ -22,7 +22,7 @@ use anakot_project::{
     ProjectWatcher, SuppressionCache,
 };
 use anakot_tts::{tts_synthesize, TtsModelId, TtsSynthesizeRequest, TtsVoiceName};
-use anakot_ui::{LayoutConfig, TextEditState};
+use anakot_ui::{LayoutConfig, TextEditState, WorkspacePreferences, WorkspacePreset};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -42,6 +42,8 @@ pub enum InspectorIdleTab {
 pub enum InspectorClipTab {
     Effect,
     Source,
+    /// Legacy alias folded into `Source`; kept for test compatibility.
+    #[allow(dead_code)]
     Info,
     Text,
 }
@@ -280,7 +282,16 @@ pub enum FileDialogTarget {
         track_id: String,
         playhead_sec: f64,
     },
+    InsertTrackMedia {
+        track_id: String,
+        expected_kind: TrackKind,
+        playhead_sec: f64,
+    },
     OpenWelcomeProject,
+    PickNewProjectLocation,
+    ReplaceClipSource {
+        clip_id: String,
+    },
     AttachChatImage,
 }
 
@@ -297,6 +308,12 @@ enum MediaImportOutcome {
     },
     ImageLayer {
         track_id: String,
+        playhead_sec: f64,
+        meta: anakot_core::MediaMetadata,
+    },
+    TrackMedia {
+        track_id: String,
+        expected_kind: TrackKind,
         playhead_sec: f64,
         meta: anakot_core::MediaMetadata,
     },
@@ -324,18 +341,148 @@ pub type ActiveStageScene<'a> = (
     Vec<VisualModifier>,
 );
 
+/// Persistence status displayed next to the project title in the header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectSaveStatus {
+    /// Unsaved built-in demo session (no folder on disk).
+    Demo,
+    /// Project manifest on disk matches in-memory state.
+    Saved,
+    /// Last disk persistence attempt failed.
+    Error(String),
+}
+
+/// Desired OS pointer cursor updated by the renderer on each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorKind {
+    #[default]
+    Default,
+    ColResize,
+    RowResize,
+}
+
+/// Top-level application screen mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppMode {
+    Hub,
+    #[default]
+    Studio,
+}
+
+/// Navigation filter in the Projects hub sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HubFilter {
+    /// Local projects plus the built-in Demo Project.
+    #[default]
+    All,
+    /// Only local project folders stored on disk.
+    Local,
+}
+
+/// Resolution presets offered in the New Project modal.
+pub const HUB_RESOLUTION_PRESETS: [(&str, u32, u32); 4] = [
+    ("1080p · 16:9", 1920, 1080),
+    ("Vertical · 9:16", 1080, 1920),
+    ("Square · 1:1", 1080, 1080),
+    ("4K · 16:9", 3840, 2160),
+];
+
+/// Frame-rate presets offered in the New Project modal.
+pub const HUB_FPS_PRESETS: [(&str, f64); 3] = [
+    ("24 fps", 24.0),
+    ("30 fps", 30.0),
+    ("60 fps", 60.0),
+];
+
+/// State for the Projects hub New Project creation modal.
+#[derive(Debug, Clone)]
+pub struct HubNewProjectModal {
+    pub open: bool,
+    pub name_edit: TextEditState,
+    pub location_edit: TextEditState,
+    pub resolution_idx: usize,
+    pub fps_idx: usize,
+    pub error: Option<String>,
+}
+
+impl Default for HubNewProjectModal {
+    fn default() -> Self {
+        Self {
+            open: false,
+            name_edit: TextEditState::new("Untitled Project", false),
+            location_edit: TextEditState::new(
+                crate::welcome::default_projects_root()
+                    .to_string_lossy()
+                    .into_owned(),
+                false,
+            ),
+            resolution_idx: 0,
+            fps_idx: 1,
+            error: None,
+        }
+    }
+}
+
+/// State for the Projects hub dashboard, catalog, search, overflow menu, and modals.
+#[derive(Debug, Clone)]
+pub struct HubState {
+    pub catalog: anakot_project::ProjectCatalog,
+    pub filter: HubFilter,
+    pub search_edit: TextEditState,
+    pub scroll_y: f32,
+    pub overflow_entry_id: Option<String>,
+    pub overflow_anchor: Option<UiRect>,
+    pub renaming_entry_id: Option<String>,
+    pub rename_edit: TextEditState,
+    pub new_modal: HubNewProjectModal,
+    pub open_path_modal_open: bool,
+    pub open_path_edit: TextEditState,
+    pub open_path_error: Option<String>,
+}
+
+impl Default for HubState {
+    fn default() -> Self {
+        Self {
+            catalog: anakot_project::ProjectCatalog::default(),
+            filter: HubFilter::All,
+            search_edit: TextEditState::new("", false),
+            scroll_y: 0.0,
+            overflow_entry_id: None,
+            overflow_anchor: None,
+            renaming_entry_id: None,
+            rename_edit: TextEditState::new("", false),
+            new_modal: HubNewProjectModal::default(),
+            open_path_modal_open: false,
+            open_path_edit: TextEditState::new("", false),
+            open_path_error: None,
+        }
+    }
+}
+
+/// Open state for the context-aware timeline track `+` add popover.
+#[derive(Debug, Clone)]
+pub struct TrackAddMenuState {
+    pub track_id: String,
+    pub anchor: UiRect,
+}
+
 /// Complete studio state shared across layout, UI panels, preview, and tests.
 pub struct EditorState {
     pub manifest: ProjectManifest,
     pub history: HistoryStack<ProjectManifest>,
     pub motion_scenes: BTreeMap<String, MotionScene>,
     pub project_root: Option<PathBuf>,
+    pub save_status: ProjectSaveStatus,
     pub suppression: Arc<SuppressionCache>,
     watcher: Option<ProjectWatcher>,
     watch_rx: Option<Receiver<ProjectWatchEvent>>,
 
     // Layout & playback
+    pub workspace_prefs: WorkspacePreferences,
     pub layout_cfg: LayoutConfig,
+    pub(crate) ui_prefs_store_path: PathBuf,
+    pub(crate) persist_ui_prefs: bool,
+    pub cursor_kind: CursorKind,
     pub playhead_sec: f64,
     pub is_playing: bool,
     pub playback_speed: f64,
@@ -365,6 +512,9 @@ pub struct EditorState {
     pub active_drag: Option<ActiveDrag>,
     pub active_snap_guide: Option<f64>,
     pub marquee_rect: Option<UiRect>,
+    pub track_add_menu: Option<TrackAddMenuState>,
+    pub pending_tts_target_track: Option<(String, f64)>,
+    pub pending_tts_focus: bool,
 
     // Preview-stage Select Object tool
     pub select_object_mode: bool,
@@ -372,12 +522,14 @@ pub struct EditorState {
     pub stage_selection_rect: Option<UiRect>,
     pub stage_media_status: Option<StageMediaStatus>,
 
-    // Welcome launcher
+    // Projects hub / Welcome launcher
     pub welcome_active: bool,
     pub welcome_recent: Vec<crate::welcome::RecentProject>,
     pub welcome_error: Option<String>,
+    pub hub: HubState,
 
     // Inspector & header editing
+    pub media_search_edit: TextEditState,
     pub idle_tab: InspectorIdleTab,
     pub clip_tab: InspectorClipTab,
     pub inspector_scroll_y: f32,
@@ -388,6 +540,8 @@ pub struct EditorState {
     pub expanded_tracks: HashSet<String>,
     pub expanded_kf_props: HashSet<String>,
     pub scale_locked: bool,
+    pub playback_collapsed: bool,
+    pub audio_mix_collapsed: bool,
     pub compositing_collapsed: bool,
     pub transform_collapsed: bool,
     pub transitions_collapsed: bool,
@@ -412,10 +566,12 @@ pub struct EditorState {
     pub add_modifier_scroll_y: f32,
     pub modifier_search_edit: TextEditState,
     pub modifier_category_filter: Option<ModifierCategory>,
+    pub modifier_popover_selected_idx: usize,
     pub open_transition_picker: Option<TransitionPlacement>,
     pub show_blend_menu: bool,
     pub show_easing_menu: Option<TransitionPlacement>,
     pub show_header_menu: bool,
+    pub show_workspace_menu: bool,
     pub text_letter_spacing: f32,
     pub text_line_height: f32,
     pub editing_header_title: bool,
@@ -487,16 +643,227 @@ impl EditorState {
         Self::from_bundle(demo.manifest, demo.motion_scenes, None, probe_providers)
     }
 
-    /// Launch into the Welcome / Recent Projects screen (interactive launch with no --project).
+    /// Current top-level screen mode (`AppMode::Hub` or `AppMode::Studio`).
+    pub fn app_mode(&self) -> AppMode {
+        if self.welcome_active {
+            AppMode::Hub
+        } else {
+            AppMode::Studio
+        }
+    }
+
+    /// Launch into the Projects hub (interactive launch with no --project).
     pub fn new_welcome(probe_providers: bool) -> Self {
         let mut state = Self::new_demo(probe_providers);
         state.welcome_active = true;
-        state.welcome_recent = crate::welcome::load_recent_projects();
+        state.reload_hub_catalog();
         state.welcome_error = None;
         state
     }
 
-    /// Open a project folder from the Welcome screen and enter the Studio editor.
+    /// Reload the project catalog from `~/.config/anakot/catalog.json` (migrating
+    /// legacy `recent_projects.json` on first run) and sync `welcome_recent`.
+    pub fn reload_hub_catalog(&mut self) {
+        let cat_path = crate::welcome::catalog_path();
+        let legacy_path = crate::welcome::recent_projects_path();
+        self.hub.catalog = anakot_project::ProjectCatalog::load_or_migrate(&cat_path, &legacy_path);
+        self.sync_welcome_recent_from_catalog();
+    }
+
+    /// Sync the legacy `welcome_recent` view from `self.hub.catalog`, or adopt any
+    /// manually-seeded `welcome_recent` items in unit tests.
+    pub fn sync_hub_catalog_if_seeded(&mut self) {
+        if self.hub.catalog.entries.is_empty() && !self.welcome_recent.is_empty() {
+            for item in self.welcome_recent.iter().rev() {
+                self.hub.catalog.register_and_touch(&item.path, &item.name);
+            }
+        }
+    }
+
+    fn sync_welcome_recent_from_catalog(&mut self) {
+        self.welcome_recent = self
+            .hub
+            .catalog
+            .entries
+            .iter()
+            .map(|e| crate::welcome::RecentProject {
+                name: e.name.clone(),
+                path: e.path.clone(),
+                last_opened: e.last_opened_at.clone(),
+            })
+            .collect();
+    }
+
+    /// Save the current catalog to disk (`catalog.json`) and mirror `recent_projects.json`.
+    pub fn save_hub_catalog(&mut self) {
+        let cat_path = crate::welcome::catalog_path();
+        let _ = self.hub.catalog.save_to(&cat_path);
+        self.sync_welcome_recent_from_catalog();
+        let _ = crate::welcome::save_recent_projects_from(
+            &crate::welcome::recent_projects_path(),
+            &self.welcome_recent,
+        );
+    }
+
+    /// Open the built-in Demo Project from the Projects hub without adding it to the local catalog.
+    pub fn open_hub_demo_project(&mut self) {
+        let prev_bridge = self.mcp_bridge.take();
+        let prev_reports = std::mem::take(&mut self.mcp_client_reports);
+        let prev_status = self.mcp_status_message.take();
+        let prev_tool = self.mcp_last_tool.take();
+        let prev_calls = self.mcp_call_count;
+        let prev_activity = self.mcp_last_activity_at.take();
+        let had_bridge = prev_bridge.is_some();
+        let interactive = self.persist_ui_prefs;
+
+        let mut demo = Self::new_demo(interactive);
+        if had_bridge {
+            demo.mcp_bridge = prev_bridge;
+            demo.mcp_client_reports = prev_reports;
+            demo.mcp_status_message = prev_status;
+            demo.mcp_last_tool = prev_tool;
+            demo.mcp_call_count = prev_calls;
+            demo.mcp_last_activity_at = prev_activity;
+            demo.sync_mcp_session();
+        }
+        demo.welcome_active = false;
+        demo.welcome_error = None;
+        *self = demo;
+    }
+
+    /// Open the New Project modal in the Projects hub with fresh defaults.
+    pub fn open_new_project_modal(&mut self) {
+        self.hub.overflow_entry_id = None;
+        self.hub.overflow_anchor = None;
+        self.hub.renaming_entry_id = None;
+        self.hub.open_path_modal_open = false;
+        self.hub.new_modal = HubNewProjectModal {
+            open: true,
+            name_edit: TextEditState::new("Untitled Project", false),
+            location_edit: TextEditState::new(
+                crate::welcome::default_projects_root()
+                    .to_string_lossy()
+                    .into_owned(),
+                false,
+            ),
+            resolution_idx: 0,
+            fps_idx: 1,
+            error: None,
+        };
+    }
+
+    /// Create and open a new project using the settings configured in `hub.new_modal`.
+    pub fn submit_new_project_modal(&mut self) -> Result<PathBuf, String> {
+        let name = self.hub.new_modal.name_edit.text.trim().to_string();
+        if name.is_empty() {
+            let msg = "Please enter a project name.".to_string();
+            self.hub.new_modal.error = Some(msg.clone());
+            return Err(msg);
+        }
+        let loc_str = self.hub.new_modal.location_edit.text.trim().to_string();
+        let parent = if loc_str.is_empty() {
+            crate::welcome::default_projects_root()
+        } else {
+            PathBuf::from(loc_str)
+        };
+        let &(_, width, height) = HUB_RESOLUTION_PRESETS
+            .get(self.hub.new_modal.resolution_idx)
+            .unwrap_or(&HUB_RESOLUTION_PRESETS[0]);
+        let &(_, fps) = HUB_FPS_PRESETS
+            .get(self.hub.new_modal.fps_idx)
+            .unwrap_or(&HUB_FPS_PRESETS[1]);
+
+        match crate::welcome::create_project_with_options(&parent, &name, width, height, fps) {
+            Ok(root) => {
+                self.hub.new_modal.open = false;
+                self.hub.new_modal.error = None;
+                self.open_welcome_project(&root)?;
+                Ok(root)
+            }
+            Err(err) => {
+                self.hub.new_modal.error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Open the typed-path Open Project fallback modal in the Projects hub.
+    pub fn open_hub_path_modal(&mut self) {
+        self.hub.overflow_entry_id = None;
+        self.hub.overflow_anchor = None;
+        self.hub.renaming_entry_id = None;
+        self.hub.new_modal.open = false;
+        self.hub.open_path_modal_open = true;
+        self.hub.open_path_error = None;
+        if self.hub.open_path_edit.text.trim().is_empty() {
+            self.hub.open_path_edit.set_text(
+                crate::welcome::default_projects_root()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+
+    /// Validate and open a project folder entered in the typed-path modal.
+    pub fn submit_open_path_modal(&mut self) -> Result<(), String> {
+        let raw = self.hub.open_path_edit.text.trim().to_string();
+        if raw.is_empty() {
+            let msg = "Enter the path to an Anakot project folder.".to_string();
+            self.hub.open_path_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let path = PathBuf::from(raw);
+        match self.open_welcome_project(&path) {
+            Ok(()) => {
+                self.hub.open_path_modal_open = false;
+                self.hub.open_path_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                self.hub.open_path_error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Rename a catalog entry's display name (and update its manifest name if readable,
+    /// without moving its folder on disk).
+    pub fn rename_hub_entry(&mut self, id: &str, new_name: &str) -> Result<(), String> {
+        self.hub.catalog.rename_display_name(id, new_name)?;
+        self.save_hub_catalog();
+        self.hub.renaming_entry_id = None;
+        self.show_toast(format!("Renamed project to {}", new_name.trim()));
+        Ok(())
+    }
+
+    /// Remove a project entry from the catalog list ONLY (never deletes files on disk).
+    pub fn remove_hub_entry(&mut self, id: &str) {
+        if self.hub.catalog.remove_by_id(id) {
+            self.save_hub_catalog();
+            self.show_toast("Removed project from list (files kept on disk)");
+        }
+        if self.hub.overflow_entry_id.as_deref() == Some(id) {
+            self.hub.overflow_entry_id = None;
+            self.hub.overflow_anchor = None;
+        }
+        if self.hub.renaming_entry_id.as_deref() == Some(id) {
+            self.hub.renaming_entry_id = None;
+        }
+    }
+
+    /// Reveal a catalog project folder in the OS file manager.
+    pub fn reveal_hub_entry(&mut self, id: &str) {
+        let Some(entry) = self.hub.catalog.find_by_id(id).cloned() else {
+            return;
+        };
+        if let Err(err) = crate::welcome::reveal_in_file_manager(&entry.path) {
+            self.welcome_error = Some(err);
+        }
+        self.hub.overflow_entry_id = None;
+        self.hub.overflow_anchor = None;
+    }
+
+    /// Open a project folder from the Projects hub and enter the Studio editor.
     /// Preserves any running MCP Live Bridge so external AI apps stay connected.
     pub fn open_welcome_project(&mut self, root: &Path) -> Result<(), String> {
         let prev_bridge = self.mcp_bridge.take();
@@ -506,8 +873,9 @@ impl EditorState {
         let prev_calls = self.mcp_call_count;
         let prev_activity = self.mcp_last_activity_at.take();
         let had_bridge = prev_bridge.is_some();
+        let interactive = self.persist_ui_prefs;
 
-        let opened = match Self::open_folder(root, true) {
+        let opened = match Self::open_folder(root, interactive) {
             Ok(s) => s,
             Err(err) => {
                 self.mcp_bridge = prev_bridge;
@@ -535,25 +903,26 @@ impl EditorState {
         Ok(())
     }
 
-    /// Create a new project under `parent` and immediately enter the Studio editor.
-    pub fn create_welcome_project(&mut self, parent: &Path, name: &str) -> Result<PathBuf, String> {
-        let root = crate::welcome::create_welcome_project(parent, name)?;
-        self.open_welcome_project(&root)?;
-        Ok(root)
-    }
-
-    /// Persist the currently open project at the top of the Recent Projects list.
+    /// Persist the currently open project at the top of the project catalog and recent list.
     pub fn record_recent_current(&mut self) {
         if let Some(root) = self.project_root.clone() {
-            self.welcome_recent = crate::welcome::record_recent_project(&root, &self.manifest.name);
+            self.reload_hub_catalog();
+            self.hub.catalog.register_and_touch(&root, &self.manifest.name);
+            self.save_hub_catalog();
         }
     }
 
-    /// Leave the Studio editor and return to the Welcome / Recent Projects launcher.
-    /// Triggered by clicking the Anakot brand logo in the studio header.
+    /// Leave the Studio editor and return to the Projects hub:
+    /// saves the current project, releases its file watcher, and refreshes the catalog.
     pub fn go_to_welcome(&mut self) {
+        self.persist_if_disk();
+        self.record_recent_current();
+        self.watcher = None;
+        self.watch_rx = None;
         self.is_playing = false;
         self.show_header_menu = false;
+        self.show_workspace_menu = false;
+        self.track_add_menu = None;
         self.show_settings_modal = false;
         self.show_mcp_modal = false;
         self.show_shortcuts_modal = false;
@@ -566,8 +935,12 @@ impl EditorState {
         self.show_fps_dropdown = false;
         self.editing_header_title = false;
         self.select_object_mode = false;
-        self.record_recent_current();
-        self.welcome_recent = crate::welcome::load_recent_projects();
+        self.hub.overflow_entry_id = None;
+        self.hub.overflow_anchor = None;
+        self.hub.renaming_entry_id = None;
+        self.hub.new_modal.open = false;
+        self.hub.open_path_modal_open = false;
+        self.reload_hub_catalog();
         self.welcome_error = None;
         self.welcome_active = true;
         self.sync_mcp_session();
@@ -576,6 +949,8 @@ impl EditorState {
     /// Open the Settings modal (closing any other floating menu/modal first).
     pub fn open_settings(&mut self) {
         self.show_header_menu = false;
+        self.show_workspace_menu = false;
+        self.track_add_menu = None;
         self.show_shortcuts_modal = false;
         self.show_export_modal = false;
         self.show_mcp_modal = false;
@@ -591,6 +966,8 @@ impl EditorState {
     /// Open the Keyboard Shortcuts modal (closing any other floating menu/modal first).
     pub fn open_shortcuts_modal(&mut self) {
         self.show_header_menu = false;
+        self.show_workspace_menu = false;
+        self.track_add_menu = None;
         self.show_export_modal = false;
         self.show_settings_modal = false;
         self.show_mcp_modal = false;
@@ -606,6 +983,8 @@ impl EditorState {
     /// Open the External AI Apps (MCP) modal and refresh desktop client config statuses.
     pub fn open_mcp_modal(&mut self) {
         self.show_header_menu = false;
+        self.show_workspace_menu = false;
+        self.track_add_menu = None;
         self.show_shortcuts_modal = false;
         self.show_export_modal = false;
         self.show_settings_modal = false;
@@ -617,6 +996,103 @@ impl EditorState {
         self.show_fps_dropdown = false;
         self.refresh_mcp_clients();
         self.show_mcp_modal = true;
+    }
+
+    /// Sync the active `layout_cfg` back into `workspace_prefs` and atomically save
+    /// to `~/.config/anakot/ui.json` when interactive UI persistence is enabled.
+    pub fn persist_workspace_preferences(&mut self) {
+        self.workspace_prefs.sync_from_layout(self.layout_cfg);
+        if self.persist_ui_prefs {
+            let _ = crate::ui_preferences::save_workspace_preferences_to(
+                &self.ui_prefs_store_path,
+                &self.workspace_prefs,
+            );
+        }
+    }
+
+    /// Switch to a workspace preset (`Edit`, `Effects`, `AI`, `Preview`) and persist.
+    pub fn select_workspace_preset(&mut self, preset: WorkspacePreset) {
+        self.layout_cfg = self.workspace_prefs.select_preset(preset);
+        self.show_workspace_menu = false;
+        if self.persist_ui_prefs {
+            let _ = crate::ui_preferences::save_workspace_preferences_to(
+                &self.ui_prefs_store_path,
+                &self.workspace_prefs,
+            );
+        }
+    }
+
+    /// Toggle maximized Preview workspace on/off, restoring the previous preset when exiting.
+    pub fn toggle_preview_workspace(&mut self) {
+        self.layout_cfg = self.workspace_prefs.toggle_preview_mode();
+        self.show_workspace_menu = false;
+        if self.persist_ui_prefs {
+            let _ = crate::ui_preferences::save_workspace_preferences_to(
+                &self.ui_prefs_store_path,
+                &self.workspace_prefs,
+            );
+        }
+    }
+
+    /// Restore the active workspace preset back to its factory defaults and persist.
+    pub fn reset_workspace_layout(&mut self) {
+        self.layout_cfg = self.workspace_prefs.reset_active_preset();
+        self.show_workspace_menu = false;
+        if self.persist_ui_prefs {
+            let _ = crate::ui_preferences::save_workspace_preferences_to(
+                &self.ui_prefs_store_path,
+                &self.workspace_prefs,
+            );
+        }
+        self.show_toast(format!(
+            "Reset {} workspace layout",
+            self.workspace_prefs.active_preset.label()
+        ));
+    }
+
+    /// Toggle the left Inspector dock (exiting Preview mode if active) and persist.
+    pub fn toggle_inspector_pane(&mut self) {
+        if self.layout_cfg.fullscreen_preview {
+            self.toggle_preview_workspace();
+        }
+        self.layout_cfg.show_inspector = !self.layout_cfg.show_inspector;
+        self.persist_workspace_preferences();
+    }
+
+    /// Toggle the bottom Timeline dock (exiting Preview mode if active) and persist.
+    pub fn toggle_timeline_pane(&mut self) {
+        if self.layout_cfg.fullscreen_preview {
+            self.toggle_preview_workspace();
+        }
+        self.layout_cfg.show_timeline = !self.layout_cfg.show_timeline;
+        self.persist_workspace_preferences();
+    }
+
+    /// Toggle the right AI Co-Editor dock (exiting Preview mode if active) and persist.
+    pub fn toggle_ai_pane(&mut self) {
+        if self.layout_cfg.fullscreen_preview {
+            self.toggle_preview_workspace();
+        }
+        self.layout_cfg.show_ai_panel = !self.layout_cfg.show_ai_panel;
+        self.persist_workspace_preferences();
+    }
+
+    /// Reset only the left dock width to the current preset's default and persist.
+    pub fn reset_inspector_width(&mut self) {
+        self.layout_cfg = self.workspace_prefs.reset_inspector_width();
+        self.persist_workspace_preferences();
+    }
+
+    /// Reset only the right AI dock width to the current preset's default and persist.
+    pub fn reset_ai_width(&mut self) {
+        self.layout_cfg = self.workspace_prefs.reset_ai_width();
+        self.persist_workspace_preferences();
+    }
+
+    /// Reset only the bottom timeline height to the current preset's default and persist.
+    pub fn reset_timeline_height(&mut self) {
+        self.layout_cfg = self.workspace_prefs.reset_timeline_height();
+        self.persist_workspace_preferences();
     }
 
     pub fn refresh_mcp_clients(&mut self) {
@@ -884,6 +1360,18 @@ impl EditorState {
         let width_edit = TextEditState::new(format!("{}", manifest.width), false);
         let height_edit = TextEditState::new(format!("{}", manifest.height), false);
         let settings = AppSettings::load();
+        let ui_prefs_store_path = crate::ui_preferences::ui_preferences_path();
+        let workspace_prefs = if probe_providers {
+            crate::ui_preferences::load_workspace_preferences_from(&ui_prefs_store_path)
+        } else {
+            WorkspacePreferences::default()
+        };
+        let layout_cfg = workspace_prefs.active_layout();
+        let save_status = if project_root.is_some() {
+            ProjectSaveStatus::Saved
+        } else {
+            ProjectSaveStatus::Demo
+        };
         let updater = UpdaterUiState::new(
             probe_providers && settings.auto_check_updates,
             std::env::args().skip(1).collect(),
@@ -904,10 +1392,15 @@ impl EditorState {
             history,
             motion_scenes,
             project_root,
+            save_status,
             suppression: Arc::new(SuppressionCache::default()),
             watcher: None,
             watch_rx: None,
-            layout_cfg: LayoutConfig::default(),
+            workspace_prefs,
+            layout_cfg,
+            ui_prefs_store_path,
+            persist_ui_prefs: probe_providers,
+            cursor_kind: CursorKind::Default,
             playhead_sec: 1.25,
             is_playing: false,
             playback_speed: 1.0,
@@ -933,6 +1426,9 @@ impl EditorState {
             active_drag: None,
             active_snap_guide: None,
             marquee_rect: None,
+            track_add_menu: None,
+            pending_tts_target_track: None,
+            pending_tts_focus: false,
             select_object_mode: false,
             stage_selected_object: None,
             stage_selection_rect: None,
@@ -940,6 +1436,8 @@ impl EditorState {
             welcome_active: false,
             welcome_recent: Vec::new(),
             welcome_error: None,
+            hub: HubState::default(),
+            media_search_edit: TextEditState::new("", false),
             idle_tab: InspectorIdleTab::Project,
             clip_tab: InspectorClipTab::Effect,
             inspector_scroll_y: 0.0,
@@ -950,6 +1448,8 @@ impl EditorState {
             expanded_tracks: HashSet::new(),
             expanded_kf_props: HashSet::new(),
             scale_locked: true,
+            playback_collapsed: false,
+            audio_mix_collapsed: false,
             compositing_collapsed: false,
             transform_collapsed: false,
             transitions_collapsed: false,
@@ -974,10 +1474,12 @@ impl EditorState {
             add_modifier_scroll_y: 0.0,
             modifier_search_edit: TextEditState::new("", false),
             modifier_category_filter: None,
+            modifier_popover_selected_idx: 0,
             open_transition_picker: None,
             show_blend_menu: false,
             show_easing_menu: None,
             show_header_menu: false,
+            show_workspace_menu: false,
             text_letter_spacing: 0.0,
             text_line_height: 1.2,
             editing_header_title: false,
@@ -1042,6 +1544,7 @@ impl EditorState {
         self.watcher = Some(watcher);
         self.watch_rx = Some(rx);
         self.project_root = Some(root.to_path_buf());
+        self.save_status = ProjectSaveStatus::Saved;
         self.request_missing_waveforms();
         Ok(())
     }
@@ -1151,9 +1654,7 @@ impl EditorState {
                 self.tts_rx = None;
                 match result {
                     Ok((rel_path, duration, peaks)) => {
-                        self.add_generated_tts_clip(rel_path, duration, peaks);
-                        self.tts_status = Some("Voiceover added to A1".to_string());
-                        self.show_toast("TTS Voiceover added to A1");
+                        let _ = self.add_generated_tts_clip(rel_path, duration, peaks);
                     }
                     Err(err) => {
                         self.tts_status = Some(format!("TTS error: {err}"));
@@ -1205,11 +1706,40 @@ impl EditorState {
                                 self.add_image_layer_async(track_id, playhead_sec, path);
                             }
                         }
+                        FileDialogTarget::InsertTrackMedia {
+                            track_id,
+                            expected_kind,
+                            playhead_sec,
+                        } => {
+                            if let Some(path) = res.paths.into_iter().next() {
+                                self.import_track_media_async(
+                                    track_id,
+                                    expected_kind,
+                                    playhead_sec,
+                                    path,
+                                );
+                            }
+                        }
                         FileDialogTarget::OpenWelcomeProject => {
                             if let Some(dir) = res.paths.into_iter().next() {
                                 if let Err(err) = self.open_welcome_project(&dir) {
                                     self.welcome_error = Some(err);
                                 }
+                            }
+                        }
+                        FileDialogTarget::PickNewProjectLocation => {
+                            if let Some(dir) = res.paths.into_iter().next() {
+                                let dir_str = dir.to_string_lossy().into_owned();
+                                if self.hub.new_modal.open {
+                                    self.hub.new_modal.location_edit.set_text(dir_str);
+                                } else if self.hub.open_path_modal_open {
+                                    self.hub.open_path_edit.set_text(dir_str);
+                                }
+                            }
+                        }
+                        FileDialogTarget::ReplaceClipSource { clip_id } => {
+                            if let Some(path) = res.paths.into_iter().next() {
+                                self.replace_clip_source_path(&clip_id, &path);
                             }
                         }
                         FileDialogTarget::AttachChatImage => {
@@ -1254,6 +1784,19 @@ impl EditorState {
                     crate::quick_add::complete_image_layer_import(
                         self,
                         &track_id,
+                        playhead_sec,
+                        meta,
+                    );
+                }
+                MediaImportOutcome::TrackMedia {
+                    track_id,
+                    expected_kind,
+                    playhead_sec,
+                    meta,
+                } => {
+                    let _ = self.complete_track_media_import(
+                        &track_id,
+                        expected_kind,
                         playhead_sec,
                         meta,
                     );
@@ -1599,12 +2142,19 @@ impl EditorState {
         }
     }
 
-    pub fn persist_if_disk(&self) {
+    pub fn persist_if_disk(&mut self) {
         let Some(root) = &self.project_root else {
+            self.save_status = ProjectSaveStatus::Demo;
             return;
         };
-        if let Ok(content) = suppress_manifest(&self.suppression, &self.manifest) {
-            let _ = write_project_file(root, &content);
+        match suppress_manifest(&self.suppression, &self.manifest) {
+            Ok(content) => match write_project_file(root, &content) {
+                Ok(()) => self.save_status = ProjectSaveStatus::Saved,
+                Err(err) => self.save_status = ProjectSaveStatus::Error(err.to_string()),
+            },
+            Err(err) => {
+                self.save_status = ProjectSaveStatus::Error(err.to_string());
+            }
         }
         if let Some(watcher) = &self.watcher {
             watcher.sync_baseline(self.manifest.clone());
@@ -1648,7 +2198,7 @@ impl EditorState {
                 let is_text = c.kind == TrackKind::Caption || c.text.is_some();
                 if is_text {
                     self.clip_tab = InspectorClipTab::Text;
-                } else if self.clip_tab == InspectorClipTab::Text {
+                } else {
                     self.clip_tab = InspectorClipTab::Effect;
                 }
             }
@@ -1662,6 +2212,85 @@ impl EditorState {
         self.selected_clip_ids.clear();
         self.selected_track_id = track_id;
         self.inspector_scroll_y = 0.0;
+    }
+
+    /// Relink or replace a clip's media source path in one undoable history step.
+    pub fn replace_clip_source_path(&mut self, clip_id: &str, path: &Path) {
+        let mut next = self.manifest.clone();
+        let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) else {
+            return;
+        };
+        let stored = self
+            .project_root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        clip.source_path = Some(stored);
+        if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+            clip.name = fname.to_string();
+        }
+        self.commit_manifest(next);
+        self.request_missing_waveforms();
+        self.show_toast("Replaced clip source");
+    }
+
+    /// Reset only the Playback section (speed = 1.0, fade in/out = 0.0, source_in = 0.0)
+    /// for `clip_id` without disturbing Transform, Compositing, or Modifiers.
+    pub fn reset_clip_playback(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.source_in = 0.0;
+            clip.fade_in = Some(0.0);
+            clip.fade_out = Some(0.0);
+            if let Some(eff) = clip.effect.as_mut() {
+                eff.speed = Some(1.0);
+            }
+            self.commit_manifest(next);
+            self.show_toast("Reset Playback section");
+        }
+    }
+
+    /// Reset only the Compositing section (opacity = 1.0, blend_mode = Normal,
+    /// clearing opacity keyframes) without disturbing Transform or Modifiers.
+    pub fn reset_clip_compositing(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.transform.opacity = 1.0;
+            clip.blend_mode = Some(anakot_core::BlendMode::Normal);
+            if let Some(kfs) = clip.keyframes.as_mut() {
+                kfs.remove("transform.opacity");
+            }
+            self.commit_manifest(next);
+            self.show_toast("Reset Compositing section");
+        }
+    }
+
+    /// Reset only the Transitions section (clear intro/outro transitions) without
+    /// disturbing other clip sections.
+    pub fn reset_clip_transitions(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.transitions = None;
+            self.commit_manifest(next);
+            self.show_toast("Reset Transitions section");
+        }
+    }
+
+    /// Reset only the Audio Mix section (volume = 1.0, pan = 0.0, clearing their keyframes)
+    /// without disturbing Playback or Audio Effects.
+    pub fn reset_clip_audio_mix(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        if let Some(clip) = next.clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.volume = 1.0;
+            clip.pan = Some(0.0);
+            if let Some(kfs) = clip.keyframes.as_mut() {
+                kfs.remove("volume");
+                kfs.remove("pan");
+            }
+            self.commit_manifest(next);
+            self.show_toast("Reset Audio Mix section");
+        }
     }
 
     /// Reset contextual Text Properties panel to its default expanded/collapsed state.
@@ -2423,6 +3052,7 @@ impl EditorState {
     }
 
     /// Quick-add a procedural Background clip on `track_id` at the current playhead via `quick_add`.
+    #[allow(dead_code)]
     pub fn add_background_layer_on_track(&mut self, track_id: &str) {
         crate::quick_add::add_background_layer(self, track_id);
     }
@@ -2638,6 +3268,9 @@ impl EditorState {
         self.chat
             .composer
             .set_text(format!("Edit selected object \"{object_name}\" — "));
+        if !self.layout_cfg.fullscreen_preview {
+            self.layout_cfg.show_ai_panel = true;
+        }
         self.show_toast(format!("Selected {kind_label}: {object_name}"));
     }
 
@@ -2704,6 +3337,204 @@ impl EditorState {
             let paths = run_non_blocking_file_dialog(&target, initial_dir.as_deref());
             let _ = tx.send(FileDialogResult { target, paths });
         });
+    }
+
+    /// Validate that `track_id` exists, matches `expected_kind`, and is unlocked.
+    fn validate_track_insert_target(
+        &self,
+        track_id: &str,
+        expected_kind: TrackKind,
+    ) -> Result<String, String> {
+        let Some(track) = self.manifest.tracks.iter().find(|t| t.id == track_id) else {
+            return Err("Target track no longer exists".to_string());
+        };
+        if track.locked {
+            return Err(format!(
+                "Track {} is locked — unlock it before adding content",
+                track.name
+            ));
+        }
+        if track.kind != expected_kind {
+            return Err(format!(
+                "Track {} ({:?}) is incompatible with {:?} clips",
+                track.name, track.kind, expected_kind
+            ));
+        }
+        Ok(track.name.clone())
+    }
+
+    /// Begin native media/audio picker for a timeline track `+` menu action,
+    /// guarding locked or incompatible tracks upfront.
+    pub fn begin_track_media_import(&mut self, track_id: &str, expected_kind: TrackKind) -> bool {
+        if let Err(err) = self.validate_track_insert_target(track_id, expected_kind) {
+            self.show_toast(err);
+            return false;
+        }
+        self.open_file_dialog(FileDialogTarget::InsertTrackMedia {
+            track_id: track_id.to_string(),
+            expected_kind,
+            playhead_sec: self.playhead_sec,
+        });
+        true
+    }
+
+    /// Start the Voiceover / TTS flow targeting a specific audio track at the current playhead.
+    pub fn begin_track_voiceover(&mut self, track_id: &str) -> bool {
+        let track_name = match self.validate_track_insert_target(track_id, TrackKind::Audio) {
+            Ok(name) => name,
+            Err(err) => {
+                self.show_toast(err);
+                return false;
+            }
+        };
+        self.pending_tts_target_track = Some((track_id.to_string(), self.playhead_sec));
+        self.select_single_clip(None);
+        self.selected_track_id = None;
+        self.idle_tab = InspectorIdleTab::MediaBin;
+        self.layout_cfg.show_inspector = true;
+        self.pending_tts_focus = true;
+        self.show_toast(format!(
+            "Voiceover ready — enter script & click Generate (inserts on {track_name})"
+        ));
+        true
+    }
+
+    /// Import a single media/audio file asynchronously and insert it at `playhead_sec`
+    /// onto `track_id` when probing finishes.
+    pub fn import_track_media_async(
+        &mut self,
+        track_id: String,
+        expected_kind: TrackKind,
+        playhead_sec: f64,
+        path: PathBuf,
+    ) {
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let (tx, rx) = mpsc::channel();
+        self.media_importing = true;
+        self.media_import_rx = Some(rx);
+        self.show_toast("Importing media…");
+
+        std::thread::spawn(move || {
+            let inferred_kind = if expected_kind == TrackKind::Audio {
+                TrackKind::Audio
+            } else {
+                TrackKind::Video
+            };
+            match import_media_files(&root, &path, inferred_kind) {
+                Ok(meta) => {
+                    let _ = tx.send(MediaImportOutcome::TrackMedia {
+                        track_id,
+                        expected_kind,
+                        playhead_sec,
+                        meta,
+                    });
+                    let _ = tx.send(MediaImportOutcome::Done {
+                        imported: 1,
+                        total: 1,
+                        last_error: None,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(MediaImportOutcome::Done {
+                        imported: 0,
+                        total: 1,
+                        last_error: Some(err.to_string()),
+                    });
+                }
+            }
+        });
+    }
+
+    /// Synchronously import `path` and insert a clip onto `track_id` at `playhead_sec`
+    /// in one undoable history entry. Refuses locked or incompatible tracks without
+    /// silently mutating another track.
+    #[cfg(test)]
+    pub fn insert_media_on_track_at(
+        &mut self,
+        track_id: &str,
+        expected_kind: TrackKind,
+        playhead_sec: f64,
+        path: &Path,
+    ) -> Result<String, String> {
+        self.validate_track_insert_target(track_id, expected_kind)
+            .inspect_err(|err| self.show_toast(err.clone()))?;
+        let root = self
+            .project_root
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("anakot-demo"));
+        let meta = import_media_files(&root, path, expected_kind).map_err(|e| {
+            let msg = format!("Import failed: {e}");
+            self.show_toast(msg.clone());
+            msg
+        })?;
+        self.complete_track_media_import(track_id, expected_kind, playhead_sec, meta)
+    }
+
+    /// Complete insertion of probed media onto `track_id` at `playhead_sec`,
+    /// revalidating track lock & compatibility and committing ONE undo entry.
+    pub fn complete_track_media_import(
+        &mut self,
+        track_id: &str,
+        expected_kind: TrackKind,
+        playhead_sec: f64,
+        meta: anakot_core::MediaMetadata,
+    ) -> Result<String, String> {
+        let track_name = self
+            .validate_track_insert_target(track_id, expected_kind)
+            .inspect_err(|err| self.show_toast(err.clone()))?;
+
+        // Register in Media Bin (deduplicated by relative path).
+        if !self
+            .media_bin
+            .iter()
+            .any(|it| it.path.as_deref() == Some(meta.relative_path.as_str()))
+        {
+            self.media_bin.push(MediaBinItem {
+                name: meta.file_name.clone(),
+                kind: expected_kind,
+                duration: meta.duration.max(1.0),
+                path: Some(meta.relative_path.clone()),
+                motion_scene: None,
+                folder_id: self.active_media_folder_id.clone(),
+                has_audio: meta.has_audio,
+                waveform_peaks: meta.waveform_peaks.clone(),
+            });
+        }
+
+        let fps = self.manifest.fps.max(1.0);
+        let start = RationalTime::from_frames((playhead_sec.max(0.0) * fps).round() as i64, fps)
+            .to_seconds()
+            .max(0.0);
+        let duration = meta.duration.max(1.0);
+        let clip_id = format!("clip-{}", uuid::Uuid::new_v4().simple());
+        let mut clip = Clip::new(
+            clip_id.clone(),
+            track_id,
+            expected_kind,
+            meta.file_name.clone(),
+            start,
+            duration,
+        );
+        clip.source_path = Some(meta.relative_path.clone());
+        clip.source_duration = Some(meta.duration);
+        clip.waveform_peaks = meta.waveform_peaks;
+        clip.strip_type = Some(if expected_kind == TrackKind::Audio {
+            anakot_core::StripType::Sound
+        } else if is_image_path(Path::new(&meta.relative_path)) {
+            anakot_core::StripType::Image
+        } else {
+            anakot_core::StripType::Movie
+        });
+
+        let mut next = self.manifest.clone();
+        next.clips.push(clip);
+        self.commit_manifest(next);
+        self.select_single_clip(Some(clip_id.clone()));
+        self.show_toast(format!("Inserted {} on {track_name}", meta.file_name));
+        Ok(clip_id)
     }
 
     /// Import media files/folders asynchronously in the background (copy + ffprobe +
@@ -3020,26 +3851,64 @@ impl EditorState {
         });
     }
 
-    fn add_generated_tts_clip(&mut self, rel_path: String, duration: f64, peaks: Vec<f32>) {
-        let mut next = self.manifest.clone();
-        let track_id = next
+    pub(crate) fn add_generated_tts_clip(
+        &mut self,
+        rel_path: String,
+        duration: f64,
+        peaks: Vec<f32>,
+    ) -> Result<String, String> {
+        let (target_track_id, start_sec) = if let Some((tid, playhead)) =
+            self.pending_tts_target_track.take()
+        {
+            match self.validate_track_insert_target(&tid, TrackKind::Audio) {
+                Ok(_) => (tid, playhead),
+                Err(err) => {
+                    self.show_toast(err.clone());
+                    return Err(err);
+                }
+            }
+        } else {
+            let Some(tr) = self
+                .manifest
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Audio && !t.locked)
+            else {
+                let err = "All audio tracks are locked — unlock an audio track to insert voiceover"
+                    .to_string();
+                self.show_toast(err.clone());
+                return Err(err);
+            };
+            (tr.id.clone(), self.playhead_sec)
+        };
+
+        let track_name = self
+            .manifest
             .tracks
             .iter()
-            .find(|t| t.kind == TrackKind::Audio)
-            .map(|t| t.id.clone())
-            .unwrap_or_else(|| "track-a1".to_string());
+            .find(|t| t.id == target_track_id)
+            .map(|t| t.name.clone())
+            .unwrap_or_else(|| target_track_id.clone());
+
+        let mut next = self.manifest.clone();
+        let clip_id = format!("clip-tts-{}", uuid::Uuid::new_v4().simple());
         let mut clip = Clip::new(
-            format!("clip-tts-{}", uuid::Uuid::new_v4().simple()),
-            track_id,
+            clip_id.clone(),
+            target_track_id,
             TrackKind::Audio,
             "Gemini TTS Voiceover",
-            self.playhead_sec,
+            start_sec.max(0.0),
             duration.max(0.5),
         );
         clip.source_path = Some(rel_path);
         clip.waveform_peaks = Some(peaks);
+        clip.strip_type = Some(anakot_core::StripType::Sound);
         next.clips.push(clip);
         self.commit_manifest(next);
+        self.select_single_clip(Some(clip_id.clone()));
+        self.tts_status = Some(format!("Voiceover added to {track_name}"));
+        self.show_toast(format!("Voiceover added to {track_name}"));
+        Ok(clip_id)
     }
 
     pub fn trigger_export(&mut self) {
@@ -3517,8 +4386,33 @@ fn run_non_blocking_file_dialog(
                     "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.gif",
                 ]);
             }
+            FileDialogTarget::InsertTrackMedia { expected_kind, .. } => {
+                if *expected_kind == TrackKind::Audio {
+                    cmd.args([
+                        "--title=Import Audio to Track",
+                        "--file-filter=Audio | *.wav *.mp3 *.m4a *.ogg *.flac *.aac *.opus *.aiff",
+                        "--file-filter=All Files | *",
+                    ]);
+                } else {
+                    cmd.args([
+                        "--title=Import Media to Track",
+                        "--file-filter=Video & Image | *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.png *.jpg *.jpeg *.webp *.gif",
+                        "--file-filter=All Files | *",
+                    ]);
+                }
+            }
             FileDialogTarget::OpenWelcomeProject => {
                 cmd.args(["--title=Open Anakot Project Folder", "--directory"]);
+            }
+            FileDialogTarget::PickNewProjectLocation => {
+                cmd.args(["--title=Choose Projects Location", "--directory"]);
+            }
+            FileDialogTarget::ReplaceClipSource { .. } => {
+                cmd.args([
+                    "--title=Replace Clip Source",
+                    "--file-filter=Media | *.mp4 *.mov *.mkv *.webm *.avi *.wav *.mp3 *.m4a *.ogg *.flac *.png *.jpg *.jpeg *.webp",
+                    "--file-filter=All Files | *",
+                ]);
             }
             FileDialogTarget::AttachChatImage => {
                 cmd.args([
@@ -3579,9 +4473,49 @@ fn run_non_blocking_file_dialog(
             .pick_file()
             .into_iter()
             .collect(),
+        FileDialogTarget::InsertTrackMedia { expected_kind, .. } => {
+            if *expected_kind == TrackKind::Audio {
+                dialog
+                    .set_title("Import Audio to Track")
+                    .add_filter("Audio", &["wav", "mp3", "m4a", "ogg", "flac", "aac", "opus", "aiff"])
+                    .add_filter("All Files", &["*"])
+                    .pick_file()
+                    .into_iter()
+                    .collect()
+            } else {
+                dialog
+                    .set_title("Import Media to Track")
+                    .add_filter(
+                        "Video & Image",
+                        &["mp4", "mov", "mkv", "webm", "avi", "m4v", "png", "jpg", "jpeg", "webp", "gif"],
+                    )
+                    .add_filter("All Files", &["*"])
+                    .pick_file()
+                    .into_iter()
+                    .collect()
+            }
+        }
         FileDialogTarget::OpenWelcomeProject => dialog
             .set_title("Open Anakot Project Folder")
             .pick_folder()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::PickNewProjectLocation => dialog
+            .set_title("Choose Projects Location")
+            .pick_folder()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::ReplaceClipSource { .. } => dialog
+            .set_title("Replace Clip Source")
+            .add_filter(
+                "Media",
+                &[
+                    "mp4", "mov", "mkv", "webm", "avi", "wav", "mp3", "m4a", "ogg", "flac", "png",
+                    "jpg", "jpeg", "webp",
+                ],
+            )
+            .add_filter("All Files", &["*"])
+            .pick_file()
             .into_iter()
             .collect(),
         FileDialogTarget::AttachChatImage => dialog

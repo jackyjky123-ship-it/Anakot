@@ -13,7 +13,7 @@ use anakot_core::{
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
+    self, ACCENT_MAUVE, ACCENT_LAVENDER, BG_ACTIVE_CONTROL, BG_CANVAS, BG_ELEVATED,
     BG_INPUT, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CONTROL, STATUS_OK, STATUS_WARN,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -488,14 +488,14 @@ fn render_preview_rail(
     let non_normal = (state.playback_speed - 1.0).abs() >= 0.05;
     let (speed_bg, speed_border, speed_bw, speed_fg) = if non_normal {
         (
-            if speed_hov { BG_INPUT } else { ACCENT_SOFT },
-            ACCENT_MAUVE,
-            1.0,
             if speed_hov {
-                TEXT_PRIMARY
+                theme::hex(0x62657c)
             } else {
-                ACCENT_LAVENDER
+                BG_ACTIVE_CONTROL
             },
+            theme::hex(0x6c7086),
+            1.0,
+            TEXT_PRIMARY,
         )
     } else if speed_hov {
         (BG_INPUT, BORDER, 1.0, TEXT_PRIMARY)
@@ -576,19 +576,19 @@ fn render_preview_rail(
     }
     y += btn_w + 10.0;
 
-    // 5. Follow AI toggle pill (ON by default — mauve highlight!)
+    // 5. Follow AI toggle pill (ON by default — clean flat active surface)
     let follow_r = UiRect::new(bx, y, btn_w, 46.0);
     hits.register("preview:follow_ai", follow_r, 8);
     let follow_hov = follow_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     let (fill, border, fg) = if state.follow_ai {
         (
             if follow_hov {
-                theme::hex_alpha(0xcba6f7, 0.34)
+                theme::hex(0x62657c)
             } else {
-                ACCENT_SOFT
+                BG_ACTIVE_CONTROL
             },
-            ACCENT_MAUVE,
-            ACCENT_LAVENDER,
+            theme::hex(0x6c7086),
+            TEXT_PRIMARY,
         )
     } else if state.follow_ai_paused_by_user {
         (
@@ -1344,7 +1344,7 @@ fn render_transport_bar(
     )
     .clicked
     {
-        state.layout_cfg.fullscreen_preview = !state.layout_cfg.fullscreen_preview;
+        state.toggle_preview_workspace();
     }
 
     let tc_text = if compact {

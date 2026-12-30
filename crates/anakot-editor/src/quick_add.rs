@@ -21,7 +21,8 @@ pub const DEFAULT_QUICK_ADD_DURATION_SEC: f64 = 4.0;
 
 const OVERLAP_EPSILON: f64 = 1e-6;
 
-/// Quick-add action buttons shown in timeline track headers.
+/// Quick-add action buttons metadata (retained for unit tests).
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickAddKind {
     Text,
@@ -30,6 +31,7 @@ pub enum QuickAddKind {
     Background,
 }
 
+#[cfg(test)]
 impl QuickAddKind {
     /// Visible quick-add buttons for a track row by [`TrackKind`]:
     /// - Video rows: Text, Shape, Paint, Background
@@ -735,6 +737,7 @@ pub fn add_paint_layer(state: &mut EditorState, track_id: &str) -> Option<String
 
 /// Quick-add a new frame-grid-snapped procedural Background clip (`StripType::Background`)
 /// on a Video row at the current playhead using strict Shrimply insertion rules.
+#[allow(dead_code)]
 pub fn add_background_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
     let mut next = state.manifest.clone();

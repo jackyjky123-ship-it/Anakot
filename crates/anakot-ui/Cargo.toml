@@ -8,5 +8,6 @@ license.workspace = true
 anakot-gpu = { workspace = true }
 arboard = { workspace = true }
 cosmic-text = { workspace = true }
+serde = { workspace = true }
 taffy = { workspace = true }
 wgpu = { workspace = true }

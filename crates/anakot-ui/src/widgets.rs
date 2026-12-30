@@ -5,9 +5,11 @@ use crate::icons::{draw_icon, Icon};
 use crate::input::{InputState, TextEditResult, TextEditState};
 use crate::text::{TextAlign, TextRenderer, TextStyle};
 use crate::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_ACTIVE_CONTROL,
-    BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BORDER, BORDER_FOCUS, BORDER_SUBTLE, RADIUS_CONTROL,
-    RADIUS_PILL, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_ACTIVE_CONTROL, BG_ELEVATED, BG_INPUT,
+    BG_INPUT_HOVER, BG_PANEL, BG_ROW_HOVER, BORDER, BORDER_FOCUS, BORDER_SUBTLE, RADIUS_CONTROL,
+    RADIUS_PILL, SHADOW_POPOVER, SPLITTER_ACTIVE_THICKNESS, SPLITTER_DRAG, SPLITTER_HOVER,
+    SPLITTER_IDLE, SPLITTER_LINE_THICKNESS, TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
 
@@ -137,12 +139,12 @@ pub fn draw_icon_button(
         ),
         ButtonTone::AccentOutline => (
             if hovered {
-                theme::hex_alpha(0xcba6f7, 0.30)
+                theme::hex(0x62657c)
             } else {
-                ACCENT_SOFT
+                BG_ACTIVE_CONTROL
             },
-            ACCENT_MAUVE,
-            ACCENT_LAVENDER,
+            theme::hex(0x6c7086),
+            TEXT_PRIMARY,
         ),
     };
 
@@ -207,12 +209,12 @@ pub fn draw_text_button(
         ),
         ButtonTone::AccentOutline => (
             if hovered {
-                theme::hex_alpha(0xcba6f7, 0.28)
+                theme::hex(0x62657c)
             } else {
-                ACCENT_SOFT
+                BG_ACTIVE_CONTROL
             },
-            ACCENT_MAUVE,
-            ACCENT_LAVENDER,
+            theme::hex(0x6c7086),
+            TEXT_PRIMARY,
         ),
     };
 
@@ -546,6 +548,325 @@ pub fn draw_badge(
         UiRect::new(rect.x + 8.0, rect.y, (rect.w - 16.0).max(4.0), rect.h),
         label,
         TextStyle::ui(11.0, fg).with_align(TextAlign::Center),
+    );
+}
+
+/// Orientation of a split-pane resize bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitterOrientation {
+    /// Vertical seam separating left/right panes (horizontal resize).
+    Vertical,
+    /// Horizontal seam separating top/bottom panes (vertical resize).
+    Horizontal,
+}
+
+/// Interactive state returned by [`draw_splitter`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SplitterResponse {
+    pub hovered: bool,
+    pub pressed: bool,
+    pub double_clicked: bool,
+}
+
+/// Draw a 1 px visible divider centered inside its wider hit-area rect,
+/// expanding to a 2 px accent highlight on hover or active drag.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_splitter(
+    ui: &mut UiBatchRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    id: &str,
+    hit_rect: UiRect,
+    orientation: SplitterOrientation,
+    dragging: bool,
+    z_order: i32,
+) -> SplitterResponse {
+    hits.register(id, hit_rect, z_order);
+    let hovered = hit_rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let pressed = hovered && input.mouse_pressed;
+    let double_clicked = hovered && input.double_clicked;
+
+    let (line_col, line_w) = if dragging {
+        (SPLITTER_DRAG, SPLITTER_ACTIVE_THICKNESS)
+    } else if hovered {
+        (SPLITTER_HOVER, SPLITTER_ACTIVE_THICKNESS)
+    } else {
+        (SPLITTER_IDLE, SPLITTER_LINE_THICKNESS)
+    };
+
+    match orientation {
+        SplitterOrientation::Vertical => {
+            let cx = hit_rect.x + hit_rect.w * 0.5;
+            if hovered || dragging {
+                ui.push_rect(
+                    UiRect::new(cx - 2.0, hit_rect.y, 4.0, hit_rect.h),
+                    theme::with_alpha(line_col, 0.14),
+                );
+            }
+            ui.push_line(
+                [cx, hit_rect.y],
+                [cx, hit_rect.y + hit_rect.h],
+                line_w,
+                line_col,
+            );
+        }
+        SplitterOrientation::Horizontal => {
+            let cy = hit_rect.y + hit_rect.h * 0.5;
+            if hovered || dragging {
+                ui.push_rect(
+                    UiRect::new(hit_rect.x, cy - 2.0, hit_rect.w, 4.0),
+                    theme::with_alpha(line_col, 0.14),
+                );
+            }
+            ui.push_line(
+                [hit_rect.x, cy],
+                [hit_rect.x + hit_rect.w, cy],
+                line_w,
+                line_col,
+            );
+        }
+    }
+
+    SplitterResponse {
+        hovered,
+        pressed,
+        double_clicked,
+    }
+}
+
+/// Draw a floating popover card container with drop shadow, solid opaque fill, and crisp border.
+pub fn draw_popover_frame(overlay: &mut UiBatchRenderer, rect: UiRect) {
+    overlay.push_shadow(rect, RADIUS_CONTROL, 12.0, SHADOW_POPOVER);
+    overlay.push_rounded_rect(rect, theme::hex(0x232433), RADIUS_CONTROL, BORDER, 1.0);
+}
+
+/// Draw a single hoverable row inside a floating dropdown/popover menu.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_popover_row(
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    id: &str,
+    rect: UiRect,
+    label: &str,
+    icon: Option<Icon>,
+    shortcut: Option<&str>,
+    selected: bool,
+    z_order: i32,
+) -> WidgetResponse {
+    hits.register(id, rect, z_order);
+    let hovered = rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let clicked = hovered && input.mouse_pressed;
+
+    if hovered {
+        overlay.push_rounded_rect(rect, BG_ROW_HOVER, 6.0, [0.0; 4], 0.0);
+    } else if selected {
+        overlay.push_rounded_rect(rect, BG_INPUT_HOVER, 6.0, [0.0; 4], 0.0);
+    }
+
+    let mut label_x = rect.x + 10.0;
+    if let Some(ic) = icon {
+        let ic_col = if selected || hovered {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        };
+        draw_icon(
+            overlay,
+            ic,
+            UiRect::new(rect.x + 8.0, rect.y + (rect.h - 13.0) * 0.5, 13.0, 13.0),
+            ic_col,
+        );
+        label_x = rect.x + 27.0;
+    } else if selected {
+        draw_icon(
+            overlay,
+            Icon::Check,
+            UiRect::new(rect.x + 8.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
+            TEXT_PRIMARY,
+        );
+        label_x = rect.x + 26.0;
+    }
+
+    let right_reserve = if shortcut.is_some() { 54.0 } else { 10.0 };
+    let label_col = TEXT_PRIMARY;
+    text.draw_label(
+        overlay,
+        UiRect::new(
+            label_x,
+            rect.y,
+            (rect.x + rect.w - label_x - right_reserve).max(16.0),
+            rect.h,
+        ),
+        label,
+        TextStyle::ui(11.5, label_col),
+    );
+
+    if let Some(sc) = shortcut {
+        text.draw_label(
+            overlay,
+            UiRect::new(rect.x + rect.w - 56.0, rect.y, 48.0, rect.h),
+            sc,
+            TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+        );
+    }
+
+    WidgetResponse {
+        hovered,
+        clicked,
+        active: selected,
+    }
+}
+
+/// Interactive response from a reusable collapsible inspector section header.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SectionHeaderResponse {
+    pub hovered: bool,
+    pub toggled: bool,
+    pub reset_clicked: bool,
+    pub keyframe_clicked: bool,
+}
+
+/// Draw a consistent collapsible section header with chevron, title, optional
+/// reset button, and optional stopwatch/keyframe indicator.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_collapsible_section_header(
+    ui: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &InputState,
+    id: &str,
+    rect: UiRect,
+    title: &str,
+    collapsed: bool,
+    modified: bool,
+    show_reset: bool,
+    keyframe_active: Option<bool>,
+    z_order: i32,
+) -> SectionHeaderResponse {
+    let mut right_edge = rect.x + rect.w - 6.0;
+    let mut reset_clicked = false;
+    let mut keyframe_clicked = false;
+
+    let btn_sz = 20.0;
+    let btn_y = rect.y + (rect.h - btn_sz) * 0.5;
+
+    if show_reset {
+        right_edge -= btn_sz;
+        let reset_r = UiRect::new(right_edge, btn_y, btn_sz, btn_sz);
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("{id}:reset"),
+            reset_r,
+            Icon::Reset,
+            ButtonTone::Subtle,
+            z_order + 1,
+        )
+        .clicked
+        {
+            reset_clicked = true;
+        }
+        right_edge -= 4.0;
+    }
+
+    if let Some(kf_on) = keyframe_active {
+        right_edge -= btn_sz;
+        let kf_r = UiRect::new(right_edge, btn_y, btn_sz, btn_sz);
+        if draw_icon_button(
+            ui,
+            hits,
+            input,
+            &format!("{id}:keyframe"),
+            kf_r,
+            Icon::Stopwatch,
+            if kf_on {
+                ButtonTone::AccentOutline
+            } else {
+                ButtonTone::Subtle
+            },
+            z_order + 1,
+        )
+        .clicked
+        {
+            keyframe_clicked = true;
+        }
+        right_edge -= 4.0;
+    }
+
+    let toggle_r = UiRect::new(rect.x, rect.y, (right_edge - rect.x).max(24.0), rect.h);
+    hits.register(id, toggle_r, z_order);
+    let hovered = toggle_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
+    let toggled = hovered && input.mouse_pressed && !reset_clicked && !keyframe_clicked;
+
+    if hovered {
+        ui.push_rounded_rect(rect, BG_ROW_HOVER, 6.0, [0.0; 4], 0.0);
+    }
+
+    let chev = if collapsed {
+        Icon::ChevronRight
+    } else {
+        Icon::ChevronDown
+    };
+    draw_icon(
+        ui,
+        chev,
+        UiRect::new(rect.x + 6.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
+        if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY },
+    );
+
+    let title_x = rect.x + 22.0;
+    text.draw_label(
+        ui,
+        UiRect::new(title_x, rect.y, (right_edge - title_x - 10.0).max(16.0), rect.h),
+        title,
+        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+    );
+
+    if modified {
+        let (tw, _) = text.measure_line(title, TextStyle::ui_bold(11.5, TEXT_PRIMARY));
+        let dot_x = (title_x + tw + 7.0).min(right_edge - 5.0);
+        ui.push_circle(dot_x, rect.y + rect.h * 0.5, 2.5, ACCENT_MAUVE, [0.0; 4], 0.0);
+    }
+
+    SectionHeaderResponse {
+        hovered,
+        toggled,
+        reset_clicked,
+        keyframe_clicked,
+    }
+}
+
+/// Draw a compact hover tooltip pill clamped inside `window_bounds`.
+pub fn draw_tooltip(
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    anchor: UiRect,
+    window_bounds: UiRect,
+    label: &str,
+) {
+    let style = TextStyle::ui(11.0, TEXT_PRIMARY);
+    let (tw, _) = text.measure_line(label, style);
+    let w = (tw + 16.0).clamp(40.0, 280.0);
+    let h = 24.0;
+    let x = (anchor.x + (anchor.w - w) * 0.5).clamp(
+        window_bounds.x + 6.0,
+        (window_bounds.x + window_bounds.w - w - 6.0).max(window_bounds.x + 6.0),
+    );
+    let mut y = anchor.y + anchor.h + 6.0;
+    if y + h > window_bounds.y + window_bounds.h - 6.0 {
+        y = (anchor.y - h - 6.0).max(window_bounds.y + 6.0);
+    }
+    let rect = UiRect::new(x, y, w, h);
+    overlay.push_shadow(rect, 6.0, 8.0, SHADOW_POPOVER);
+    overlay.push_rounded_rect(rect, BG_PANEL, 6.0, BORDER, 1.0);
+    text.draw_label(
+        overlay,
+        UiRect::new(rect.x + 8.0, rect.y, rect.w - 16.0, rect.h),
+        label,
+        style.with_align(TextAlign::Center),
     );
 }
 

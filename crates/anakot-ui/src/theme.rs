@@ -60,6 +60,14 @@ pub const BORDER: [f32; 4] = hex(0x45475a);
 pub const BORDER_SUBTLE: [f32; 4] = hex(0x313244);
 /// Mauve focus outline for inputs and active controls.
 pub const BORDER_FOCUS: [f32; 4] = hex_alpha(0xcba6f7, 0.85);
+/// Subtle hover fill for menu rows and collapsible section headers.
+pub const BG_ROW_HOVER: [f32; 4] = hex_alpha(0x45475a, 0.65);
+/// Popover / floating dropdown shadow.
+pub const SHADOW_POPOVER: [f32; 4] = hex_alpha(0x000000, 0.58);
+/// Splitter divider colors across idle, hover, and active-drag states.
+pub const SPLITTER_IDLE: [f32; 4] = BORDER_SUBTLE;
+pub const SPLITTER_HOVER: [f32; 4] = ACCENT_MAUVE;
+pub const SPLITTER_DRAG: [f32; 4] = ACCENT_LAVENDER;
 
 // ---------------------------------------------------------------------------
 // Anakot Catppuccin Purple Brand Accents (sampled from the logo)
@@ -147,15 +155,20 @@ pub const PREVIEW_RAIL_WIDTH: f32 = 48.0;
 pub const TRANSPORT_HEIGHT: f32 = 44.0;
 pub const PREVIEW_TOOL_RAIL_WIDTH: f32 = 42.0;
 pub const TIMELINE_TOOL_RAIL_WIDTH: f32 = 42.0;
-pub const TIMELINE_ACTION_BAR_HEIGHT: f32 = 26.0;
+pub const TIMELINE_ACTION_BAR_HEIGHT: f32 = 0.0;
 pub const TIMELINE_HSCROLL_HEIGHT: f32 = 12.0;
-pub const TRACK_HEADER_WIDTH: f32 = 246.0;
+pub const TRACK_HEADER_WIDTH: f32 = 166.0;
 pub const RULER_HEIGHT: f32 = 24.0;
 pub const STEREO_METER_WIDTH: f32 = 42.0;
 pub const TRACK_ROW_HEIGHT: f32 = 40.0;
 pub const TRACK_KEYFRAME_SUBROW_HEIGHT: f32 = 22.0;
 pub const TRACK_ROW_GAP: f32 = 3.0;
-pub const SPLITTER_THICKNESS: f32 = 4.0;
+/// Interactive hit-band thickness for split-pane resizers (logical px).
+pub const SPLITTER_THICKNESS: f32 = 8.0;
+/// Visible hairline divider thickness inside the splitter hit band.
+pub const SPLITTER_LINE_THICKNESS: f32 = 1.0;
+/// Highlighted divider thickness while hovering or dragging a splitter.
+pub const SPLITTER_ACTIVE_THICKNESS: f32 = 2.0;
 
 pub const RADIUS_CONTROL: f32 = 8.0;
 pub const RADIUS_CLIP: f32 = 6.0;

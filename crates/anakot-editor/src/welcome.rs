@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub const MAX_RECENT_PROJECTS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,24 +35,44 @@ pub fn recent_projects_path() -> PathBuf {
     config_dir().join("recent_projects.json")
 }
 
-/// Default parent directory for brand-new projects created from the Welcome screen.
+pub fn catalog_path() -> PathBuf {
+    config_dir().join("catalog.json")
+}
+
+/// Default parent directory for brand-new projects created from the Projects hub.
 pub fn default_projects_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("ANAKOT_PROJECTS_DIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    anakot_project::default_projects_root()
+}
+
+/// Open a project folder in the OS file manager without blocking the UI thread.
+pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("Project folder no longer exists on disk".to_string());
     }
-    dirs::video_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Anakot Projects")
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(path);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open file manager: {e}"))
 }
 
-pub fn load_recent_projects() -> Vec<RecentProject> {
-    load_recent_projects_from(&recent_projects_path())
-}
-
+#[cfg(test)]
 pub fn load_recent_projects_from(path: &Path) -> Vec<RecentProject> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
@@ -75,6 +96,7 @@ pub fn save_recent_projects_from(path: &Path, items: &[RecentProject]) -> Result
 
 /// Record a project as most-recent, deduplicating by canonical path and
 /// returning the updated list (also persisted to disk on a best-effort basis).
+#[cfg(test)]
 pub fn record_recent_project_at(
     config_file: &Path,
     project_root: &Path,
@@ -106,10 +128,6 @@ pub fn record_recent_project_at(
     items
 }
 
-pub fn record_recent_project(project_root: &Path, name: &str) -> Vec<RecentProject> {
-    record_recent_project_at(&recent_projects_path(), project_root, name)
-}
-
 fn sanitize_project_dir_name(name: &str) -> String {
     let cleaned: String = name
         .trim()
@@ -130,25 +148,25 @@ fn sanitize_project_dir_name(name: &str) -> String {
 
 /// Create a brand-new project folder under `parent` with a unique name and the
 /// standard Anakot scaffold (`project.json`, `motion/`, `assets/`, `.ai-editor/`).
+#[cfg(test)]
 pub fn create_welcome_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    create_project_with_options(parent, name, 1920, 1080, 30.0)
+}
+
+/// Create a new project folder under `parent` with custom canvas dimensions and FPS.
+pub fn create_project_with_options(
+    parent: &Path,
+    name: &str,
+    width: u32,
+    height: u32,
+    fps: f64,
+) -> Result<PathBuf, String> {
     let base = sanitize_project_dir_name(name);
-    fs::create_dir_all(parent).map_err(|e| format!("Could not create projects folder: {e}"))?;
-    for idx in 1..=9999 {
-        let folder_name = if idx == 1 {
-            base.clone()
-        } else {
-            format!("{base} {idx}")
-        };
-        let candidate = parent.join(folder_name);
-        if candidate.exists() {
-            continue;
-        }
-        anakot_project::create_project(&candidate, &base)
-            .map_err(|e| format!("Could not create project: {e}"))?;
-        let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
-        return Ok(canonical);
-    }
-    Err("Could not find an available project folder name".to_string())
+    let candidate = anakot_project::allocate_unique_project_folder(parent, &base)
+        .map_err(|e| format!("Could not prepare projects folder: {e}"))?;
+    anakot_project::create_project_with_settings(&candidate, &base, width, height, fps)
+        .map_err(|e| format!("Could not create project: {e}"))?;
+    Ok(fs::canonicalize(&candidate).unwrap_or(candidate))
 }
 
 #[cfg(test)]

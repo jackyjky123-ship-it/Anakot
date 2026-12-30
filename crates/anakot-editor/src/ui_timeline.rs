@@ -12,28 +12,399 @@
 //!   blade, draggable Horizontal Scrollbar, emerald GPU waveforms, and right-edge
 //!   vertical stereo dB meter (`0` to `-60 dB`).
 
-use crate::quick_add::QuickAddKind;
-use crate::state::{ActiveDrag, EditorState};
+use crate::state::{ActiveDrag, EditorState, TrackAddMenuState};
 use anakot_core::{
-    split_at_playhead, CollisionMode, StripType, TimelineTool, TrackKind, TransitionPlacement,
-    TrimEdge,
+    split_at_playhead, StripType, TimelineTool, TrackKind, TransitionPlacement, TrimEdge,
 };
 use anakot_gpu::{StereoMeterDraw, UiBatchRenderer, UiRect, WaveformDraw, WaveformRenderer};
 use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
-    BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, TEXT_MUTED,
+    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_CANVAS, BG_INPUT, BG_INPUT_HOVER,
+    BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, RADIUS_PILL, STATUS_ERR, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AE_BLUE_BORDER, TRACK_AE_BLUE_FILL, TRACK_AE_BLUE_HOVER,
-    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_HIGH,
-    TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER, TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER,
-    TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL, TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT,
-    TRACK_OVERLAY, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL, TRACK_ROW_GAP, TRACK_ROW_HEIGHT,
+    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_HIGH, TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER,
+    TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER, TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL,
+    TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL,
+    TRACK_ROW_GAP, TRACK_ROW_HEIGHT,
 };
 use anakot_ui::{
-    draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon, InputState,
-    StudioLayout, TextAlign, TextRenderer, TextStyle,
+    draw_icon, draw_icon_button, draw_popover_frame, draw_popover_row, draw_text_button,
+    ButtonTone, HitMap, Icon, InputState, StudioLayout, TextAlign, TextRenderer, TextStyle,
 };
 
 const MIN_TRANSITION_HANDLE_CLIP_W: f32 = 44.0;
+
+/// Render and handle the context-aware timeline track `+` popover on `overlay`
+/// BEFORE underlying studio panels handle pointer input (zero click-through!).
+pub fn render_track_add_menu_popover(
+    state: &mut EditorState,
+    win: UiRect,
+    overlay: &mut UiBatchRenderer,
+    text: &mut TextRenderer,
+    hits: &mut HitMap,
+    input: &mut InputState,
+) -> bool {
+    let Some(menu) = state.track_add_menu.clone() else {
+        return false;
+    };
+    let Some(track) = state
+        .manifest
+        .tracks
+        .iter()
+        .find(|t| t.id == menu.track_id)
+        .cloned()
+    else {
+        state.track_add_menu = None;
+        return false;
+    };
+
+    // Clicking the trigger `+` button a second time toggles the menu closed cleanly.
+    if input.mouse_pressed && menu.anchor.contains(input.mouse_pos[0], input.mouse_pos[1]) {
+        state.track_add_menu = None;
+        return true;
+    }
+
+    let row_h = 28.0;
+    let hdr_h = 22.0;
+    let (primary_rows, add_track_label, widest_row_label) = match track.kind {
+        TrackKind::Video => (4usize, "Add Video Track", "Add Video Track"),
+        TrackKind::Audio => (2usize, "Add Audio Track", "Voiceover / Text to Speech…"),
+        TrackKind::Caption => (3usize, "Add Caption Track", "Add Caption Track"),
+        TrackKind::Comment => (0usize, "Add Track", "Unlock Track"),
+    };
+    let div_h = if primary_rows > 0 { 9.0 } else { 0.0 };
+    let header_title = format!("Add to {}", track.name);
+    let (hdr_w, _) = text.measure_line(&header_title, TextStyle::ui_bold(10.5, TEXT_MUTED));
+    let (row_w, _) = text.measure_line(widest_row_label, TextStyle::ui(11.5, TEXT_PRIMARY));
+    let hdr_needed = hdr_w + if track.locked { 78.0 } else { 24.0 };
+    let row_needed = 27.0 + row_w + 22.0;
+    let mw = hdr_needed.max(row_needed).clamp(146.0, 226.0);
+    let mh = 5.0 + hdr_h + primary_rows as f32 * row_h + div_h + 2.0 * row_h + 5.0;
+
+    let min_x = win.x + 8.0;
+    let max_x = (win.x + win.w - mw - 8.0).max(min_x);
+    let menu_x = menu.anchor.x.clamp(min_x, max_x);
+    // Prefer opening above the bottom timeline `+` button when below would overflow window.
+    let mut menu_y = menu.anchor.y - mh - 4.0;
+    if menu_y < win.y + 8.0 {
+        menu_y = (menu.anchor.y + menu.anchor.h + 4.0).min((win.y + win.h - mh - 8.0).max(win.y + 8.0));
+    }
+    let menu_r = UiRect::new(menu_x, menu_y, mw, mh);
+    hits.register("popover:track_add_menu", menu_r, 55);
+    draw_popover_frame(overlay, menu_r);
+
+    // Popover header: track label + optional red Locked badge
+    let mut ry = menu_r.y + 5.0;
+    text.draw_label(
+        overlay,
+        UiRect::new(
+            menu_r.x + 11.0,
+            ry,
+            (menu_r.w - if track.locked { 72.0 } else { 20.0 }).max(32.0),
+            hdr_h,
+        ),
+        &header_title,
+        TextStyle::ui_bold(10.5, TEXT_MUTED),
+    );
+    if track.locked {
+        let lock_pill = UiRect::new(menu_r.x + menu_r.w - 58.0, ry + 3.0, 50.0, 17.0);
+        overlay.push_rounded_rect(
+            lock_pill,
+            theme::hex_alpha(0xf38ba8, 0.16),
+            RADIUS_PILL,
+            theme::hex_alpha(0xf38ba8, 0.55),
+            1.0,
+        );
+        text.draw_label(
+            overlay,
+            lock_pill,
+            "Locked",
+            TextStyle::ui_bold(9.5, STATUS_ERR).with_align(TextAlign::Center),
+        );
+    }
+    ry += hdr_h;
+
+    let mut consumed = false;
+    match track.kind {
+        TrackKind::Video => {
+            let r_imp = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:import_media",
+                r_imp,
+                "Import Media…",
+                Some(Icon::Video),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.begin_track_media_import(&track.id, TrackKind::Video);
+                return true;
+            }
+            ry += row_h;
+
+            let r_txt = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:text",
+                r_txt,
+                "Text",
+                Some(Icon::TextLayer),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_text_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+
+            let r_shp = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:shape",
+                r_shp,
+                "Shape",
+                Some(Icon::Shapes),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_shape_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+
+            let r_paint = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:paint",
+                r_paint,
+                "Paint",
+                Some(Icon::Palette),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_paint_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+        }
+        TrackKind::Audio => {
+            let r_aud = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:import_audio",
+                r_aud,
+                "Import Audio…",
+                Some(Icon::Volume),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.begin_track_media_import(&track.id, TrackKind::Audio);
+                return true;
+            }
+            ry += row_h;
+
+            let r_vo = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:voiceover",
+                r_vo,
+                "Voiceover / Text to Speech…",
+                Some(Icon::Mic),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.begin_track_voiceover(&track.id);
+                return true;
+            }
+            ry += row_h;
+        }
+        TrackKind::Caption => {
+            let r_txt = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:text",
+                r_txt,
+                "Text",
+                Some(Icon::TextLayer),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_text_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+
+            let r_shp = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:shape",
+                r_shp,
+                "Shape",
+                Some(Icon::Shapes),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_shape_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+
+            let r_paint = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+            if draw_popover_row(
+                overlay,
+                text,
+                hits,
+                input,
+                "timeline:add_menu:paint",
+                r_paint,
+                "Paint",
+                Some(Icon::Palette),
+                None,
+                false,
+                60,
+            )
+            .clicked
+            {
+                state.track_add_menu = None;
+                state.add_paint_layer_on_track(&track.id);
+                return true;
+            }
+            ry += row_h;
+        }
+        TrackKind::Comment => {}
+    }
+
+    if primary_rows > 0 {
+        let div_y = ry + 4.5;
+        overlay.push_line(
+            [menu_r.x + 10.0, div_y],
+            [menu_r.x + menu_r.w - 10.0, div_y],
+            1.0,
+            BORDER_SUBTLE,
+        );
+        ry += 9.0;
+    }
+
+    let r_lock = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+    if draw_popover_row(
+        overlay,
+        text,
+        hits,
+        input,
+        "timeline:add_menu:lock_track",
+        r_lock,
+        if track.locked {
+            "Unlock Track"
+        } else {
+            "Lock Track"
+        },
+        Some(if track.locked { Icon::Unlock } else { Icon::Lock }),
+        None,
+        track.locked,
+        60,
+    )
+    .clicked
+    {
+        state.track_add_menu = None;
+        let mut next = state.manifest.clone();
+        let mut locked_now = false;
+        if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == track.id) {
+            tr.locked = !tr.locked;
+            locked_now = tr.locked;
+        }
+        state.commit_manifest(next);
+        state.show_toast(if locked_now {
+            "Track locked"
+        } else {
+            "Track unlocked"
+        });
+        return true;
+    }
+    ry += row_h;
+
+    let r_add_tr = UiRect::new(menu_r.x + 5.0, ry, menu_r.w - 10.0, row_h);
+    if draw_popover_row(
+        overlay,
+        text,
+        hits,
+        input,
+        "timeline:add_menu:add_track",
+        r_add_tr,
+        add_track_label,
+        Some(Icon::Plus),
+        None,
+        false,
+        60,
+    )
+    .clicked
+    {
+        state.track_add_menu = None;
+        state.add_track(track.kind);
+        consumed = true;
+    }
+
+    if input.mouse_pressed && !consumed {
+        state.track_add_menu = None;
+        consumed = true;
+    }
+
+    consumed || (input.mouse_pressed && menu_r.contains(input.mouse_pos[0], input.mouse_pos[1]))
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_timeline(
@@ -48,7 +419,6 @@ pub fn render_timeline(
 ) {
     let (
         Some(tl_rect),
-        Some(action_bar),
         Some(headers_rect),
         Some(ruler_rect),
         Some(tracks_rect),
@@ -56,7 +426,6 @@ pub fn render_timeline(
         Some(meter_rect),
     ) = (
         layout.timeline,
-        layout.timeline_action_bar,
         layout.timeline_headers,
         layout.timeline_ruler,
         layout.timeline_tracks,
@@ -76,11 +445,8 @@ pub fn render_timeline(
         BORDER,
     );
 
-    // 1. Compact Timeline Action Bar (Split, Duplicate, Delete, Zoom - / + / Fit)
-    // (The vertical tool strip now lives at the right edge of the preview center zone.)
-    render_action_bar(state, action_bar, tracks_rect.w, ui, text, hits, input);
-
-    // 3. Track header corner cell above headers (aligns cleanly with ruler)
+    // 1. Track header corner cell above track headers (aligns cleanly with ruler)
+    // Houses compact zoom controls (- 100% + Fit) with zero separate action-bar clutter.
     let corner_r = UiRect::new(headers_rect.x, ruler_rect.y, headers_rect.w, ruler_rect.h);
     ui.push_rect(corner_r, BG_WINDOW);
     ui.push_line(
@@ -95,12 +461,7 @@ pub fn render_timeline(
         1.0,
         BORDER_SUBTLE,
     );
-    text.draw_label(
-        ui,
-        UiRect::new(corner_r.x + 10.0, corner_r.y, corner_r.w - 16.0, corner_r.h),
-        "Tracks",
-        TextStyle::ui(11.0, TEXT_MUTED),
-    );
+    render_ruler_corner_zoom(state, corner_r, tracks_rect.w, ui, text, hits, input);
 
     // 4. Handle Ctrl+Wheel cursor-anchored zoom & synchronized vertical/horizontal wheel scroll
     // over BOTH `headers_rect` and `tracks_rect` (and `ruler_rect`).
@@ -177,122 +538,22 @@ fn max_timeline_scroll_x(state: &EditorState, viewport_w: f32) -> f64 {
     (total_span - visible_sec).max(0.0)
 }
 
+/// Compact zoom strip tucked inside the top-left ruler corner above track headers.
 #[allow(clippy::too_many_arguments)]
-fn render_action_bar(
+fn render_ruler_corner_zoom(
     state: &mut EditorState,
-    bar: UiRect,
+    corner: UiRect,
     tracks_w: f32,
     ui: &mut UiBatchRenderer,
     text: &mut TextRenderer,
     hits: &mut HitMap,
     input: &InputState,
 ) {
-    ui.push_rect(bar, BG_WINDOW);
-    ui.push_line(
-        [bar.x, bar.y + bar.h - 0.5],
-        [bar.x + bar.w, bar.y + bar.h - 0.5],
-        1.0,
-        BORDER_SUBTLE,
-    );
+    let bh = (corner.h - 4.0).clamp(16.0, 20.0);
+    let by = corner.y + (corner.h - bh) * 0.5;
+    let mut rx = corner.x + corner.w - 6.0;
 
-    let compact = bar.w < 540.0;
-    let bh = 20.0;
-    let by = bar.y + (bar.h - bh) * 0.5;
-    let mut lx = bar.x + 8.0;
-
-    // Split (S)
-    let split_w = if compact { 46.0 } else { 62.0 };
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "timeline:action_split",
-        UiRect::new(lx, by, split_w, bh),
-        if compact { "Split" } else { "Split S" },
-        None,
-        ButtonTone::Filled,
-        5.0,
-        10,
-    )
-    .clicked
-    {
-        state.split_at_current_playhead();
-    }
-    lx += split_w + 5.0;
-
-    // Duplicate (Ctrl+D)
-    let dup_w = if compact { 44.0 } else { 66.0 };
-    let has_sel = !state.selected_clip_ids.is_empty();
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "timeline:action_duplicate",
-        UiRect::new(lx, by, dup_w, bh),
-        if compact { "Dup" } else { "Duplicate" },
-        None,
-        if has_sel {
-            ButtonTone::Filled
-        } else {
-            ButtonTone::Subtle
-        },
-        5.0,
-        10,
-    )
-    .clicked
-    {
-        state.duplicate_selected();
-    }
-    lx += dup_w + 5.0;
-
-    // Delete (Del)
-    let del_w = if compact { 42.0 } else { 54.0 };
-    if draw_text_button(
-        ui,
-        text,
-        hits,
-        input,
-        "timeline:action_delete",
-        UiRect::new(lx, by, del_w, bh),
-        if compact { "Del" } else { "Delete" },
-        None,
-        if has_sel {
-            ButtonTone::AccentOutline
-        } else {
-            ButtonTone::Subtle
-        },
-        5.0,
-        10,
-    )
-    .clicked
-    {
-        state.delete_selected(false);
-    }
-    lx += del_w + 8.0;
-
-    // Active collision mode indicator chip (if room allows)
-    let mode_label = match state.collision_mode {
-        CollisionMode::Block => "Block",
-        CollisionMode::Overwrite => "Overwrite",
-        CollisionMode::NewTrack => "New Track",
-    };
-    let right_group_w = if compact { 114.0 } else { 156.0 };
-    if bar.x + bar.w - right_group_w - lx > 72.0 {
-        let chip_r = UiRect::new(lx, by + 1.0, 66.0, bh - 2.0);
-        ui.push_rounded_rect(chip_r, BG_ELEVATED, 5.0, BORDER_SUBTLE, 1.0);
-        text.draw_label(
-            ui,
-            chip_r,
-            mode_label,
-            TextStyle::ui(10.0, TEXT_SECONDARY).with_align(TextAlign::Center),
-        );
-    }
-
-    // Right side: Zoom - | Zoom readout | Zoom + | Fit
-    let mut rx = bar.x + bar.w - 8.0;
-    let fit_w = 34.0;
+    let fit_w = 30.0;
     rx -= fit_w;
     if draw_text_button(
         ui,
@@ -303,8 +564,8 @@ fn render_action_bar(
         UiRect::new(rx, by, fit_w, bh),
         "Fit",
         None,
-        ButtonTone::Filled,
-        5.0,
+        ButtonTone::Subtle,
+        4.0,
         10,
     )
     .clicked
@@ -312,15 +573,15 @@ fn render_action_bar(
         state.zoom_timeline_fit(tracks_w);
     }
 
-    rx -= 24.0;
+    rx -= 20.0;
     if draw_icon_button(
         ui,
         hits,
         input,
         "timeline:zoom_in",
-        UiRect::new(rx, by, 20.0, bh),
+        UiRect::new(rx, by, 18.0, bh),
         Icon::Plus,
-        ButtonTone::Filled,
+        ButtonTone::Subtle,
         10,
     )
     .clicked
@@ -328,25 +589,26 @@ fn render_action_bar(
         state.pixels_per_sec = (state.pixels_per_sec * 1.25).clamp(18.0, 420.0);
     }
 
-    if !compact {
-        rx -= 46.0;
+    let show_pct = corner.w >= 140.0;
+    if show_pct {
+        rx -= 38.0;
         text.draw_label(
             ui,
-            UiRect::new(rx, by, 44.0, bh),
+            UiRect::new(rx, by, 36.0, bh),
             &format!("{}%", (state.pixels_per_sec / 86.0 * 100.0).round() as i32),
-            TextStyle::mono(10.0, TEXT_SECONDARY).with_align(TextAlign::Center),
+            TextStyle::mono(9.5, TEXT_MUTED).with_align(TextAlign::Center),
         );
     }
 
-    rx -= 24.0;
+    rx -= 20.0;
     if draw_icon_button(
         ui,
         hits,
         input,
         "timeline:zoom_out",
-        UiRect::new(rx, by, 20.0, bh),
+        UiRect::new(rx, by, 18.0, bh),
         Icon::Minus,
-        ButtonTone::Filled,
+        ButtonTone::Subtle,
         10,
     )
     .clicked
@@ -474,10 +736,9 @@ fn render_tracks_and_clips(
     let mut track_rects: Vec<(String, TrackKind, UiRect)> = Vec::with_capacity(tracks_sorted.len());
     let mut kf_subrow_layout: Vec<(KeyframeTrackRow, UiRect)> = Vec::new();
     let mut toggle_track_vis: Option<(String, TrackKind)> = None;
-    let mut toggle_track_lock: Option<String> = None;
     let mut toggle_track_expand: Option<String> = None;
-    let mut add_track_kind: Option<TrackKind> = None;
-    let mut quick_add_action: Option<(QuickAddKind, String)> = None;
+    let mut open_add_menu: Option<TrackAddMenuState> = None;
+    let mut kind_action: Option<(String, TrackKind)> = None;
     let mut clicked_track_select: Option<String> = None;
     let mut jump_kf_time: Option<(String, f64)> = None;
 
@@ -497,35 +758,34 @@ fn render_tracks_and_clips(
         let hdr_r = UiRect::new(headers_rect.x, row_y, headers_rect.w - 1.0, TRACK_ROW_HEIGHT);
         let hdr_visible = hdr_r.y + hdr_r.h >= headers_rect.y && hdr_r.y <= headers_rect.y + headers_rect.h;
         if hdr_visible {
-            let accent = match tr.kind {
-                TrackKind::Video => TRACK_AE_BLUE_BORDER,
-                TrackKind::Audio => TRACK_AUDIO,
-                TrackKind::Caption => TRACK_CAPTION_GOLD_BORDER,
-                TrackKind::Comment => TRACK_OVERLAY,
+            let pill_fill = match tr.kind {
+                TrackKind::Video => {
+                    if tr.locked {
+                        theme::hex(0x274775)
+                    } else {
+                        theme::hex(0x3584e4)
+                    }
+                }
+                TrackKind::Audio => {
+                    if tr.locked {
+                        theme::hex(0x235938)
+                    } else {
+                        theme::hex(0x2d8a4e)
+                    }
+                }
+                TrackKind::Caption => TRACK_CAPTION_GOLD_FILL,
+                TrackKind::Comment => TRACK_OVERLAY_FILL,
             };
 
             let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
             let hdr_bg = if is_selected_track {
-                theme::hex(0x313244)
+                theme::hex(0x262738)
             } else if tr.locked {
-                theme::hex(0x11111b)
+                theme::hex(0x13131f)
             } else {
                 theme::hex(0x181825)
             };
             ui.push_rect(hdr_r, hdr_bg);
-            ui.push_rect(
-                UiRect::new(
-                    hdr_r.x,
-                    hdr_r.y + 2.0,
-                    if is_selected_track { 4.0 } else { 3.0 },
-                    hdr_r.h - 4.0,
-                ),
-                if is_selected_track {
-                    ACCENT_LAVENDER
-                } else {
-                    accent
-                },
-            );
             ui.push_line(
                 [hdr_r.x, hdr_r.y + hdr_r.h],
                 [hdr_r.x + hdr_r.w, hdr_r.y + hdr_r.h],
@@ -533,43 +793,34 @@ fn render_tracks_and_clips(
                 BORDER_SUBTLE,
             );
 
-            // Non-overlapping horizontal icon strip:
-            // - Video rows:   [Name] [Vis] [Lock] [+] | [A] [Shapes] [Effect] [Image]
-            // - Caption rows: [Name] [Vis] [Lock] [+] | [A]
-            // - Audio rows:   [Name] [Mute] [Lock] [+]
-            let quick_buttons = QuickAddKind::track_header_buttons(tr.kind);
-            let min_hdr_w = if quick_buttons.len() <= 1 { 150.0 } else { 210.0 };
-            let show_quick_add = !quick_buttons.is_empty() && hdr_r.w >= min_hdr_w;
-            let icon_s = if show_quick_add { 21.0 } else { 22.0 };
-            let icon_gap = if show_quick_add { 2.0 } else { 4.0 };
-            let iy = hdr_r.y + (hdr_r.h - icon_s) * 0.5;
-            let core_w = icon_s * 3.0 + icon_gap * 2.0;
-            let quick_w = if show_quick_add {
-                let n = quick_buttons.len() as f32;
-                n * icon_s + (n - 1.0).max(0.0) * icon_gap + 5.0
-            } else {
-                0.0
-            };
-            let right_edge = hdr_r.x + hdr_r.w - 5.0;
-            let trio_x = (right_edge - quick_w - core_w).max(hdr_r.x + 36.0);
-
-            // Track name cell strictly bounded left of `trio_x` (zero overlap!)
-            let name_hit = UiRect::new(
-                hdr_r.x + 4.0,
-                hdr_r.y,
-                (trio_x - (hdr_r.x + 6.0)).max(24.0),
-                hdr_r.h,
+            // Clean Shrimply-style track header:
+            // [Colored Track Pill (V2/V1/A1/A2)] [Vis/Mute Pill] [+] [Video/Mic Icon]
+            let pill_w = 40.0_f32.min((hdr_r.w * 0.28).max(32.0));
+            let pill_r = UiRect::new(hdr_r.x, hdr_r.y + 1.0, pill_w, hdr_r.h - 2.0);
+            // Flush-left edge with smoothly rounded right corners
+            ui.push_rounded_rect(
+                pill_r,
+                pill_fill,
+                7.0,
+                if is_selected_track {
+                    theme::hex(0xffffff)
+                } else {
+                    [0.0; 4]
+                },
+                if is_selected_track { 1.25 } else { 0.0 },
             );
+            ui.push_rect(UiRect::new(pill_r.x, pill_r.y, 7.0, pill_r.h), pill_fill);
+
             hits.register(
                 format!("track:select:{}", tr.id),
-                name_hit.intersect(headers_rect),
+                pill_r.intersect(headers_rect),
                 10,
             );
             if pointer_in_headers
-                && name_hit.contains(input.mouse_pos[0], input.mouse_pos[1])
+                && pill_r.contains(input.mouse_pos[0], input.mouse_pos[1])
                 && input.mouse_pressed
             {
-                if has_kfs && input.mouse_pos[0] >= name_hit.x + name_hit.w - 14.0 {
+                if has_kfs && input.double_clicked {
                     toggle_track_expand = Some(tr.id.clone());
                 } else {
                     clicked_track_select = Some(tr.id.clone());
@@ -577,31 +828,28 @@ fn render_tracks_and_clips(
             }
             text.draw_label(
                 ui,
-                UiRect::new(
-                    name_hit.x + 4.0,
-                    name_hit.y,
-                    (name_hit.w - if has_kfs { 14.0 } else { 4.0 }).max(16.0),
-                    name_hit.h,
-                ),
+                pill_r,
                 &tr.name,
-                TextStyle::mono(
-                    11.0,
-                    if is_selected_track {
-                        TEXT_PRIMARY
-                    } else if tr.locked {
-                        TEXT_MUTED
+                TextStyle::ui_bold(
+                    12.0,
+                    if tr.locked {
+                        TEXT_SECONDARY
                     } else {
-                        accent
+                        theme::hex(0xffffff)
                     },
-                ),
+                )
+                .with_align(TextAlign::Center),
             );
-            if has_kfs {
-                let chev_r = UiRect::new(
-                    name_hit.x + name_hit.w - 13.0,
-                    hdr_r.y + (hdr_r.h - 10.0) * 0.5,
-                    10.0,
-                    10.0,
+            if tr.locked {
+                draw_icon(
+                    ui,
+                    Icon::Lock,
+                    UiRect::new(pill_r.x + pill_r.w - 11.0, pill_r.y + 2.0, 9.0, 9.0),
+                    theme::hex(0xf9e2af),
                 );
+            } else if has_kfs {
+                let chev_r = UiRect::new(pill_r.x + pill_r.w - 11.0, pill_r.y + pill_r.h - 11.0, 9.0, 9.0);
+                hits.register(format!("track:kf_expand:{}", tr.id), chev_r, 11);
                 draw_icon(
                     ui,
                     if is_expanded {
@@ -610,10 +858,25 @@ fn render_tracks_and_clips(
                         Icon::ChevronRight
                     },
                     chev_r,
-                    ACCENT_LAVENDER,
+                    theme::hex(0xffffff),
                 );
+                if pointer_in_headers
+                    && chev_r.contains(input.mouse_pos[0], input.mouse_pos[1])
+                    && input.mouse_pressed
+                {
+                    toggle_track_expand = Some(tr.id.clone());
+                    clicked_track_select = None;
+                }
             }
 
+            // Three evenly spaced controls to the right of the colored pill
+            let controls_x = pill_r.x + pill_r.w + 8.0;
+            let controls_w = (hdr_r.x + hdr_r.w - controls_x - 6.0).max(66.0);
+            let btn_s = 28.0_f32.min((controls_w / 3.2).max(20.0));
+            let gap = ((controls_w - btn_s * 3.0) * 0.5).clamp(2.0, 12.0);
+            let by = hdr_r.y + (hdr_r.h - btn_s) * 0.5;
+
+            // 1. Visibility / Mute rounded pill button
             let vis_icon = match tr.kind {
                 TrackKind::Audio => {
                     if tr.muted {
@@ -637,8 +900,7 @@ fn render_tracks_and_clips(
                     }
                 }
             };
-
-            let vis_r = UiRect::new(trio_x, iy, icon_s, icon_s);
+            let vis_r = UiRect::new(controls_x, by, btn_s, btn_s);
             let vis_resp = draw_icon_button(
                 ui,
                 hits,
@@ -657,26 +919,17 @@ fn render_tracks_and_clips(
                 toggle_track_vis = Some((tr.id.clone(), tr.kind));
             }
 
-            let lock_r = UiRect::new(trio_x + icon_s + icon_gap, iy, icon_s, icon_s);
-            let lock_resp = draw_icon_button(
-                ui,
-                hits,
-                input,
-                &format!("track:lock:{}", tr.id),
-                lock_r,
-                if tr.locked { Icon::Lock } else { Icon::Unlock },
-                if tr.locked {
-                    ButtonTone::AccentOutline
-                } else {
-                    ButtonTone::Subtle
-                },
-                10,
-            );
-            if pointer_in_headers && lock_resp.clicked {
-                toggle_track_lock = Some(tr.id.clone());
+            // 2. Context-aware `+` Add popover trigger
+            let add_r = UiRect::new(controls_x + btn_s + gap, by, btn_s, btn_s);
+            let add_menu_open_here = state
+                .track_add_menu
+                .as_ref()
+                .is_some_and(|m| m.track_id == tr.id);
+            if add_menu_open_here {
+                if let Some(m) = state.track_add_menu.as_mut() {
+                    m.anchor = add_r;
+                }
             }
-
-            let add_r = UiRect::new(trio_x + (icon_s + icon_gap) * 2.0, iy, icon_s, icon_s);
             let add_resp = draw_icon_button(
                 ui,
                 hits,
@@ -684,41 +937,39 @@ fn render_tracks_and_clips(
                 &format!("track:add:{}", tr.id),
                 add_r,
                 Icon::Plus,
-                ButtonTone::Subtle,
+                if add_menu_open_here {
+                    ButtonTone::AccentOutline
+                } else {
+                    ButtonTone::Subtle
+                },
                 10,
             );
             if pointer_in_headers && add_resp.clicked {
-                add_track_kind = Some(tr.kind);
+                open_add_menu = Some(TrackAddMenuState {
+                    track_id: tr.id.clone(),
+                    anchor: add_r,
+                });
             }
 
-            // Quick-add layer icons per track family:
-            // Video -> [Text] [Shape] [Paint] [Background]; Caption -> [Text] only; Audio -> none.
-            if show_quick_add {
-                let mut qx = add_r.x + add_r.w + 4.0;
-                ui.push_line([qx - 2.0, iy + 3.0], [qx - 2.0, iy + icon_s - 3.0], 1.0, BORDER_SUBTLE);
-                for &qkind in quick_buttons {
-                    let (qicon, qid_prefix) = match qkind {
-                        QuickAddKind::Text => (Icon::TextLayer, "track:add_text"),
-                        QuickAddKind::Shape => (Icon::Shapes, "track:add_shape"),
-                        QuickAddKind::Paint => (Icon::Palette, "track:add_paint"),
-                        QuickAddKind::Background => (Icon::Wallpaper, "track:add_background"),
-                    };
-                    let qr = UiRect::new(qx, iy, icon_s, icon_s);
-                    let resp = draw_icon_button(
-                        ui,
-                        hits,
-                        input,
-                        &format!("{qid_prefix}:{}", tr.id),
-                        qr,
-                        qicon,
-                        ButtonTone::Subtle,
-                        10,
-                    );
-                    if pointer_in_headers && resp.clicked {
-                        quick_add_action = Some((qkind, tr.id.clone()));
-                    }
-                    qx += icon_s + icon_gap;
-                }
+            // 3. Right track-kind icon button (Video -> Import Media, Audio -> Voiceover, Caption -> Text)
+            let kind_icon = match tr.kind {
+                TrackKind::Audio => Icon::Mic,
+                TrackKind::Caption => Icon::TextLayer,
+                _ => Icon::Video,
+            };
+            let kind_r = UiRect::new(controls_x + (btn_s + gap) * 2.0, by, btn_s, btn_s);
+            let kind_resp = draw_icon_button(
+                ui,
+                hits,
+                input,
+                &format!("track:kind_action:{}", tr.id),
+                kind_r,
+                kind_icon,
+                ButtonTone::Subtle,
+                10,
+            );
+            if pointer_in_headers && kind_resp.clicked {
+                kind_action = Some((tr.id.clone(), tr.kind));
             }
         }
 
@@ -802,12 +1053,17 @@ fn render_tracks_and_clips(
         state.select_single_clip(Some(cid));
         state.user_scrub_to(target_t.max(0.0));
     }
-    if let Some((qkind, tid)) = quick_add_action {
-        match qkind {
-            QuickAddKind::Text => state.add_text_layer_on_track(&tid),
-            QuickAddKind::Shape => state.add_shape_layer_on_track(&tid),
-            QuickAddKind::Paint => state.add_paint_layer_on_track(&tid),
-            QuickAddKind::Background => state.add_background_layer_on_track(&tid),
+    if let Some((tid, kind)) = kind_action {
+        match kind {
+            TrackKind::Audio => {
+                state.begin_track_voiceover(&tid);
+            }
+            TrackKind::Caption => {
+                state.add_text_layer_on_track(&tid);
+            }
+            _ => {
+                state.begin_track_media_import(&tid, TrackKind::Video);
+            }
         }
     }
     if let Some((tid, kind)) = toggle_track_vis {
@@ -821,22 +1077,8 @@ fn render_tracks_and_clips(
         }
         state.commit_manifest(next);
     }
-    if let Some(tid) = toggle_track_lock {
-        let mut next = state.manifest.clone();
-        let mut locked_now = false;
-        if let Some(tr) = next.tracks.iter_mut().find(|t| t.id == tid) {
-            tr.locked = !tr.locked;
-            locked_now = tr.locked;
-        }
-        state.commit_manifest(next);
-        state.show_toast(if locked_now {
-            "Track locked"
-        } else {
-            "Track unlocked"
-        });
-    }
-    if let Some(kind) = add_track_kind {
-        state.add_track(kind);
+    if let Some(menu) = open_add_menu {
+        state.track_add_menu = Some(menu);
     }
 
     // Track lane backgrounds + clip rendering & topmost/selected hit-testing

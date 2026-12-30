@@ -75,6 +75,9 @@ pub enum Icon {
     VisualLayer,
     Settings,
     Wallpaper,
+    Layout,
+    MoreHorizontal,
+    Edit,
 }
 
 /// Draw `icon` centered inside `rect` using `color`.
@@ -742,6 +745,41 @@ pub fn draw_icon(ui: &mut UiBatchRenderer, icon: Icon, rect: UiRect, color: [f32
                 color,
                 [0.0; 4],
                 0.0,
+            );
+        }
+        Icon::Layout => {
+            let box_r = UiRect::new(cx - r, cy - r * 0.86, r * 2.0, r * 1.72);
+            ui.push_rounded_rect(box_r, [0.0; 4], 2.5, color, stroke);
+            let div_x = box_r.x + box_r.w * 0.38;
+            let div_y = box_r.y + box_r.h * 0.62;
+            ui.push_line([box_r.x + 1.0, div_y], [box_r.x + box_r.w - 1.0, div_y], stroke, color);
+            ui.push_line([div_x, box_r.y + 1.0], [div_x, div_y], stroke, color);
+        }
+        Icon::MoreHorizontal => {
+            let dot_r = (s * 0.095).clamp(1.2, 2.0);
+            for dx in [-0.55, 0.0, 0.55] {
+                ui.push_circle(cx + r * dx, cy, dot_r, color, [0.0; 4], 0.0);
+            }
+        }
+        Icon::Edit => {
+            // Diagonal pencil body + tip + baseline
+            ui.push_line(
+                [cx - r * 0.58, cy + r * 0.58],
+                [cx + r * 0.54, cy - r * 0.54],
+                stroke * 1.15,
+                color,
+            );
+            ui.push_line(
+                [cx - r * 0.78, cy + r * 0.78],
+                [cx - r * 0.52, cy + r * 0.52],
+                stroke * 0.9,
+                color,
+            );
+            ui.push_line(
+                [cx + r * 0.28, cy - r * 0.74],
+                [cx + r * 0.74, cy - r * 0.28],
+                stroke,
+                color,
             );
         }
     }

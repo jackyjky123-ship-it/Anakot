@@ -16,6 +16,7 @@ anakot-gpu = { workspace = true }
 anakot-mcp = { workspace = true }
 anakot-media = { workspace = true }
 anakot-project = { workspace = true }
+anakot-settings = { workspace = true }
 anakot-tts = { workspace = true }
 anakot-ui = { workspace = true }
 anakot-updater = { workspace = true }

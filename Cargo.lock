@@ -75,6 +75,7 @@ dependencies = [
  "anakot-mcp",
  "anakot-media",
  "anakot-project",
+ "anakot-settings",
  "anakot-tts",
  "anakot-ui",
  "anakot-updater",
@@ -171,6 +172,18 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "uuid",
+]
+
+[[package]]
+name = "anakot-settings"
+version = "0.10.0"
+dependencies = [
+ "chrono",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

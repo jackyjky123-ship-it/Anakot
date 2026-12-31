@@ -20,10 +20,18 @@
 
 ## Phase 0 — Baseline & Clean-Room Guardrails
 
-- [ ] Verify existing uncommitted work in the workspace is untouched and `plan.md` remains unmodified.
-- [ ] Run targeted baseline checks on affected crates (`cargo test -p anakot-ui -p anakot-editor`) and record results.
-- [ ] Capture baseline headless PNG snapshots (`--snapshot`) to `/tmp/anakot-baseline/` for default studio, current header menu, `--demo-settings`, `--demo-shortcuts`, `--demo-mcp`, and `--demo-update-modal`.
-- [ ] Confirm data locations: `settings.json`, `secrets.json`, `ui.json`, `recent_projects.json`, `catalog.json`, and Anakot cache directories.
+- [x] Verify existing uncommitted work in the workspace is untouched and `plan.md` remains unmodified.
+- [x] Run targeted baseline checks on affected crates (`cargo test -p anakot-ui -p anakot-editor`) and record results.
+- [x] Capture baseline headless PNG snapshots (`--snapshot`) to `/tmp/anakot-baseline/` for default studio, current header menu, `--demo-settings`, `--demo-shortcuts`, `--demo-mcp`, and `--demo-update-modal`.
+- [x] Confirm data locations: `settings.json`, `secrets.json`, `ui.json`, `recent_projects.json`, `catalog.json`, and Anakot cache directories.
+
+> **Phase 0 notes:**
+> - **Workspace & `plan.md`:** `plan.md` is unmodified (`git diff --stat plan.md` empty); only Phase 1 changes (`Cargo.toml`, `Cargo.lock`, `crates/anakot-settings/`, `crates/anakot-editor/Cargo.toml`, `crates/anakot-editor/src/settings.rs`, `tasks.md`) are in the working tree.
+> - **Targeted baseline tests:** `cargo test -p anakot-ui --offline` (14 passed, 0 failed) and `cargo test -p anakot-editor --offline` (95 passed, 0 failed).
+> - **Baseline snapshots (`/tmp/anakot-baseline/`, 1440x900, isolated via `ANAKOT_CONFIG_DIR=/tmp/anakot-baseline-cfg`):** `default-studio.png` (358K), `demo-settings.png` (361K), `demo-shortcuts.png` (374K), `demo-mcp.png` (348K), `demo-update-modal.png` (358K). *(Note: current header menu has no standalone `--demo-*` CLI flag yet; `--demo-project-menu` is added in Phase 2.)*
+> - **Confirmed data locations:**
+>   - Config (`~/.config/anakot/`, honoring `ANAKOT_CONFIG_DIR` and `ANAKOT_SETTINGS_PATH` for `settings.json`): `settings.json`, `secrets.json` (mode `0600`), `ui.json`, `recent_projects.json`, `catalog.json`, `updater.json`.
+>   - Cache: `~/.cache/anakot/workspaces/` (via `dirs::cache_dir()/anakot/workspaces`) and per-project `<project_root>/.cache/tts/` (with quota fallback to `~/.config/anakot/` when no project root is active).
 
 **Exit criteria:** Baseline test results and reference PNGs recorded before implementation changes begin.
 
@@ -31,9 +39,9 @@
 
 ## Phase 1 — Settings Core, Validation & Persistence (`crates/anakot-settings`)
 
-- [ ] Add `"crates/anakot-settings"` to `[workspace.members]` and `[workspace.dependencies]` in `Cargo.toml`.
-- [ ] Create `crates/anakot-settings/Cargo.toml` (`serde`, `serde_json`, `dirs`, `chrono`, `thiserror`; dev-dep `tempfile`).
-- [ ] Create `crates/anakot-settings/src/registry.rs` with `PreferenceId`, `PreferenceMeta`, `PreferenceCategory`, `PreferenceGroup`, `ControlKind` (`Toggle`, `Integer`, `Decimal`, `Color`, `Choice`, `Text`, `FontFamily`, `Path`), `WindowStyle`, `ColorScheme`, `PlayheadFollowMode`, `GpuPowerPreference`, defaults, bounds, search keywords, and `implemented` capability gating:
+- [x] Add `"crates/anakot-settings"` to `[workspace.members]` and `[workspace.dependencies]` in `Cargo.toml`.
+- [x] Create `crates/anakot-settings/Cargo.toml` (`serde`, `serde_json`, `dirs`, `chrono`, `thiserror`; dev-dep `tempfile`).
+- [x] Create `crates/anakot-settings/src/registry.rs` with `PreferenceId`, `PreferenceMeta`, `PreferenceCategory`, `PreferenceGroup`, `ControlKind` (`Toggle`, `Integer`, `Decimal`, `Color`, `Choice`, `Text`, `FontFamily`, `Path`), `WindowStyle`, `ColorScheme`, `PlayheadFollowMode`, `GpuPowerPreference`, defaults, bounds, search keywords, and `implemented` capability gating:
   - Interface: `window_style`, `color_scheme`, `theme_color` (`#cba6f7`)
   - General / Studio (migrated from `AppSettings`): `auto_check_updates`, `show_guides`, `show_ruler`, `magnet_snap`, `follow_ai`, `mcp_enabled`
   - Captions & Text: `caption_font_size` (8..=240, default 48), `caption_background_color` (`#11111bcc`), `text_font_family`
@@ -41,7 +49,7 @@
   - Preview: `preview_controls_visible` (true), `text_selection_color` (`#cba6f759`), `preview_padding_px` (0..=200, default 16), `preview_shadow_size_px` (0..=200, default 14)
   - Performance: `gpu_power_preference` (`high_performance` | `default` | `low_power`)
   - Integrations: `ffmpeg_binary_path` (blank = auto-detect)
-- [ ] Create `crates/anakot-settings/src/store.rs` implementing `SettingsBackend` (`JsonFileBackend`), `SettingsStore`, `SettingsSnapshot`, and `SettingsWarning`:
+- [x] Create `crates/anakot-settings/src/store.rs` implementing `SettingsBackend` (`JsonFileBackend`), `SettingsStore`, `SettingsSnapshot`, and `SettingsWarning`:
   - Path resolution: `ANAKOT_SETTINGS_PATH` -> `ANAKOT_CONFIG_DIR/settings.json` -> `dirs::config_dir()/anakot/settings.json`.
   - Schema v2 (`schema_version`, `key_values`, reserved `trusted_sources`).
   - Automatic migration from legacy flat v1 `AppSettings` JSON files.
@@ -49,9 +57,11 @@
   - Corrupt/truncated JSON recovery with backup to `settings.json.bak` and non-fatal warning.
   - Atomic write via unique `.settings.json.<pid>.<seq>.tmp` + `sync_all()` + `rename()` and `0o700` config dir permissions on Unix.
   - Change tracking (`take_dirty_keys()`) for live runtime updates.
-- [ ] Update `crates/anakot-editor/src/settings.rs` to delegate to `anakot-settings` while preserving `settings_path()` compatibility.
-- [ ] Write unit tests in `anakot-settings` covering defaults, round-trip persistence, legacy v1 migration, unknown-key preservation, corrupt-file `.bak` recovery, clamping/validation for every control type, and `ANAKOT_SETTINGS_PATH` isolation.
-- [ ] Verify: `cargo test -p anakot-settings && cargo clippy -p anakot-settings --all-targets -- -D warnings`.
+- [x] Update `crates/anakot-editor/src/settings.rs` to delegate to `anakot-settings` while preserving `settings_path()` compatibility.
+- [x] Write unit tests in `anakot-settings` covering defaults, round-trip persistence, legacy v1 migration, unknown-key preservation, corrupt-file `.bak` recovery, clamping/validation for every control type, and `ANAKOT_SETTINGS_PATH` isolation.
+- [x] Verify: `cargo test -p anakot-settings && cargo clippy -p anakot-settings --all-targets -- -D warnings`.
+
+> **Phase 1 notes:** 31 `anakot-settings` tests + clippy clean; `cargo test -p anakot-editor settings` (5 tests) passes. Only explicitly-set keys are written to `key_values`. Non-legacy preferences ship with `implemented: false` and are flipped on as Phases 4–6 wire their runtime hooks. Type-invalid known values fall back to defaults but are preserved raw until changed.
 
 **Exit criteria:** `anakot-settings` passes all unit/clippy checks; no UI/menu module parses raw settings JSON.
 

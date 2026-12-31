@@ -13,6 +13,7 @@ members = [
     "crates/anakot-editor",
     "crates/anakot-updater",
     "crates/anakot-mcp",
+    "crates/anakot-settings",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ anakot-export = { path = "crates/anakot-export" }
 anakot-ui = { path = "crates/anakot-ui" }
 anakot-updater = { path = "crates/anakot-updater" }
 anakot-mcp = { path = "crates/anakot-mcp" }
+anakot-settings = { path = "crates/anakot-settings" }
 
 arboard = "3"
 base64 = "0.22"

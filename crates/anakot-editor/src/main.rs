@@ -6381,6 +6381,9 @@ mod tests {
 
         state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
         state.chat.seed_demo_streaming_state();
+        // Frame 1 measures transcript height and sets scroll_y via auto_scroll_bottom;
+        // frame 2 renders the live code preview inside transcript_rect regardless of font metrics.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
         assert!(renderer.hits.rect_of("chat:toggle_code_preview").is_some());
     }

@@ -54,7 +54,7 @@ pub(super) fn render_clip_source_tab(
         ui,
         UiRect::new(x, y, w, 18.0),
         "SOURCE MEDIA",
-        TextStyle::ui_bold(10.0, TEXT_MUTED),
+        TextStyle::ui_bold(10.0, theme::active_theme().text_muted),
     );
     y += 22.0;
 
@@ -66,18 +66,18 @@ pub(super) fn render_clip_source_tab(
     ];
     for (k, v) in source_rows {
         let r = UiRect::new(x, y, w, 24.0);
-        ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, 76.0, r.h),
             k,
-            TextStyle::ui(11.0, TEXT_MUTED),
+            TextStyle::ui(11.0, theme::active_theme().text_muted),
         );
         text.draw_label(
             ui,
             UiRect::new(r.x + 86.0, r.y, (r.w - 94.0).max(20.0), r.h),
             &v,
-            TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+            TextStyle::mono(10.5, theme::active_theme().text_primary).with_align(TextAlign::Right),
         );
         y += 27.0;
     }
@@ -94,7 +94,7 @@ pub(super) fn render_clip_source_tab(
         "Replace / Relink Source…",
         Some(Icon::Folder),
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -110,7 +110,7 @@ pub(super) fn render_clip_source_tab(
         ui,
         UiRect::new(x, y, w, 18.0),
         "CLIP METADATA",
-        TextStyle::ui_bold(10.0, TEXT_MUTED),
+        TextStyle::ui_bold(10.0, theme::active_theme().text_muted),
     );
     y += 22.0;
     y = render_clip_metadata_rows(state, clip, x, y, w, ui, text);
@@ -128,7 +128,7 @@ pub(super) fn render_clip_source_tab(
         "Duplicate",
         None,
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -145,7 +145,7 @@ pub(super) fn render_clip_source_tab(
         "Delete",
         None,
         ButtonTone::AccentOutline,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -208,18 +208,18 @@ fn render_clip_metadata_rows(
 
     for (label, val) in rows {
         let r = UiRect::new(x, y, w, 24.0);
-        ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, 88.0, r.h),
             label,
-            TextStyle::ui(11.0, TEXT_MUTED),
+            TextStyle::ui(11.0, theme::active_theme().text_muted),
         );
         text.draw_label(
             ui,
             UiRect::new(r.x + 98.0, r.y, (r.w - 106.0).max(20.0), r.h),
             &val,
-            TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+            TextStyle::mono(10.5, theme::active_theme().text_primary).with_align(TextAlign::Right),
         );
         y += 27.0;
     }

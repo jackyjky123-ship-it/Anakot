@@ -449,6 +449,48 @@ pub struct SetOutcome {
     pub changed: bool,
 }
 
+/// A user-trusted project folder persisted in `settings.json`'s `trusted_sources`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrustedSource {
+    pub path: String,
+    pub label: String,
+    pub added_at: String,
+}
+
+fn normalize_trust_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn parse_trusted_source(val: &Value) -> Option<TrustedSource> {
+    let obj = val.as_object()?;
+    let path = obj.get("path")?.as_str()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let default_label = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path);
+    let label = obj
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_label)
+        .to_string();
+    let added_at = obj
+        .get("added_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(TrustedSource {
+        path: path.to_string(),
+        label,
+        added_at,
+    })
+}
+
 /// Loaded, validated preferences plus everything needed to write them back
 /// without losing data.
 #[derive(Debug)]
@@ -791,9 +833,104 @@ impl SettingsStore {
         &self.unknown_keys
     }
 
-    /// Reserved for a future Trust page; preserved verbatim.
+    /// Raw `trusted_sources` JSON value (includes legacy/unknown elements preserved verbatim).
     pub fn trusted_sources(&self) -> &Value {
         &self.trusted_sources
+    }
+
+    /// Typed view of trusted folder entries, ignoring legacy/unknown array elements.
+    pub fn trusted_source_entries(&self) -> Vec<TrustedSource> {
+        let Some(arr) = self.trusted_sources.as_array() else {
+            return Vec::new();
+        };
+        arr.iter().filter_map(parse_trusted_source).collect()
+    }
+
+    /// Returns `true` if `path` matches or is contained within a trusted folder.
+    pub fn is_path_trusted(&self, path: &Path) -> bool {
+        let target = normalize_trust_path(path);
+        self.trusted_source_entries()
+            .into_iter()
+            .any(|entry| target.starts_with(normalize_trust_path(Path::new(&entry.path))))
+    }
+
+    /// Add `path` to `trusted_sources` if not already present (by canonical path).
+    /// Non-path legacy elements in `trusted_sources` are preserved verbatim.
+    pub fn trust_path(&mut self, path: &Path, label: Option<&str>) -> bool {
+        let normalized = normalize_trust_path(path);
+        if self
+            .trusted_source_entries()
+            .into_iter()
+            .any(|entry| normalize_trust_path(Path::new(&entry.path)) == normalized)
+        {
+            return false;
+        }
+        let path_str = normalized.to_string_lossy().into_owned();
+        let entry_label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                normalized
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&path_str)
+                    .to_string()
+            });
+        let entry = TrustedSource {
+            path: path_str,
+            label: entry_label,
+            added_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let encoded = match serde_json::to_value(entry) {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        if !self.trusted_sources.is_array() {
+            self.trusted_sources = Value::Array(Vec::new());
+        }
+        if let Some(arr) = self.trusted_sources.as_array_mut() {
+            arr.push(encoded);
+            self.unsaved = true;
+            return true;
+        }
+        false
+    }
+
+    /// Remove any trusted folder entry matching `stored_path` verbatim or canonically.
+    /// Non-path legacy elements in `trusted_sources` are preserved verbatim.
+    pub fn untrust_path(&mut self, stored_path: &str) -> bool {
+        let target_norm = normalize_trust_path(Path::new(stored_path));
+        let Some(arr) = self.trusted_sources.as_array_mut() else {
+            return false;
+        };
+        let before = arr.len();
+        arr.retain(|item| {
+            let Some(entry) = parse_trusted_source(item) else {
+                return true;
+            };
+            entry.path != stored_path && normalize_trust_path(Path::new(&entry.path)) != target_norm
+        });
+        let changed = arr.len() != before;
+        if changed {
+            self.unsaved = true;
+        }
+        changed
+    }
+
+    /// Remove all typed trusted folder entries while preserving non-path legacy elements.
+    pub fn clear_trusted_sources(&mut self) -> bool {
+        let Some(arr) = self.trusted_sources.as_array_mut() else {
+            return false;
+        };
+        let before = arr.len();
+        arr.retain(|item| parse_trusted_source(item).is_none());
+        let changed = arr.len() != before;
+        if changed {
+            self.unsaved = true;
+        }
+        changed
     }
 
     pub fn path(&self) -> Option<&Path> {

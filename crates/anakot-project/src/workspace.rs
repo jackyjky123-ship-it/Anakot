@@ -317,6 +317,86 @@ pub fn write_project_file(root_dir: &Path, content: &str) -> Result<(), Workspac
     atomic_write(&project_file(&root), content)
 }
 
+fn copy_dir_regular_files_no_symlinks(src: &Path, dst: &Path) -> Result<(), WorkspaceError> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let child = entry.path();
+        let meta = fs::symlink_metadata(&child)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_regular_files_no_symlinks(&child, &target)?;
+        } else if meta.is_file() {
+            fs::copy(&child, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Save a project into `dest_dir` ("Save As…"):
+/// - Scaffolds standard Anakot directories and `.ai-editor/AGENT_GUIDE.md` if absent.
+/// - Copies regular files from `<source_root>/motion/` and `<source_root>/assets/`
+///   (skipping symlinks; external absolute media paths remain as references).
+/// - Writes all `in_memory_scenes` into `<dest_dir>/motion/`.
+/// - Writes normalized `project.json` atomically with `root_dir` rebased to `dest_dir`.
+/// - Rejects saving into a nested subfolder inside `source_root`.
+pub fn save_project_as(
+    dest_dir: impl AsRef<Path>,
+    source_root: Option<&Path>,
+    manifest: &ProjectManifest,
+    in_memory_scenes: &BTreeMap<String, MotionScene>,
+) -> Result<ProjectManifest, WorkspaceError> {
+    let dest = prepare_root(dest_dir.as_ref())?;
+    let canon_source = source_root.and_then(|s| fs::canonicalize(s).ok());
+    if let Some(ref src) = canon_source {
+        if dest != *src && dest.starts_with(src) {
+            return Err(WorkspaceError::InvalidPath(
+                "cannot save project inside its own source folder".to_string(),
+            ));
+        }
+    }
+
+    for dir in SCAFFOLD_DIRS {
+        fs::create_dir_all(dest.join(dir))?;
+    }
+
+    let guide_path = dest.join(AI_EDITOR_DIR_NAME).join("AGENT_GUIDE.md");
+    if !guide_path.exists() {
+        atomic_write(
+            &guide_path,
+            &AGENT_GUIDE_TEMPLATE.replace("{{project_name}}", manifest.name.trim()),
+        )?;
+    }
+
+    if let Some(ref src) = canon_source {
+        if *src != dest {
+            copy_dir_regular_files_no_symlinks(
+                &src.join(MOTION_DIR_NAME),
+                &dest.join(MOTION_DIR_NAME),
+            )?;
+            copy_dir_regular_files_no_symlinks(&src.join("assets"), &dest.join("assets"))?;
+        }
+    }
+
+    for (rel_path, scene) in in_memory_scenes {
+        write_motion_scene(&dest, rel_path, scene)?;
+    }
+
+    let mut saved = manifest.clone();
+    saved.root_dir = dest.to_string_lossy().into_owned();
+    saved.updated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    normalize_manifest(&mut saved);
+    let content = serialize_manifest(&saved)?;
+    write_project_file(&dest, &content)?;
+    Ok(saved)
+}
+
 fn to_slash(path: &Path) -> String {
     path.components()
         .map(|c| c.as_os_str().to_string_lossy())
@@ -1146,5 +1226,72 @@ mod tests {
 
         // Traversal is rejected.
         assert!(write_motion_file(tmp.path(), "../escape.motion.json", "{}").is_err());
+    }
+
+    #[test]
+    fn project_lifecycle_save_as_copies_motion_and_local_assets_preserves_external_refs_and_rejects_self_subdir()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src-proj");
+        let dest = tmp.path().join("dest-proj");
+        let ext_dir = tmp.path().join("external");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let ext_media = ext_dir.join("external.mp4");
+        fs::write(&ext_media, b"external bytes").unwrap();
+
+        let mut manifest = create_project(&src, "Source Edit").unwrap();
+        fs::write(src.join("assets/video/local.mp4"), b"local bytes").unwrap();
+
+        let demo = create_demo_project();
+        let mut iter = demo.motion_scenes.into_iter();
+        let (disk_rel, disk_scene) = iter.next().unwrap();
+        write_motion_scene(&src, &disk_rel, &disk_scene).unwrap();
+        let inmem_scene = disk_scene.clone();
+        let mut in_memory = BTreeMap::new();
+        in_memory.insert("motion/inmem.motion.json".to_string(), inmem_scene);
+
+        let mut local_clip = anakot_core::Clip::new(
+            "c-local",
+            "track-v1",
+            TrackKind::Video,
+            "Local",
+            0.0,
+            2.0,
+        );
+        local_clip.source_path = Some("assets/video/local.mp4".to_string());
+        let mut ext_clip = anakot_core::Clip::new(
+            "c-ext",
+            "track-v1",
+            TrackKind::Video,
+            "External",
+            2.0,
+            2.0,
+        );
+        ext_clip.source_path = Some(ext_media.to_string_lossy().into_owned());
+        manifest.clips.push(local_clip);
+        manifest.clips.push(ext_clip);
+
+        // Reject saving into a nested subfolder inside source.
+        assert!(matches!(
+            save_project_as(src.join("nested"), Some(&src), &manifest, &in_memory),
+            Err(WorkspaceError::InvalidPath(_))
+        ));
+
+        let saved = save_project_as(&dest, Some(&src), &manifest, &in_memory).unwrap();
+        assert_eq!(PathBuf::from(&saved.root_dir), fs::canonicalize(&dest).unwrap());
+        assert!(dest.join("project.json").is_file());
+        assert!(dest.join(&disk_rel).is_file());
+        assert!(dest.join("motion/inmem.motion.json").is_file());
+        assert!(dest.join("assets/video/local.mp4").is_file());
+        assert!(dest.join(".ai-editor/AGENT_GUIDE.md").is_file());
+        assert!(!dest.join("assets/video/external.mp4").exists());
+        assert!(!dest.join("assets/external.mp4").exists());
+
+        let reopened = open_project(&dest).unwrap();
+        let ext_reopened = reopened.clips.iter().find(|c| c.id == "c-ext").unwrap();
+        assert_eq!(
+            ext_reopened.source_path.as_deref(),
+            Some(ext_media.to_string_lossy().as_ref())
+        );
     }
 }

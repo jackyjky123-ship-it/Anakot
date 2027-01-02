@@ -17,15 +17,7 @@ use anakot_core::{
     split_at_playhead, StripType, TimelineTool, TrackKind, TransitionPlacement, TrimEdge,
 };
 use anakot_gpu::{StereoMeterDraw, UiBatchRenderer, UiRect, WaveformDraw, WaveformRenderer};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_CANVAS, BG_INPUT, BG_INPUT_HOVER,
-    BG_PANEL, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CLIP, RADIUS_PILL, STATUS_ERR, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TRACK_AE_BLUE_BORDER, TRACK_AE_BLUE_FILL, TRACK_AE_BLUE_HOVER,
-    TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_HIGH, TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER,
-    TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER, TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL,
-    TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL,
-    TRACK_ROW_GAP, TRACK_ROW_HEIGHT,
-};
+use anakot_ui::theme::{self, TRACK_AE_BLUE_BORDER, TRACK_AE_BLUE_FILL, TRACK_AE_BLUE_HOVER, TRACK_AUDIO, TRACK_AUDIO_BORDER, TRACK_AUDIO_HIGH, TRACK_CAPTION, TRACK_CAPTION_GOLD_BORDER, TRACK_CAPTION_GOLD_FILL, TRACK_CAPTION_GOLD_HOVER, TRACK_EFFECT_BORDER, TRACK_EFFECT_FILL, TRACK_EFFECT_HOVER, TRACK_KEYFRAME_SUBROW_HEIGHT, TRACK_OVERLAY_BORDER, TRACK_OVERLAY_FILL, TRACK_ROW_GAP, TRACK_ROW_HEIGHT};
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_popover_frame, draw_popover_row, draw_text_button,
     ButtonTone, HitMap, Icon, InputState, StudioLayout, TextAlign, TextRenderer, TextStyle,
@@ -73,8 +65,8 @@ pub fn render_track_add_menu_popover(
     };
     let div_h = if primary_rows > 0 { 9.0 } else { 0.0 };
     let header_title = format!("Add to {}", track.name);
-    let (hdr_w, _) = text.measure_line(&header_title, TextStyle::ui_bold(10.5, TEXT_MUTED));
-    let (row_w, _) = text.measure_line(widest_row_label, TextStyle::ui(11.5, TEXT_PRIMARY));
+    let (hdr_w, _) = text.measure_line(&header_title, TextStyle::ui_bold(10.5, theme::active_theme().text_muted));
+    let (row_w, _) = text.measure_line(widest_row_label, TextStyle::ui(11.5, theme::active_theme().text_primary));
     let hdr_needed = hdr_w + if track.locked { 78.0 } else { 24.0 };
     let row_needed = 27.0 + row_w + 22.0;
     let mw = hdr_needed.max(row_needed).clamp(146.0, 226.0);
@@ -103,14 +95,14 @@ pub fn render_track_add_menu_popover(
             hdr_h,
         ),
         &header_title,
-        TextStyle::ui_bold(10.5, TEXT_MUTED),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_muted),
     );
     if track.locked {
         let lock_pill = UiRect::new(menu_r.x + menu_r.w - 58.0, ry + 3.0, 50.0, 17.0);
         overlay.push_rounded_rect(
             lock_pill,
             theme::hex_alpha(0xf38ba8, 0.16),
-            RADIUS_PILL,
+            theme::active_theme().radius_pill,
             theme::hex_alpha(0xf38ba8, 0.55),
             1.0,
         );
@@ -118,7 +110,7 @@ pub fn render_track_add_menu_popover(
             overlay,
             lock_pill,
             "Locked",
-            TextStyle::ui_bold(9.5, STATUS_ERR).with_align(TextAlign::Center),
+            TextStyle::ui_bold(9.5, theme::active_theme().status_err).with_align(TextAlign::Center),
         );
     }
     ry += hdr_h;
@@ -335,7 +327,7 @@ pub fn render_track_add_menu_popover(
             [menu_r.x + 10.0, div_y],
             [menu_r.x + menu_r.w - 10.0, div_y],
             1.0,
-            BORDER_SUBTLE,
+            theme::active_theme().border_subtle,
         );
         ry += 9.0;
     }
@@ -437,30 +429,31 @@ pub fn render_timeline(
     };
 
     // Outer timeline background & top divider
-    ui.push_rect(tl_rect, BG_PANEL);
+    ui.push_rect(tl_rect, theme::active_theme().bg_panel);
     ui.push_line(
         [tl_rect.x, tl_rect.y + 0.5],
         [tl_rect.x + tl_rect.w, tl_rect.y + 0.5],
         1.0,
-        BORDER,
+        theme::active_theme().border,
     );
 
     // 1. Track header corner cell above track headers (aligns cleanly with ruler)
     // Houses compact zoom controls (- 100% + Fit) with zero separate action-bar clutter.
     let corner_r = UiRect::new(headers_rect.x, ruler_rect.y, headers_rect.w, ruler_rect.h);
-    ui.push_rect(corner_r, BG_WINDOW);
+    ui.push_rect(corner_r, theme::active_theme().bg_window);
     ui.push_line(
         [corner_r.x, corner_r.y + corner_r.h - 0.5],
         [corner_r.x + corner_r.w, corner_r.y + corner_r.h - 0.5],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
     ui.push_line(
         [corner_r.x + corner_r.w - 0.5, corner_r.y],
         [corner_r.x + corner_r.w - 0.5, headers_rect.y + headers_rect.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
+    state.last_timeline_tracks_width = tracks_rect.w.max(60.0);
     render_ruler_corner_zoom(state, corner_r, tracks_rect.w, ui, text, hits, input);
 
     // 4. Handle Ctrl+Wheel cursor-anchored zoom & synchronized vertical/horizontal wheel scroll
@@ -491,8 +484,9 @@ pub fn render_timeline(
                 -input.wheel_delta[1]
             };
             let max_sx = max_timeline_scroll_x(state, tracks_rect.w);
+            let scroll_speed = state.timeline_scroll_speed_factor();
             state.scroll_x_sec = (state.scroll_x_sec
-                + (dx as f64 * 40.0) / state.pixels_per_sec.max(1.0))
+                + (dx as f64 * 40.0 * scroll_speed) / state.pixels_per_sec.max(1.0))
             .clamp(0.0, max_sx);
         } else {
             let total_rows_h = compute_total_timeline_rows_height(state);
@@ -597,7 +591,7 @@ fn render_ruler_corner_zoom(
             ui,
             UiRect::new(rx, by, 36.0, bh),
             &format!("{}%", (state.pixels_per_sec / 86.0 * 100.0).round() as i32),
-            TextStyle::mono(9.5, TEXT_MUTED).with_align(TextAlign::Center),
+            TextStyle::mono(9.5, theme::active_theme().text_muted).with_align(TextAlign::Center),
         );
     }
 
@@ -630,12 +624,12 @@ fn render_ruler(
     input: &InputState,
 ) {
     hits.register("timeline:ruler", ruler, 12);
-    ui.push_rect(ruler, BG_WINDOW);
+    ui.push_rect(ruler, theme::active_theme().bg_window);
     ui.push_line(
         [ruler.x, ruler.y + ruler.h - 0.5],
         [ruler.x + ruler.w, ruler.y + ruler.h - 0.5],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let pps = state.pixels_per_sec.max(10.0);
@@ -652,13 +646,13 @@ fn render_ruler(
                 [x, ruler.y + ruler.h - 7.0],
                 [x, ruler.y + ruler.h],
                 1.0,
-                BORDER,
+                theme::active_theme().border,
             );
             text.draw_label(
                 ui,
                 UiRect::new(x + 3.0, ruler.y + 1.0, 64.0, 14.0),
                 &format_ruler_label(t),
-                TextStyle::mono(9.5, TEXT_MUTED),
+                TextStyle::mono(9.5, theme::active_theme().text_muted),
             );
         }
         let mid_x = x + (step_sec * 0.5 * pps) as f32;
@@ -667,7 +661,7 @@ fn render_ruler(
                 [mid_x, ruler.y + ruler.h - 4.0],
                 [mid_x, ruler.y + ruler.h],
                 1.0,
-                BORDER_SUBTLE,
+                theme::active_theme().border_subtle,
             );
         }
         t += step_sec;
@@ -706,8 +700,8 @@ fn render_tracks_and_clips(
     hits: &mut HitMap,
     input: &InputState,
 ) {
-    ui.push_rect(tracks_rect, BG_CANVAS);
-    ui.push_rect(headers_rect, BG_PANEL);
+    ui.push_rect(tracks_rect, theme::active_theme().bg_canvas);
+    ui.push_rect(headers_rect, theme::active_theme().bg_panel);
 
     let pps = state.pixels_per_sec.max(10.0);
     let mut tracks_sorted = state.manifest.tracks.clone();
@@ -726,7 +720,7 @@ fn render_tracks_and_clips(
                 [gx, tracks_rect.y],
                 [gx, tracks_rect.y + tracks_rect.h],
                 1.0,
-                theme::hex_alpha(0x313244, 0.55),
+                theme::with_alpha(theme::active_theme().border_subtle, 0.6),
             );
         }
         gt += step_sec;
@@ -780,19 +774,20 @@ fn render_tracks_and_clips(
             };
 
             let is_selected_track = state.selected_track_id.as_deref() == Some(tr.id.as_str());
+            let th = theme::active_theme();
             let hdr_bg = if is_selected_track {
-                theme::hex(0x262738)
+                th.bg_timeline_track_hdr_hover
             } else if tr.locked {
-                theme::hex(0x13131f)
+                th.bg_timeline_subrow
             } else {
-                theme::hex(0x181825)
+                th.bg_timeline_track_hdr
             };
             ui.push_rect(hdr_r, hdr_bg);
             ui.push_line(
                 [hdr_r.x, hdr_r.y + hdr_r.h],
                 [hdr_r.x + hdr_r.w, hdr_r.y + hdr_r.h],
                 1.0,
-                BORDER_SUBTLE,
+                theme::active_theme().border_subtle,
             );
 
             // Clean Shrimply-style track header:
@@ -835,7 +830,7 @@ fn render_tracks_and_clips(
                 TextStyle::ui_bold(
                     12.0,
                     if tr.locked {
-                        TEXT_SECONDARY
+                        theme::active_theme().text_secondary
                     } else {
                         theme::hex(0xffffff)
                     },
@@ -995,12 +990,12 @@ fn render_tracks_and_clips(
                 if sub_hdr_r.y + sub_hdr_r.h >= headers_rect.y
                     && sub_hdr_r.y <= headers_rect.y + headers_rect.h
                 {
-                    ui.push_rect(sub_hdr_r, theme::hex(0x141420));
+                    ui.push_rect(sub_hdr_r, theme::active_theme().bg_timeline_subrow);
                     ui.push_line(
                         [sub_hdr_r.x, sub_hdr_r.y + sub_hdr_r.h],
                         [sub_hdr_r.x + sub_hdr_r.w, sub_hdr_r.y + sub_hdr_r.h],
                         1.0,
-                        BORDER_SUBTLE,
+                        theme::active_theme().border_subtle,
                     );
                     // Clear mini stopwatch icon beside property name
                     draw_icon(
@@ -1008,7 +1003,7 @@ fn render_tracks_and_clips(
                         text,
                         Icon::Stopwatch,
                         UiRect::new(sub_hdr_r.x + 14.0, sub_hdr_r.y + 5.0, 12.0, 12.0),
-                        ACCENT_LAVENDER,
+                        theme::active_theme().accent_hover,
                     );
                     text.draw_label(
                         ui,
@@ -1019,7 +1014,7 @@ fn render_tracks_and_clips(
                             sub_hdr_r.h,
                         ),
                         &srow.label,
-                        TextStyle::ui(10.0, TEXT_SECONDARY),
+                        TextStyle::ui(10.0, theme::active_theme().text_secondary),
                     );
                     // Jump-to-first-keyframe diamond chip
                     let chip_r = UiRect::new(sub_hdr_r.x + sub_hdr_r.w - 22.0, sub_hdr_r.y + 3.0, 16.0, 16.0);
@@ -1034,8 +1029,8 @@ fn render_tracks_and_clips(
                         chip_r.x + chip_r.w * 0.5,
                         chip_r.y + chip_r.h * 0.5,
                         4.0,
-                        if hov { ACCENT_LAVENDER } else { ACCENT_MAUVE },
-                        TEXT_PRIMARY,
+                        if hov { theme::active_theme().accent_hover } else { theme::active_theme().accent },
+                        theme::active_theme().text_primary,
                         0.8,
                     );
                     if hov && input.mouse_pressed {
@@ -1103,16 +1098,16 @@ fn render_tracks_and_clips(
         ui.push_rect(
             *lane_r,
             if is_locked {
-                theme::hex_alpha(0x11111b, 0.92)
+                theme::active_theme().bg_timeline_lane_even
             } else {
-                theme::hex_alpha(0x181825, 0.85)
+                theme::active_theme().bg_timeline_lane_odd
             },
         );
         ui.push_line(
             [lane_r.x, lane_r.y + lane_r.h],
             [lane_r.x + lane_r.w, lane_r.y + lane_r.h],
             1.0,
-            BORDER_SUBTLE,
+            theme::active_theme().border_subtle,
         );
     }
 
@@ -1200,11 +1195,11 @@ fn render_tracks_and_clips(
             fill = theme::with_alpha(fill, 0.55);
         }
         let border = if ai_pulse > 0.05 {
-            theme::lerp_color(base_border, ACCENT_LAVENDER, ai_pulse)
+            theme::lerp_color(base_border, theme::active_theme().accent_hover, ai_pulse)
         } else if selected {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if is_locked {
-            BORDER
+            theme::active_theme().border
         } else {
             base_border
         };
@@ -1213,13 +1208,13 @@ fn render_tracks_and_clips(
         if ai_pulse > 0.05 {
             ui.push_shadow(
                 clip_r,
-                RADIUS_CLIP,
+                theme::active_theme().radius_clip,
                 8.0,
-                theme::with_alpha(ACCENT_LAVENDER, ai_pulse * 0.65),
+                theme::with_alpha(theme::active_theme().accent_hover, ai_pulse * 0.65),
             );
         }
 
-        ui.push_rounded_rect(clip_r, fill, RADIUS_CLIP, border, border_w);
+        ui.push_rounded_rect(clip_r, fill, theme::active_theme().radius_clip, border, border_w);
 
         // Crisp DAW-style dense vertical-bar GPU waveform strictly inside Audio clips
         // (matching ui_verify.jpg — video clips stay clean without blocky green bars).
@@ -1278,7 +1273,7 @@ fn render_tracks_and_clips(
                     text,
                     type_icon,
                     UiRect::new(ix, iy, ic_size, ic_size),
-                    if is_locked { TEXT_SECONDARY } else { theme::hex_alpha(0xffffff, 0.96) },
+                    if is_locked { theme::active_theme().text_secondary } else { theme::hex_alpha(0xffffff, 0.96) },
                 );
             }
             ic_size + 5.0
@@ -1302,7 +1297,7 @@ fn render_tracks_and_clips(
                     text,
                     Icon::Lock,
                     UiRect::new(clip_r.x + 5.0, clip_r.y + 3.0, 11.0, 11.0),
-                    TEXT_MUTED,
+                    theme::active_theme().text_muted,
                 );
             }
             if lbl_r.w > 4.0 && lbl_r.h > 4.0 {
@@ -1313,11 +1308,11 @@ fn render_tracks_and_clips(
                     TextStyle::ui_bold(
                         10.5,
                         if is_locked {
-                            TEXT_SECONDARY
+                            theme::with_alpha(theme::contrast_text_on(base_fill), 0.72)
                         } else if clip.kind == TrackKind::Caption {
                             theme::hex(0x11111b)
                         } else {
-                            TEXT_PRIMARY
+                            theme::contrast_text_on(base_fill)
                         },
                     ),
                 );
@@ -1330,7 +1325,7 @@ fn render_tracks_and_clips(
                 clip_r.x + 7.0,
                 clip_r.y + 6.0,
                 3.0,
-                ACCENT_LAVENDER,
+                theme::active_theme().accent_hover,
                 [0.0; 4],
                 0.0,
             );
@@ -1338,7 +1333,7 @@ fn render_tracks_and_clips(
                 clip_r.x + clip_r.w - 7.0,
                 clip_r.y + 6.0,
                 3.0,
-                ACCENT_LAVENDER,
+                theme::active_theme().accent_hover,
                 [0.0; 4],
                 0.0,
             );
@@ -1351,7 +1346,7 @@ fn render_tracks_and_clips(
             if mx <= clip_r.x + edge_w {
                 overlay.push_rounded_rect(
                     UiRect::new(clip_r.x + 1.0, clip_r.y + 3.0, 3.5, (clip_r.h - 6.0).max(6.0)),
-                    TEXT_PRIMARY,
+                    theme::active_theme().text_primary,
                     2.0,
                     [0.0; 4],
                     0.0,
@@ -1364,7 +1359,7 @@ fn render_tracks_and_clips(
                         3.5,
                         (clip_r.h - 6.0).max(6.0),
                     ),
-                    TEXT_PRIMARY,
+                    theme::active_theme().text_primary,
                     2.0,
                     [0.0; 4],
                     0.0,
@@ -1416,7 +1411,7 @@ fn render_tracks_and_clips(
                                 kx,
                                 ky,
                                 4.0,
-                                ACCENT_LAVENDER,
+                                theme::active_theme().accent_hover,
                                 theme::hex(0x11111b),
                                 0.9,
                             );
@@ -1435,12 +1430,12 @@ fn render_tracks_and_clips(
         if sub_r.y + sub_r.h < tracks_rect.y || sub_r.y > tracks_rect.y + tracks_rect.h {
             continue;
         }
-        ui.push_rect(*sub_r, theme::hex_alpha(0x12121d, 0.95));
+        ui.push_rect(*sub_r, theme::active_theme().bg_timeline_subrow);
         ui.push_line(
             [sub_r.x, sub_r.y + sub_r.h],
             [sub_r.x + sub_r.w, sub_r.y + sub_r.h],
             1.0,
-            BORDER_SUBTLE,
+            theme::active_theme().border_subtle,
         );
         // Span bar showing the parent clip's duration inside the sub-lane
         let cx0 = tracks_rect.x + ((srow.clip_start - state.scroll_x_sec) * pps) as f32;
@@ -1448,9 +1443,9 @@ fn render_tracks_and_clips(
         let span_r = UiRect::new(cx0, sub_r.y + 3.0, cw.max(6.0), sub_r.h - 6.0);
         ui.push_rounded_rect(
             span_r,
-            theme::hex_alpha(0xcba6f7, 0.09),
+            theme::with_alpha(theme::active_theme().accent, 0.12),
             3.0,
-            theme::hex_alpha(0xcba6f7, 0.25),
+            theme::with_alpha(theme::active_theme().accent, 0.28),
             1.0,
         );
 
@@ -1476,9 +1471,9 @@ fn render_tracks_and_clips(
                 if on_playhead {
                     TRACK_CAPTION_GOLD_BORDER
                 } else if hov {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    ACCENT_MAUVE
+                    theme::active_theme().accent
                 },
                 theme::hex(0x11111b),
                 1.0,
@@ -1592,14 +1587,14 @@ fn render_tracks_and_clips(
             [input.mouse_pos[0], tracks_rect.y],
             [input.mouse_pos[0], tracks_rect.y + tracks_rect.h],
             1.5,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
         draw_icon(
             overlay,
             text,
             Icon::Cut,
             UiRect::new(input.mouse_pos[0] + 4.0, tracks_rect.y + 4.0, 12.0, 12.0),
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
     }
 
@@ -1772,9 +1767,9 @@ fn render_tracks_and_clips(
     if let Some(mr) = state.marquee_rect {
         overlay.push_rounded_rect(
             mr,
-            ACCENT_SOFT,
+            theme::active_theme().accent_soft,
             3.0,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
             1.0,
         );
     }
@@ -1791,8 +1786,8 @@ fn render_horizontal_scrollbar(
     hits: &mut HitMap,
     input: &InputState,
 ) {
-    ui.push_rect(bar, BG_WINDOW);
-    ui.push_line([bar.x, bar.y + 0.5], [bar.x + bar.w, bar.y + 0.5], 1.0, BORDER_SUBTLE);
+    ui.push_rect(bar, theme::active_theme().bg_window);
+    ui.push_line([bar.x, bar.y + 0.5], [bar.x + bar.w, bar.y + 0.5], 1.0, theme::active_theme().border_subtle);
 
     let pps = state.pixels_per_sec.max(10.0);
     let visible_sec = (tracks_w.max(60.0) as f64) / pps;
@@ -1802,7 +1797,7 @@ fn render_horizontal_scrollbar(
 
     let track_r = UiRect::new(bar.x + 4.0, bar.y + 2.0, (bar.w - 8.0).max(20.0), (bar.h - 4.0).max(4.0));
     hits.register("timeline:hscroll_track", track_r, 12);
-    ui.push_rounded_rect(track_r, BG_CANVAS, 4.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(track_r, theme::active_theme().bg_canvas, 4.0, theme::active_theme().border_subtle, 1.0);
 
     let frac_vis = (visible_sec / total_span).clamp(0.10, 1.0) as f32;
     let thumb_w = (track_r.w * frac_vis).clamp(28.0, track_r.w);
@@ -1825,17 +1820,17 @@ fn render_horizontal_scrollbar(
     ui.push_rounded_rect(
         thumb_r,
         if dragging {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if thumb_hov {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
         3.0,
         if dragging || thumb_hov {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER
+            theme::active_theme().border
         },
         1.0,
     );
@@ -1892,7 +1887,7 @@ fn render_playhead(
         [px, ruler.y + 11.0],
         [px, tracks.y + tracks.h],
         1.75,
-        ACCENT_MAUVE,
+        theme::active_theme().accent,
     );
 
     // Pentagonal playhead cap at top of ruler
@@ -1900,7 +1895,7 @@ fn render_playhead(
     let top_y = ruler.y + 3.0;
     overlay.push_rounded_rect_radii(
         UiRect::new(px - head_w * 0.5, top_y, head_w, 8.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
         [3.0, 3.0, 1.0, 1.0],
         [0.0; 4],
         0.0,
@@ -1909,7 +1904,7 @@ fn render_playhead(
         let t = i as f32 / 4.0;
         let half = (head_w * 0.5) * (1.0 - t);
         let y = top_y + 8.0 + t * 5.0;
-        overlay.push_line([px - half, y], [px + half, y], 1.6, ACCENT_LAVENDER);
+        overlay.push_line([px - half, y], [px + half, y], 1.6, theme::active_theme().accent_hover);
     }
 }
 
@@ -1920,12 +1915,12 @@ fn render_stereo_meter(
     wf: &mut WaveformRenderer,
     text: &mut TextRenderer,
 ) {
-    ui.push_rect(meter, BG_WINDOW);
+    ui.push_rect(meter, theme::active_theme().bg_window);
     ui.push_line(
         [meter.x + 0.5, meter.y],
         [meter.x + 0.5, meter.y + meter.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let bar_r = UiRect::new(
@@ -1952,7 +1947,7 @@ fn render_stereo_meter(
             ui,
             UiRect::new(bar_r.x + bar_r.w + 2.0, ty - 6.0, 21.0, 12.0),
             &format!("{db}"),
-            TextStyle::mono(8.5, TEXT_MUTED).with_align(TextAlign::Left),
+            TextStyle::mono(8.5, theme::active_theme().text_muted).with_align(TextAlign::Left),
         );
     }
 }

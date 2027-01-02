@@ -30,9 +30,9 @@ pub(super) fn render_audio_clip_effect_tab(
     let card_h = if collapsed { 36.0 } else { 36.0 + 2.0 * 38.0 + 10.0 };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
     let ix = x + 12.0;
@@ -50,13 +50,13 @@ pub(super) fn render_audio_clip_effect_tab(
             Icon::ChevronDown
         },
         UiRect::new(x + 10.0, card_top + 11.0, 14.0, 14.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     text.draw_label(
         ui,
         UiRect::new(x + 30.0, card_top + 6.0, iw - 48.0, 24.0),
         "Audio Mix",
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
         state.audio_mix_collapsed = !state.audio_mix_collapsed;
@@ -148,7 +148,7 @@ pub(super) fn render_audio_clip_effect_tab(
             ui,
             UiRect::new(x + 2.0, y, (w - 60.0).max(40.0), 24.0),
             &format!("Audio Modifiers ({})", clip.audio_modifiers.len()),
-            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+            TextStyle::ui_bold(11.5, theme::active_theme().text_primary),
         );
         if draw_icon_button(
             ui,
@@ -200,9 +200,9 @@ pub(super) fn render_audio_clip_effect_tab(
         let card_h = 34.0 + body_h;
         ui.push_rounded_rect(
             UiRect::new(x, y, w, card_h),
-            BG_CARD,
+            theme::active_theme().bg_card,
             8.0,
-            if amod.enabled { BORDER } else { BORDER_SUBTLE },
+            if amod.enabled { theme::active_theme().border } else { theme::active_theme().border_subtle },
             1.0,
         );
 
@@ -216,10 +216,10 @@ pub(super) fn render_audio_clip_effect_tab(
             if amod.enabled {
                 theme::hex_alpha(0xa6e3a1, 0.20)
             } else {
-                BG_INPUT
+                theme::active_theme().bg_input
             },
             5.0,
-            if amod.enabled { TRACK_AUDIO } else { BORDER_SUBTLE },
+            if amod.enabled { TRACK_AUDIO } else { theme::active_theme().border_subtle },
             1.0,
         );
         if amod.enabled {
@@ -248,7 +248,7 @@ pub(super) fn render_audio_clip_effect_tab(
                 Icon::ChevronDown
             },
             UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
-            if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            if chev_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
         );
         if chev_hov && input.mouse_pressed {
             if collapsed {
@@ -262,7 +262,7 @@ pub(super) fn render_audio_clip_effect_tab(
             ui,
             UiRect::new(x + 48.0, hy, (w - 140.0).max(40.0), 22.0),
             amod.effect.label(),
-            TextStyle::ui_bold(11.0, if amod.enabled { TEXT_PRIMARY } else { TEXT_MUTED }),
+            TextStyle::ui_bold(11.0, if amod.enabled { theme::active_theme().text_primary } else { theme::active_theme().text_muted }),
         );
 
         let mut ax = x + w - 24.0;
@@ -337,7 +337,7 @@ pub(super) fn render_audio_clip_effect_tab(
                 [x + 8.0, y + 32.0],
                 [x + w - 8.0, y + 32.0],
                 1.0,
-                BORDER_SUBTLE,
+                theme::active_theme().border_subtle,
             );
             let mut py = y + 36.0;
             let px = x + 10.0;
@@ -389,14 +389,14 @@ pub(super) fn render_audio_clip_effect_tab(
     hits.register("inspector:add_audio_modifier", add_r, 6);
     let add_hov = in_scroll && add_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if add_hov {
-        ui.push_rounded_rect(add_r, BG_INPUT_HOVER, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(add_r, theme::active_theme().bg_input_hover, 6.0, theme::active_theme().border_subtle, 1.0);
     }
     let ic_sz = 13.0;
     let label = "Add modifier";
-    let (tw, _) = text.measure_line(label, TextStyle::ui_bold(11.5, TEXT_PRIMARY));
+    let (tw, _) = text.measure_line(label, TextStyle::ui_bold(11.5, theme::active_theme().text_primary));
     let total_w = (ic_sz + 6.0 + tw).min(add_r.w - 8.0);
     let start_x = add_r.x + (add_r.w - total_w) * 0.5;
-    let fg = if add_hov { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let fg = if add_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary };
     draw_icon(
         ui,
         text,
@@ -466,18 +466,25 @@ fn render_tts_voiceover_card(
 
     let card_top = y;
     let collapsed = state.tts_card_collapsed;
+    let needs_key = !state.tts_key_status.configured;
     let has_target = state.pending_tts_target_track.is_some();
     let has_status = state.tts_status.is_some();
     let card_h = if collapsed {
         36.0
     } else {
-        36.0 + if has_target { 24.0 } else { 0.0 } + 34.0 + 34.0 + if has_status { 22.0 } else { 0.0 } + 8.0
+        36.0
+            + if needs_key { 56.0 } else { 0.0 }
+            + if has_target { 24.0 } else { 0.0 }
+            + 34.0
+            + 34.0
+            + if has_status { 22.0 } else { 0.0 }
+            + 8.0
     };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -493,13 +500,13 @@ fn render_tts_voiceover_card(
             Icon::ChevronDown
         },
         UiRect::new(x + 10.0, card_top + 11.0, 14.0, 14.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     text.draw_label(
         ui,
         UiRect::new(x + 30.0, card_top + 6.0, (w - 46.0).max(40.0), 24.0),
         "Text to Speech",
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
         state.tts_card_collapsed = !state.tts_card_collapsed;
@@ -513,6 +520,43 @@ fn render_tts_voiceover_card(
     let iw = (w - 24.0).max(60.0);
     let mut cy = card_top + 38.0;
 
+    if needs_key {
+        let th = theme::active_theme();
+        let warn_r = UiRect::new(ix, cy, iw, 48.0);
+        ui.push_rounded_rect(
+            warn_r,
+            theme::with_alpha(th.status_warn, 0.12),
+            6.0,
+            theme::with_alpha(th.status_warn, 0.45),
+            1.0,
+        );
+        ui.push_circle(warn_r.x + 10.0, warn_r.y + 12.0, 3.0, th.status_warn, [0.0; 4], 0.0);
+        text.draw_label(
+            ui,
+            UiRect::new(warn_r.x + 18.0, warn_r.y + 4.0, (warn_r.w - 26.0).max(40.0), 16.0),
+            "Gemini API key required for TTS",
+            TextStyle::ui(10.5, th.status_warn),
+        );
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "inspector:tts_set_api_key",
+            UiRect::new(warn_r.x + 8.0, warn_r.y + 22.0, (warn_r.w - 16.0).max(60.0), 21.0),
+            "Set API Key…",
+            Some(Icon::Link),
+            ButtonTone::AccentOutline,
+            5.0,
+            6,
+        )
+        .clicked
+        {
+            state.open_gemini_api_key_settings();
+        }
+        cy += 56.0;
+    }
+
     if let Some((ref tid, playhead)) = state.pending_tts_target_track {
         let track_name = state
             .manifest
@@ -525,7 +569,7 @@ fn render_tts_voiceover_card(
             ui,
             UiRect::new(ix, cy, iw, 18.0),
             &format!("Target: {track_name} @ {}", state.format_timecode(playhead)),
-            TextStyle::mono(10.0, TEXT_MUTED),
+            TextStyle::mono(10.0, theme::active_theme().text_muted),
         );
         cy += 24.0;
     }
@@ -564,7 +608,7 @@ fn render_tts_voiceover_card(
         } else {
             ButtonTone::AccentOutline
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -575,9 +619,9 @@ fn render_tts_voiceover_card(
 
     if let Some(status) = &state.tts_status {
         let col = if status.starts_with("TTS error") {
-            STATUS_ERR
+            theme::active_theme().status_err
         } else {
-            STATUS_OK
+            theme::active_theme().status_ok
         };
         text.draw_label(ui, UiRect::new(ix, cy, iw, 16.0), status, TextStyle::ui(10.5, col));
     }

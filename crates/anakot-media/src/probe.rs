@@ -50,9 +50,23 @@ fn json_number(value: &Value) -> Option<f64> {
         .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
 }
 
-/// Locate the `ffprobe` binary on `PATH` (with `~/.local/bin/ffprobe` fallback
-/// for desktop launchers that don't source shell profiles).
+/// Locate the `ffprobe` binary next to an overridden `ffmpeg` binary (when
+/// present), otherwise on `PATH` (with `~/.local/bin/ffprobe` fallback for
+/// desktop launchers that don't source shell profiles).
 pub fn ffprobe_binary() -> Result<std::path::PathBuf, MediaError> {
+    if let Some(ffmpeg_path) = crate::waveform::ffmpeg_binary_override() {
+        if let Some(parent) = ffmpeg_path.parent() {
+            let probe_name = if cfg!(windows) {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            };
+            let sibling = parent.join(probe_name);
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+        }
+    }
     if let Ok(path) = which::which("ffprobe") {
         return Ok(path);
     }

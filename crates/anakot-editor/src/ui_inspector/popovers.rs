@@ -80,8 +80,8 @@ pub fn render_fps_dropdown_popover(
     let options = [24.0_f64, 30.0, 60.0];
     let menu_h = options.len() as f32 * 28.0 + 8.0;
     let menu_rect = UiRect::new(fps_rect.x, fps_rect.y + fps_rect.h + 4.0, fps_rect.w, menu_h);
-    overlay.push_shadow(menu_rect, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.55));
-    overlay.push_rounded_rect(menu_rect, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+    overlay.push_shadow(menu_rect, theme::active_theme().radius_control, 10.0, theme::hex_alpha(0x000000, 0.55));
+    overlay.push_rounded_rect(menu_rect, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
     let mut consumed = false;
     for (idx, &fps_val) in options.iter().enumerate() {
@@ -98,9 +98,9 @@ pub fn render_fps_dropdown_popover(
             overlay.push_rounded_rect(
                 opt_r,
                 if is_cur {
-                    ACCENT_SOFT
+                    theme::active_theme().accent_soft
                 } else {
-                    BG_INPUT_HOVER
+                    theme::active_theme().bg_input_hover
                 },
                 6.0,
                 [0.0; 4],
@@ -114,9 +114,9 @@ pub fn render_fps_dropdown_popover(
             TextStyle::ui(
                 12.0,
                 if is_cur {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_PRIMARY
+                    theme::active_theme().text_primary
                 },
             ),
         );
@@ -158,8 +158,8 @@ fn render_add_modifier_popover(
     let pop_r = UiRect::new(pop_x, pop_y, pop_w, pop_h);
 
     hits.register("popover:add_modifier", pop_r, 45);
-    overlay.push_shadow(pop_r, RADIUS_CONTROL, 16.0, theme::hex_alpha(0x000000, 0.72));
-    overlay.push_rounded_rect(pop_r, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+    overlay.push_shadow(pop_r, theme::active_theme().radius_control, 16.0, theme::hex_alpha(0x000000, 0.72));
+    overlay.push_rounded_rect(pop_r, theme::active_theme().bg_panel, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
     let mut consumed = false;
     // Consume wheel events whenever the pointer hovers over the Add Modifier popover so
@@ -179,7 +179,7 @@ fn render_add_modifier_popover(
         overlay,
         UiRect::new(ix, y, iw - 28.0, 22.0),
         heading,
-        TextStyle::ui_bold(12.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.5, theme::active_theme().text_primary),
     );
     if draw_icon_button(
         overlay,
@@ -378,7 +378,7 @@ fn render_add_modifier_popover(
             if kb_sel {
                 overlay.push_rounded_rect(
                     UiRect::new(row_r.x, row_r.y + 6.0, 2.5, row_r.h - 12.0),
-                    ACCENT_MAUVE,
+                    theme::active_theme().accent,
                     1.2,
                     [0.0; 4],
                     0.0,
@@ -388,19 +388,19 @@ fn render_add_modifier_popover(
                 overlay,
                 UiRect::new(row_r.x + 8.0, row_r.y + 3.0, (row_r.w - 78.0).max(40.0), 17.0),
                 entry.label,
-                TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+                TextStyle::ui_bold(11.5, theme::active_theme().text_primary),
             );
             text.draw_label(
                 overlay,
                 UiRect::new(row_r.x + row_r.w - 72.0, row_r.y + 3.0, 66.0, 17.0),
                 entry.category.label(),
-                TextStyle::ui(9.5, TEXT_MUTED).with_align(TextAlign::Right),
+                TextStyle::ui(9.5, theme::active_theme().text_muted).with_align(TextAlign::Right),
             );
             text.draw_label(
                 overlay,
                 UiRect::new(row_r.x + 8.0, row_r.y + 19.0, (row_r.w - 16.0).max(40.0), 15.0),
                 entry.description,
-                TextStyle::ui(10.0, TEXT_SECONDARY),
+                TextStyle::ui(10.0, theme::active_theme().text_secondary),
             );
             if hov && input.mouse_pressed {
                 picked_key = Some(entry.key);
@@ -413,7 +413,7 @@ fn render_add_modifier_popover(
             overlay,
             UiRect::new(list_r.x, list_r.y + 16.0, list_r.w, 24.0),
             "No matching modifiers",
-            TextStyle::ui(11.5, TEXT_MUTED).with_align(TextAlign::Center),
+            TextStyle::ui(11.5, theme::active_theme().text_muted).with_align(TextAlign::Center),
         );
     }
     overlay.pop_clip();
@@ -492,8 +492,8 @@ fn render_blend_mode_popover(
     let pr = UiRect::new(px, py, pw, ph);
 
     hits.register("popover:blend_mode", pr, 45);
-    overlay.push_shadow(pr, RADIUS_CONTROL, 12.0, theme::hex_alpha(0x000000, 0.65));
-    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+    overlay.push_shadow(pr, theme::active_theme().radius_control, 12.0, theme::hex_alpha(0x000000, 0.65));
+    overlay.push_rounded_rect(pr, theme::active_theme().bg_panel, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
     let cur = state
         .primary_selected_clip()
@@ -508,9 +508,9 @@ fn render_blend_mode_popover(
             overlay.push_rounded_rect(
                 rr,
                 if mode == cur {
-                    ACCENT_SOFT
+                    theme::active_theme().accent_soft
                 } else {
-                    BG_INPUT_HOVER
+                    theme::active_theme().bg_input_hover
                 },
                 5.0,
                 [0.0; 4],
@@ -524,9 +524,9 @@ fn render_blend_mode_popover(
             TextStyle::ui(
                 11.5,
                 if mode == cur {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_PRIMARY
+                    theme::active_theme().text_primary
                 },
             ),
         );
@@ -581,8 +581,8 @@ fn render_transition_picker_popover(
     let pr = UiRect::new(px, py, pw, ph);
 
     hits.register("popover:transition_picker", pr, 45);
-    overlay.push_shadow(pr, RADIUS_CONTROL, 14.0, theme::hex_alpha(0x000000, 0.7));
-    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+    overlay.push_shadow(pr, theme::active_theme().radius_control, 14.0, theme::hex_alpha(0x000000, 0.7));
+    overlay.push_rounded_rect(pr, theme::active_theme().bg_panel, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
     let title = match placement {
         TransitionPlacement::Intro => "Intro Transition Preset (29)",
@@ -593,7 +593,7 @@ fn render_transition_picker_popover(
         overlay,
         UiRect::new(pr.x + 12.0, pr.y + 8.0, pr.w - 40.0, 22.0),
         title,
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     if draw_icon_button(
         overlay,
@@ -639,12 +639,12 @@ fn render_transition_picker_popover(
             overlay.push_rounded_rect(
                 cr,
                 if is_cur {
-                    ACCENT_SOFT
+                    theme::active_theme().accent_soft
                 } else {
-                    BG_INPUT_HOVER
+                    theme::active_theme().bg_input_hover
                 },
                 5.0,
-                if is_cur { ACCENT_MAUVE } else { [0.0; 4] },
+                if is_cur { theme::active_theme().accent } else { [0.0; 4] },
                 if is_cur { 1.0 } else { 0.0 },
             );
         }
@@ -655,9 +655,9 @@ fn render_transition_picker_popover(
             TextStyle::ui(
                 11.0,
                 if is_cur {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_PRIMARY
+                    theme::active_theme().text_primary
                 },
             ),
         );
@@ -667,12 +667,17 @@ fn render_transition_picker_popover(
     }
 
     if let Some(preset) = picked {
+        let default_dur = if clip.kind == TrackKind::Audio {
+            state.default_audio_crossfade_sec()
+        } else {
+            0.45
+        };
         let mut updated = tr;
         match placement {
             TransitionPlacement::Outro => {
                 updated.outro = preset;
                 if preset != TransitionPreset::None && updated.outro_duration < 0.05 {
-                    updated.outro_duration = 0.45;
+                    updated.outro_duration = default_dur;
                 }
                 if updated.linked {
                     updated.intro = updated.outro;
@@ -682,7 +687,7 @@ fn render_transition_picker_popover(
             _ => {
                 updated.intro = preset;
                 if preset != TransitionPreset::None && updated.intro_duration < 0.05 {
-                    updated.intro_duration = 0.45;
+                    updated.intro_duration = default_dur;
                 }
             }
         }
@@ -724,8 +729,8 @@ fn render_easing_picker_popover(
     let pr = UiRect::new(px, py, pw, ph);
 
     hits.register("popover:easing_picker", pr, 45);
-    overlay.push_shadow(pr, RADIUS_CONTROL, 12.0, theme::hex_alpha(0x000000, 0.65));
-    overlay.push_rounded_rect(pr, BG_PANEL, RADIUS_CONTROL, BORDER, 1.0);
+    overlay.push_shadow(pr, theme::active_theme().radius_control, 12.0, theme::hex_alpha(0x000000, 0.65));
+    overlay.push_rounded_rect(pr, theme::active_theme().bg_panel, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
     let tr = ClipTransitions::from_clip(&clip);
     let active_easing = match placement {
@@ -743,9 +748,9 @@ fn render_easing_picker_popover(
             overlay.push_rounded_rect(
                 rr,
                 if is_cur {
-                    ACCENT_SOFT
+                    theme::active_theme().accent_soft
                 } else {
-                    BG_INPUT_HOVER
+                    theme::active_theme().bg_input_hover
                 },
                 5.0,
                 [0.0; 4],
@@ -759,9 +764,9 @@ fn render_easing_picker_popover(
             TextStyle::ui(
                 11.5,
                 if is_cur {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_PRIMARY
+                    theme::active_theme().text_primary
                 },
             ),
         );
@@ -1147,9 +1152,9 @@ fn render_upsampling_popover(
 fn ui_fill_popover_row(overlay: &mut UiBatchRenderer, row: UiRect, hov: bool) {
     overlay.push_rounded_rect(
         row,
-        if hov { BG_INPUT_HOVER } else { BG_CARD },
+        if hov { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_card },
         6.0,
-        if hov { ACCENT_MAUVE } else { BORDER_SUBTLE },
+        if hov { theme::active_theme().accent } else { theme::active_theme().border_subtle },
         1.0,
     );
 }

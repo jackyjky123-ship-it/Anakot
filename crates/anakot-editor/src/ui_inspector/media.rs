@@ -45,15 +45,15 @@ pub(super) fn render_media_bin_tab(
     ui.push_rounded_rect(
         search_r,
         if s_focused || s_hov {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
         7.0,
         if s_focused {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -62,7 +62,7 @@ pub(super) fn render_media_bin_tab(
         text,
         Icon::Search,
         UiRect::new(search_r.x + 8.0, search_r.y + 7.5, 13.0, 13.0),
-        TEXT_MUTED,
+        theme::active_theme().text_muted,
     );
     let has_query = !state.media_search_edit.text.is_empty();
     let clear_reserve = if has_query { 24.0 } else { 8.0 };
@@ -72,9 +72,9 @@ pub(super) fn render_media_bin_tab(
         (search_r.w - 26.0 - clear_reserve).max(16.0),
         search_r.h,
     );
-    let style = TextStyle::ui(12.0, TEXT_PRIMARY);
+    let style = TextStyle::ui(12.0, theme::active_theme().text_primary);
     if !has_query {
-        text.draw_label(ui, text_inner, "Search files", TextStyle::ui(12.0, TEXT_MUTED));
+        text.draw_label(ui, text_inner, "Search files", TextStyle::ui(12.0, theme::active_theme().text_muted));
     } else {
         text.draw_label(ui, text_inner, &state.media_search_edit.text, style);
     }
@@ -92,7 +92,7 @@ pub(super) fn render_media_bin_tab(
             [cx, search_r.y + 6.0],
             [cx, search_r.y + search_r.h - 6.0],
             1.5,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
     }
     if has_query {
@@ -143,13 +143,13 @@ pub(super) fn render_media_bin_tab(
         hits.register("inspector:media_breadcrumb_root", back_r, 6);
         let bhov = back_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
         if bhov {
-            ui.push_rounded_rect(back_r, BG_INPUT_HOVER, 5.0, [0.0; 4], 0.0);
+            ui.push_rounded_rect(back_r, theme::active_theme().bg_input_hover, 5.0, [0.0; 4], 0.0);
         }
         text.draw_label(
             ui,
             UiRect::new(back_r.x + 2.0, back_r.y, back_r.w - 4.0, back_r.h),
             "All Media",
-            TextStyle::ui(11.0, if bhov { ACCENT_LAVENDER } else { TEXT_SECONDARY }),
+            TextStyle::ui(11.0, if bhov { theme::active_theme().accent_hover } else { theme::active_theme().text_secondary }),
         );
         if bhov && input.mouse_pressed {
             state.active_media_folder_id = None;
@@ -164,7 +164,7 @@ pub(super) fn render_media_bin_tab(
                 22.0,
             ),
             &format!("/ {}", folder.name),
-            TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+            TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
         );
         y += 28.0;
     }
@@ -292,7 +292,7 @@ pub(super) fn render_media_bin_tab(
             let row = UiRect::new(x, y, w, 28.0);
             let row_hov = row.contains(input.mouse_pos[0], input.mouse_pos[1]);
             if row_hov {
-                ui.push_rounded_rect(row, BG_INPUT_HOVER, 6.0, [0.0; 4], 0.0);
+                ui.push_rounded_rect(row, theme::active_theme().bg_input_hover, 6.0, [0.0; 4], 0.0);
             }
 
             let chev_r = UiRect::new(row.x + 2.0, row.y + 5.0, 18.0, 18.0);
@@ -307,7 +307,7 @@ pub(super) fn render_media_bin_tab(
                     Icon::ChevronDown
                 },
                 UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
-                if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                if chev_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
             );
             if chev_hov && input.mouse_pressed {
                 toggle_collapse_id = Some(folder.id.clone());
@@ -322,16 +322,16 @@ pub(super) fn render_media_bin_tab(
                 Icon::Folder,
                 UiRect::new(open_r.x + 2.0, open_r.y + 7.0, 14.0, 14.0),
                 if open_hov {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_SECONDARY
+                    theme::active_theme().text_secondary
                 },
             );
             text.draw_label(
                 ui,
                 UiRect::new(open_r.x + 20.0, open_r.y, (open_r.w - 22.0).max(20.0), open_r.h),
                 &format!("{} ({count})", folder.name),
-                TextStyle::ui(11.5, if open_hov { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+                TextStyle::ui(11.5, if open_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary }),
             );
             if open_hov && input.mouse_pressed {
                 open_folder_id = Some(folder.id.clone());
@@ -464,7 +464,7 @@ pub(super) fn render_media_bin_tab(
             } else {
                 "No files yet · Click + to add sequence or import"
             },
-            TextStyle::ui(11.0, TEXT_MUTED).with_align(TextAlign::Center),
+            TextStyle::ui(11.0, theme::active_theme().text_muted).with_align(TextAlign::Center),
         );
         y += 44.0;
     }
@@ -495,9 +495,9 @@ fn render_media_bin_item_row(
     let selected = state.selected_media_item_idx == Some(idx);
 
     if selected {
-        ui.push_rounded_rect(row, BG_INPUT_HOVER, 7.0, [0.0; 4], 0.0);
+        ui.push_rounded_rect(row, theme::active_theme().bg_input_hover, 7.0, [0.0; 4], 0.0);
     } else if hov {
-        ui.push_rounded_rect(row, BG_CARD, 7.0, [0.0; 4], 0.0);
+        ui.push_rounded_rect(row, theme::active_theme().bg_card, 7.0, [0.0; 4], 0.0);
     }
 
     let icon = if item.motion_scene.is_some() {
@@ -520,9 +520,9 @@ fn render_media_bin_item_row(
         icon,
         UiRect::new(row.x + 8.0, row.y + 8.0, 14.0, 14.0),
         if selected || hov {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         } else {
-            TEXT_SECONDARY
+            theme::active_theme().text_secondary
         },
     );
 
@@ -539,9 +539,9 @@ fn render_media_bin_item_row(
         TextStyle::ui(
             12.0,
             if selected || hov {
-                TEXT_PRIMARY
+                theme::active_theme().text_primary
             } else {
-                TEXT_SECONDARY
+                theme::active_theme().text_secondary
             },
         ),
     );

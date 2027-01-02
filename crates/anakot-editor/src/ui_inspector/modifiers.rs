@@ -34,13 +34,13 @@ pub(super) fn render_visual_modifier_stack(
                 Icon::ChevronDown
             },
             UiRect::new(x + 2.0, y + 6.0, 12.0, 12.0),
-            if hdr_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            if hdr_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
         );
         text.draw_label(
             ui,
             UiRect::new(x + 17.0, y, (w - 76.0).max(32.0), 24.0),
             &format!("Modifiers ({})", clip.visual_modifiers.len()),
-            TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+            TextStyle::ui_bold(11.5, theme::active_theme().text_primary),
         );
         if hdr_hov && input.mouse_pressed {
             state.modifiers_collapsed = !state.modifiers_collapsed;
@@ -110,9 +110,9 @@ pub(super) fn render_visual_modifier_stack(
 
         ui.push_rounded_rect(
             card_r,
-            BG_CARD,
-            RADIUS_CONTROL,
-            if vmod.enabled { BORDER } else { BORDER_SUBTLE },
+            theme::active_theme().bg_card,
+            theme::active_theme().radius_control,
+            if vmod.enabled { theme::active_theme().border } else { theme::active_theme().border_subtle },
             1.0,
         );
 
@@ -125,15 +125,15 @@ pub(super) fn render_visual_modifier_stack(
         ui.push_rounded_rect(
             en_r,
             if vmod.enabled {
-                ACCENT_SOFT
+                theme::active_theme().accent_soft
             } else {
-                BG_INPUT
+                theme::active_theme().bg_input
             },
             5.0,
             if vmod.enabled {
-                ACCENT_MAUVE
+                theme::active_theme().accent
             } else {
-                BORDER_SUBTLE
+                theme::active_theme().border_subtle
             },
             1.0,
         );
@@ -143,7 +143,7 @@ pub(super) fn render_visual_modifier_stack(
                 text,
                 Icon::Check,
                 UiRect::new(en_r.x + 3.0, en_r.y + 3.0, 12.0, 12.0),
-                ACCENT_LAVENDER,
+                theme::active_theme().accent_hover,
             );
         }
         if en_hov && input.mouse_pressed {
@@ -163,7 +163,7 @@ pub(super) fn render_visual_modifier_stack(
                 Icon::ChevronDown
             },
             UiRect::new(chev_r.x + 3.0, chev_r.y + 3.0, 12.0, 12.0),
-            if chev_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            if chev_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
         );
         if chev_hov && input.mouse_pressed {
             if collapsed {
@@ -180,7 +180,7 @@ pub(super) fn render_visual_modifier_stack(
             vmod.effect.label(),
             TextStyle::ui_bold(
                 11.0,
-                if vmod.enabled { TEXT_PRIMARY } else { TEXT_MUTED },
+                if vmod.enabled { theme::active_theme().text_primary } else { theme::active_theme().text_muted },
             ),
         );
 
@@ -256,7 +256,7 @@ pub(super) fn render_visual_modifier_stack(
                 [x + 8.0, y + 30.0],
                 [x + w - 8.0, y + 30.0],
                 1.0,
-                BORDER_SUBTLE,
+                theme::active_theme().border_subtle,
             );
             let mut py = y + 34.0;
             let px = x + 10.0;
@@ -311,14 +311,14 @@ pub(super) fn render_visual_modifier_stack(
     hits.register("inspector:add_visual_modifier", add_r, 6);
     let add_hov = in_scroll && add_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if add_hov {
-        ui.push_rounded_rect(add_r, BG_INPUT_HOVER, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(add_r, theme::active_theme().bg_input_hover, 6.0, theme::active_theme().border_subtle, 1.0);
     }
     let ic_sz = 13.0;
     let label = "Add modifier";
-    let (tw, _) = text.measure_line(label, TextStyle::ui_bold(11.5, TEXT_PRIMARY));
+    let (tw, _) = text.measure_line(label, TextStyle::ui_bold(11.5, theme::active_theme().text_primary));
     let total_w = (ic_sz + 6.0 + tw).min(add_r.w - 8.0);
     let start_x = add_r.x + (add_r.w - total_w) * 0.5;
-    let fg = if add_hov { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let fg = if add_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary };
     draw_icon(
         ui,
         text,
@@ -390,7 +390,7 @@ pub(super) fn render_modifier_param_control(
                 ui,
                 UiRect::new(x, y, (w - val_w - right_ctrl_w - 8.0).max(32.0), 22.0),
                 spec.label,
-                TextStyle::ui(11.0, TEXT_SECONDARY),
+                TextStyle::ui(11.0, theme::active_theme().text_secondary),
             );
             let val_str = if spec.unit.is_empty() {
                 format!("{:.2}", eff_val)
@@ -398,12 +398,12 @@ pub(super) fn render_modifier_param_control(
                 format!("{:.1}{}", eff_val, spec.unit)
             };
             let val_pill = UiRect::new(x + w - right_ctrl_w - val_w - 4.0, y + 1.0, val_w, 20.0);
-            ui.push_rounded_rect(val_pill, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+            ui.push_rounded_rect(val_pill, theme::active_theme().bg_input, 5.0, theme::active_theme().border_subtle, 1.0);
             text.draw_label(
                 ui,
                 UiRect::new(val_pill.x + 4.0, val_pill.y, val_pill.w - 8.0, val_pill.h),
                 &val_str,
-                TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+                TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
             );
             draw_right_clock_and_expr(
                 state,
@@ -511,7 +511,7 @@ pub(super) fn render_modifier_param_control(
                 ui,
                 UiRect::new(x, y, w - 58.0, 22.0),
                 spec.label,
-                TextStyle::ui(11.0, TEXT_SECONDARY),
+                TextStyle::ui(11.0, theme::active_theme().text_secondary),
             );
             let pill_r = UiRect::new(x + w - 50.0, y + 1.0, 50.0, 20.0);
             hits.register(format!("inspector:mod_tog:{mod_id}:{}", spec.key), pill_r, 6);
@@ -519,16 +519,16 @@ pub(super) fn render_modifier_param_control(
                 && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
             ui.push_rounded_rect(
                 pill_r,
-                if cur { ACCENT_SOFT } else { BG_INPUT },
-                RADIUS_PILL,
-                if cur { ACCENT_MAUVE } else { BORDER_SUBTLE },
+                if cur { theme::active_theme().accent_soft } else { theme::active_theme().bg_input },
+                theme::active_theme().radius_pill,
+                if cur { theme::active_theme().accent } else { theme::active_theme().border_subtle },
                 1.0,
             );
             text.draw_label(
                 ui,
                 pill_r,
                 if cur { "ON" } else { "OFF" },
-                TextStyle::ui_bold(10.0, if cur { ACCENT_LAVENDER } else { TEXT_MUTED })
+                TextStyle::ui_bold(10.0, if cur { theme::active_theme().accent_hover } else { theme::active_theme().text_muted })
                     .with_align(TextAlign::Center),
             );
             if hov && input.mouse_pressed {
@@ -563,7 +563,7 @@ pub(super) fn render_modifier_param_control(
                 ui,
                 UiRect::new(x, y, 74.0, 22.0),
                 spec.label,
-                TextStyle::ui(10.5, TEXT_SECONDARY),
+                TextStyle::ui(10.5, theme::active_theme().text_secondary),
             );
             // Current color preview + curated quick swatches
             let mut sx = x + 76.0;
@@ -584,7 +584,7 @@ pub(super) fn render_modifier_param_control(
                     sw_r,
                     sw_col,
                     4.0,
-                    if same { ACCENT_LAVENDER } else { BORDER },
+                    if same { theme::active_theme().accent_hover } else { theme::active_theme().border },
                     if same { 2.0 } else { 1.0 },
                 );
                 if sw_r.contains(input.mouse_pos[0], input.mouse_pos[1])
@@ -614,7 +614,7 @@ pub(super) fn render_modifier_param_control(
                 ui,
                 UiRect::new(x, y, 54.0, 22.0),
                 spec.label,
-                TextStyle::ui(10.5, TEXT_SECONDARY),
+                TextStyle::ui(10.5, theme::active_theme().text_secondary),
             );
             let avail = (w - 56.0).max(60.0);
             let btn_w = (avail - (options.len().saturating_sub(1) as f32) * 4.0)
@@ -632,21 +632,21 @@ pub(super) fn render_modifier_param_control(
                 ui.push_rounded_rect(
                     br,
                     if active {
-                        BG_ACTIVE_CONTROL
+                        theme::active_theme().bg_active_control
                     } else if hov {
-                        BG_INPUT_HOVER
+                        theme::active_theme().bg_input_hover
                     } else {
-                        BG_INPUT
+                        theme::active_theme().bg_input
                     },
                     5.0,
-                    if active { ACCENT_MAUVE } else { BORDER_SUBTLE },
+                    if active { theme::active_theme().accent } else { theme::active_theme().border_subtle },
                     1.0,
                 );
                 text.draw_label(
                     ui,
                     br,
                     opt,
-                    TextStyle::ui(10.0, if active { TEXT_PRIMARY } else { TEXT_SECONDARY })
+                    TextStyle::ui(10.0, if active { theme::active_theme().text_primary } else { theme::active_theme().text_secondary })
                         .with_align(TextAlign::Center),
                 );
                 if hov && input.mouse_pressed {

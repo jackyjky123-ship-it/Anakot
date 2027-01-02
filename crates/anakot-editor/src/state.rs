@@ -292,10 +292,14 @@ pub enum FileDialogTarget {
         playhead_sec: f64,
     },
     OpenWelcomeProject,
+    OpenStudioProject,
     PickNewProjectLocation,
+    PickSaveAsLocation,
     ReplaceClipSource {
         clip_id: String,
     },
+    PickFfmpegBinary,
+    PickTrustedFolder,
     AttachChatImage,
 }
 
@@ -354,6 +358,70 @@ pub enum ProjectSaveStatus {
     Saved,
     /// Last disk persistence attempt failed.
     Error(String),
+}
+
+/// Deferred lifecycle action paused behind the `ConfirmUnsaved` modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingUnsavedAction {
+    CloseApp,
+    NewProject,
+    OpenProjectDialog,
+    #[allow(dead_code)]
+    OpenProjectPath(PathBuf),
+}
+
+/// Draft state for the in-app **Save Project As…** modal.
+#[derive(Debug, Clone)]
+pub struct SaveAsModalState {
+    pub name_edit: TextEditState,
+    pub location_edit: TextEditState,
+    pub error: Option<String>,
+}
+
+impl Default for SaveAsModalState {
+    fn default() -> Self {
+        Self {
+            name_edit: TextEditState::new("", false),
+            location_edit: TextEditState::new("", false),
+            error: None,
+        }
+    }
+}
+
+/// Kind of missing clip reference reported by **Find Missing Media…**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingMediaKind {
+    SourceMedia,
+    MotionScene,
+}
+
+/// One missing clip reference discovered by [`EditorState::scan_missing_media`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingMediaEntry {
+    pub clip_id: String,
+    pub clip_name: String,
+    pub track_name: String,
+    pub kind: MissingMediaKind,
+    pub stored_path: String,
+    pub resolved_path: PathBuf,
+}
+
+/// Single mutually-exclusive active modal dialog across Hub and Studio modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveModal {
+    #[default]
+    None,
+    Settings,
+    Shortcuts,
+    Export,
+    Mcp,
+    Updater,
+    About,
+    NewProject,
+    OpenProjectPath,
+    SaveAs,
+    MissingMedia,
+    ConfirmUnsaved,
 }
 
 /// Desired OS pointer cursor updated by the renderer on each frame.
@@ -585,6 +653,10 @@ pub struct EditorState {
     pub selected_media_item_idx: Option<usize>,
     pub show_easing_menu: Option<TransitionPlacement>,
     pub show_header_menu: bool,
+    /// Pointer/keyboard state of the open header Project options menu.
+    pub project_menu_ui: crate::project_menu::ProjectMenuUiState,
+    /// Set by the Project options `Close` action / `Ctrl+Q`; the app loop exits on it.
+    pub exit_requested: bool,
     pub show_workspace_menu: bool,
     pub text_letter_spacing: f32,
     pub text_line_height: f32,
@@ -606,10 +678,7 @@ pub struct EditorState {
     pub media_path_edit: TextEditState,
     pub export_path_edit: TextEditState,
     pub show_fps_dropdown: bool,
-    pub show_shortcuts_modal: bool,
-    pub show_export_modal: bool,
-    pub show_settings_modal: bool,
-    pub show_mcp_modal: bool,
+    pub active_modal: ActiveModal,
     pub prev_focused_field: Option<String>,
     pub media_bin: Vec<MediaBinItem>,
     pub media_folders: Vec<MediaBinFolder>,
@@ -639,7 +708,34 @@ pub struct EditorState {
 
     // Persisted app preferences (Settings modal)
     pub settings: AppSettings,
+    pub settings_store: anakot_settings::SettingsStore,
+    pub settings_ui: crate::ui_settings::SettingsUiState,
+    pub shortcuts_ui: crate::shortcuts::ShortcutsUiState,
+    pub system_theme_is_light: Option<bool>,
+    pub last_timeline_tracks_width: f32,
     pub(crate) settings_store_path: PathBuf,
+
+    // Cached Gemini TTS BYOK status (never stores plaintext key in EditorState)
+    pub tts_key_status: anakot_tts::TtsApiKeyStatus,
+    pub tts_saved_key_present: bool,
+    pub tts_secrets_path_override: Option<PathBuf>,
+    #[cfg(test)]
+    pub tts_env_key_override: Option<Option<String>>,
+
+    // Cached GPU adapter summary for About Anakot modal
+    pub gpu_adapter_summary: Option<String>,
+    /// Cached `anakot` CLI PATH symlink status (refreshed off-render in Settings).
+    pub cli_install_status: crate::cli_installer::CliInstallStatus,
+
+    // Phase 7 dirty tracking, Save As…, Missing Media, and unsaved confirmation
+    pub last_saved_manifest_hash: String,
+    pub pending_unsaved_action: Option<PendingUnsavedAction>,
+    pub pending_after_save_as: Option<PendingUnsavedAction>,
+    pub save_as_modal: SaveAsModalState,
+    pub missing_media_items: Vec<MissingMediaEntry>,
+    pub missing_media_scroll_y: f32,
+    pub missing_media_scrollbar_dragging: bool,
+    pub missing_media_scrollbar_grab_y: f32,
 
     // External AI Desktop App MCP bridge & Connect modal state
     pub mcp_bridge: Option<anakot_mcp::bridge::LiveBridgeServer>,
@@ -747,10 +843,7 @@ impl EditorState {
 
     /// Open the New Project modal in the Projects hub with fresh defaults.
     pub fn open_new_project_modal(&mut self) {
-        self.hub.overflow_entry_id = None;
-        self.hub.overflow_anchor = None;
         self.hub.renaming_entry_id = None;
-        self.hub.open_path_modal_open = false;
         self.hub.new_modal = HubNewProjectModal {
             open: true,
             name_edit: TextEditState::new("Untitled Project", false),
@@ -764,6 +857,7 @@ impl EditorState {
             fps_idx: 1,
             error: None,
         };
+        self.open_modal(ActiveModal::NewProject);
     }
 
     /// Create and open a new project using the settings configured in `hub.new_modal`.
@@ -803,12 +897,9 @@ impl EditorState {
 
     /// Open the typed-path Open Project fallback modal in the Projects hub.
     pub fn open_hub_path_modal(&mut self) {
-        self.hub.overflow_entry_id = None;
-        self.hub.overflow_anchor = None;
         self.hub.renaming_entry_id = None;
-        self.hub.new_modal.open = false;
-        self.hub.open_path_modal_open = true;
         self.hub.open_path_error = None;
+        self.open_modal(ActiveModal::OpenProjectPath);
         if self.hub.open_path_edit.text.trim().is_empty() {
             self.hub.open_path_edit.set_text(
                 crate::welcome::default_projects_root()
@@ -829,7 +920,7 @@ impl EditorState {
         let path = PathBuf::from(raw);
         match self.open_welcome_project(&path) {
             Ok(()) => {
-                self.hub.open_path_modal_open = false;
+                self.close_modal();
                 self.hub.open_path_error = None;
                 Ok(())
             }
@@ -878,7 +969,8 @@ impl EditorState {
     }
 
     /// Open a project folder from the Projects hub and enter the Studio editor.
-    /// Preserves any running MCP Live Bridge so external AI apps stay connected.
+    /// Preserves any running MCP Live Bridge and runtime/test overrides so
+    /// external AI apps stay connected across project switches.
     pub fn open_welcome_project(&mut self, root: &Path) -> Result<(), String> {
         let prev_bridge = self.mcp_bridge.take();
         let prev_reports = std::mem::take(&mut self.mcp_client_reports);
@@ -886,6 +978,11 @@ impl EditorState {
         let prev_tool = self.mcp_last_tool.take();
         let prev_calls = self.mcp_call_count;
         let prev_activity = self.mcp_last_activity_at.take();
+        let prev_gpu_summary = self.gpu_adapter_summary.take();
+        let prev_settings_path = self.settings_store_path.clone();
+        let prev_secrets_override = self.tts_secrets_path_override.clone();
+        #[cfg(test)]
+        let prev_env_override = self.tts_env_key_override.clone();
         let had_bridge = prev_bridge.is_some();
         let interactive = self.persist_ui_prefs;
 
@@ -898,10 +995,18 @@ impl EditorState {
                 self.mcp_last_tool = prev_tool;
                 self.mcp_call_count = prev_calls;
                 self.mcp_last_activity_at = prev_activity;
+                self.gpu_adapter_summary = prev_gpu_summary;
                 return Err(err);
             }
         };
         *self = opened;
+        self.gpu_adapter_summary = prev_gpu_summary;
+        self.settings_store_path = prev_settings_path;
+        self.tts_secrets_path_override = prev_secrets_override;
+        #[cfg(test)]
+        {
+            self.tts_env_key_override = prev_env_override;
+        }
         if had_bridge {
             self.mcp_bridge = prev_bridge;
             self.mcp_client_reports = prev_reports;
@@ -934,28 +1039,11 @@ impl EditorState {
         self.watcher = None;
         self.watch_rx = None;
         self.is_playing = false;
-        self.show_header_menu = false;
-        self.show_workspace_menu = false;
-        self.track_add_menu = None;
-        self.show_settings_modal = false;
-        self.show_mcp_modal = false;
-        self.show_shortcuts_modal = false;
-        self.show_export_modal = false;
+        self.close_all_popovers();
+        self.active_modal = ActiveModal::None;
         self.updater.modal_open = false;
-        self.show_add_modifier_menu = false;
-        self.open_transition_picker = None;
-        self.show_blend_menu = false;
-        self.show_frame_rate_menu = false;
-        self.show_repeat_menu = false;
-        self.show_stabilization_menu = false;
-        self.show_upsampling_menu = false;
-        self.show_media_add_menu = false;
-        self.show_easing_menu = None;
-        self.show_fps_dropdown = false;
         self.editing_header_title = false;
         self.select_object_mode = false;
-        self.hub.overflow_entry_id = None;
-        self.hub.overflow_anchor = None;
         self.hub.renaming_entry_id = None;
         self.hub.new_modal.open = false;
         self.hub.open_path_modal_open = false;
@@ -965,15 +1053,518 @@ impl EditorState {
         self.sync_mcp_session();
     }
 
-    /// Open the Settings modal (closing any other floating menu/modal first).
-    pub fn open_settings(&mut self) {
+    /// Live facts deciding which Project options rows apply right now.
+    pub fn project_menu_context(&self) -> crate::project_menu::MenuContext {
+        crate::project_menu::MenuContext {
+            disk_backed: self.project_root.is_some(),
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            can_close: true,
+        }
+    }
+
+    /// The filtered Project options menu for the current project.
+    pub fn project_menu_sections(&self) -> Vec<crate::project_menu::MenuSection> {
+        crate::project_menu::build(
+            crate::project_menu::MenuCapabilities::CURRENT,
+            self.project_menu_context(),
+        )
+    }
+
+    /// Toggle the header Project options menu (closing the Workspace menu).
+    pub fn toggle_project_menu(&mut self) {
+        if self.show_header_menu {
+            self.close_project_menu();
+        } else {
+            self.project_menu_ui.reset();
+            self.show_workspace_menu = false;
+            self.track_add_menu = None;
+            self.show_header_menu = true;
+        }
+    }
+
+    pub fn close_project_menu(&mut self) {
         self.show_header_menu = false;
+        self.project_menu_ui.reset();
+    }
+
+    /// Open the Project options menu with the `New Track` submenu expanded
+    /// (used by `--demo-project-submenu` and headless UI tests).
+    pub fn open_project_menu_submenu(&mut self) {
+        self.close_project_menu();
         self.show_workspace_menu = false;
         self.track_add_menu = None;
-        self.show_shortcuts_modal = false;
-        self.show_export_modal = false;
-        self.show_mcp_modal = false;
-        self.updater.modal_open = false;
+        self.show_header_menu = true;
+        let sections = self.project_menu_sections();
+        let flat = crate::project_menu::flat_entries(&sections);
+        if let Some(idx) = flat.iter().position(|e| e.id == "new_track") {
+            self.project_menu_ui.open_submenu_at(&sections, idx);
+        }
+    }
+
+    /// Route one key press to the open Project options menu.
+    pub fn handle_project_menu_key(&mut self, key: &anakot_ui::KeyAction) {
+        use crate::project_menu::MenuKeyOutcome;
+        let sections = self.project_menu_sections();
+        match self.project_menu_ui.handle_key(&sections, key) {
+            MenuKeyOutcome::Activate(action) => self.activate_project_action(action),
+            MenuKeyOutcome::Close => self.close_project_menu(),
+            MenuKeyOutcome::Handled | MenuKeyOutcome::Ignored => {}
+        }
+    }
+
+    /// Run a Project options menu action (closing the menu first).
+    pub fn activate_project_action(&mut self, action: crate::project_menu::ProjectMenuAction) {
+        use crate::project_menu::ProjectMenuAction as A;
+        self.close_project_menu();
+        match action {
+            A::NewProject => self.request_new_project_studio(),
+            A::OpenProject => self.request_open_project_studio(),
+            A::NewTrack(kind) => self.add_track(kind),
+            A::Import => self.open_file_dialog(FileDialogTarget::ImportMediaFiles),
+            A::FindMissingMedia => self.open_find_missing_media(),
+            A::Save => self.save_project_now(),
+            A::SaveAs => self.open_save_as_modal(),
+            A::Undo => self.undo(),
+            A::Redo => self.redo(),
+            A::Settings => self.open_settings(),
+            A::ConnectMcp => self.open_mcp_modal(),
+            A::Shortcuts => self.open_shortcuts_modal(),
+            A::CheckForUpdates => self.updater.trigger_manual_check(),
+            A::AboutAnakot => self.open_about_modal(),
+            A::Close => self.request_exit(),
+            // Always capability-hidden; never rendered or dispatched.
+            A::RestartLocalService => {}
+        }
+    }
+
+    /// Deterministic hash of the normalized serialized manifest for dirty tracking.
+    pub fn manifest_content_hash(manifest: &ProjectManifest) -> String {
+        let json = anakot_project::serialize_manifest(manifest)
+            .unwrap_or_else(|_| serde_json::to_string(manifest).unwrap_or_default());
+        anakot_project::content_hash(&json)
+    }
+
+    /// Whether the project has unsaved edits, a failed disk save, or an active
+    /// uncommitted live text draft.
+    pub fn is_dirty(&self) -> bool {
+        matches!(self.save_status, ProjectSaveStatus::Error(_))
+            || self.text_edit_session.is_some()
+            || self.inline_text_edit.is_active()
+            || Self::manifest_content_hash(&self.manifest) != self.last_saved_manifest_hash
+    }
+
+    /// Open a project folder from Studio mode, showing a toast on failure.
+    pub fn open_studio_project(&mut self, root: &Path) -> Result<(), String> {
+        self.open_welcome_project(root).inspect_err(|err| {
+            self.show_toast(format!("Could not open project: {err}"));
+        })
+    }
+
+    /// Handle **New Project** from Studio mode (prompts if dirty).
+    pub fn request_new_project_studio(&mut self) {
+        if self.is_dirty() {
+            self.pending_unsaved_action = Some(PendingUnsavedAction::NewProject);
+            self.open_modal(ActiveModal::ConfirmUnsaved);
+        } else {
+            self.open_new_project_modal();
+        }
+    }
+
+    /// Handle **Open Project…** from Studio mode (prompts if dirty).
+    pub fn request_open_project_studio(&mut self) {
+        if self.is_dirty() {
+            self.pending_unsaved_action = Some(PendingUnsavedAction::OpenProjectDialog);
+            self.open_modal(ActiveModal::ConfirmUnsaved);
+        } else {
+            self.open_file_dialog(FileDialogTarget::OpenStudioProject);
+        }
+    }
+
+    /// Open a specific project path from Studio mode (prompts if dirty).
+    #[allow(dead_code)]
+    pub fn request_open_project_path_studio(&mut self, path: PathBuf) {
+        if self.is_dirty() {
+            self.pending_unsaved_action = Some(PendingUnsavedAction::OpenProjectPath(path));
+            self.open_modal(ActiveModal::ConfirmUnsaved);
+        } else {
+            let _ = self.open_studio_project(&path);
+        }
+    }
+
+    /// Open the in-app **Save Project As…** modal seeded from the current project.
+    pub fn open_save_as_modal(&mut self) {
+        let default_parent = self
+            .project_root
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(crate::welcome::default_projects_root);
+        let default_name = if self.manifest.name.trim().is_empty() {
+            "Untitled Project".to_string()
+        } else {
+            self.manifest.name.clone()
+        };
+        self.save_as_modal = SaveAsModalState {
+            name_edit: TextEditState::new(default_name, false),
+            location_edit: TextEditState::new(default_parent.to_string_lossy().into_owned(), false),
+            error: None,
+        };
+        self.open_modal(ActiveModal::SaveAs);
+    }
+
+    /// Validate and execute **Save Project As…** using `self.save_as_modal`.
+    pub fn submit_save_as_modal(&mut self) -> Result<PathBuf, String> {
+        let name = self.save_as_modal.name_edit.text.trim().to_string();
+        if name.is_empty() {
+            let msg = "Please enter a project name.".to_string();
+            self.save_as_modal.error = Some(msg.clone());
+            return Err(msg);
+        }
+        let loc_raw = self.save_as_modal.location_edit.text.trim().to_string();
+        let parent = if loc_raw.is_empty() {
+            crate::welcome::default_projects_root()
+        } else {
+            PathBuf::from(loc_raw)
+        };
+        let safe_name = anakot_project::sanitize_project_folder_name(&name);
+        let dest = anakot_project::allocate_unique_project_folder(&parent, &safe_name).map_err(
+            |e| {
+                let msg = format!("Could not prepare destination folder: {e}");
+                self.save_as_modal.error = Some(msg.clone());
+                msg
+            },
+        )?;
+        self.save_project_as_to(&dest, Some(&name)).inspect_err(|err| {
+            self.save_as_modal.error = Some(err.clone());
+        })
+    }
+
+    /// Save the active project into `dest_dir`, retargeting `project_root` and
+    /// `ProjectWatcher` cleanly. External absolute media paths remain references.
+    pub fn save_project_as_to(
+        &mut self,
+        dest_dir: &Path,
+        new_name: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        self.commit_text_draft_if_active();
+        let mut manifest_to_save = self.manifest.clone();
+        if let Some(name) = new_name.map(str::trim).filter(|n| !n.is_empty()) {
+            manifest_to_save.name = name.to_string();
+        }
+        let saved = anakot_project::save_project_as(
+            dest_dir,
+            self.project_root.as_deref(),
+            &manifest_to_save,
+            &self.motion_scenes,
+        )
+        .map_err(|e| e.to_string())?;
+        let canon_dest = std::fs::canonicalize(dest_dir).unwrap_or_else(|_| PathBuf::from(&saved.root_dir));
+
+        // Drop old watcher before attaching to the new project folder so stale events cannot land.
+        self.watcher = None;
+        self.watch_rx = None;
+        self.manifest = saved.clone();
+        self.history.replace_current(saved.clone());
+        self.header_title_edit.set_text(&saved.name);
+        self.project_name_edit.set_text(&saved.name);
+        self.last_saved_manifest_hash = Self::manifest_content_hash(&self.manifest);
+        self.attach_watcher(&canon_dest)?;
+        self.save_status = ProjectSaveStatus::Saved;
+        self.record_recent_current();
+        self.sync_mcp_session();
+        self.show_toast(format!("Saved project to {}", saved.name));
+
+        let deferred = self.pending_after_save_as.take();
+        self.save_as_modal.error = None;
+        self.close_modal();
+        if let Some(action) = deferred {
+            self.execute_pending_unsaved_action(action);
+        }
+        Ok(canon_dest)
+    }
+
+    /// Explicit Save (`Ctrl+S` / menu): write disk-backed projects immediately,
+    /// or delegate unsaved/demo projects to **Save As…**.
+    pub fn save_project_now(&mut self) {
+        self.commit_text_draft_if_active();
+        if self.project_root.is_none() {
+            self.open_save_as_modal();
+            return;
+        }
+        self.persist_if_disk();
+        match &self.save_status {
+            ProjectSaveStatus::Saved => self.show_toast("Project saved"),
+            ProjectSaveStatus::Error(err) => {
+                let msg = format!("Save failed: {err}");
+                self.show_toast(msg);
+            }
+            ProjectSaveStatus::Demo => {}
+        }
+    }
+
+    /// Quit the app: prompt `ConfirmUnsaved` when dirty, otherwise shut down cleanly.
+    pub fn request_exit(&mut self) {
+        if self.is_dirty() {
+            self.pending_unsaved_action = Some(PendingUnsavedAction::CloseApp);
+            self.open_modal(ActiveModal::ConfirmUnsaved);
+            return;
+        }
+        self.finish_exit(true);
+    }
+
+    fn execute_pending_unsaved_action(&mut self, action: PendingUnsavedAction) {
+        match action {
+            PendingUnsavedAction::CloseApp => self.finish_exit(false),
+            PendingUnsavedAction::NewProject => self.open_new_project_modal(),
+            PendingUnsavedAction::OpenProjectDialog => {
+                self.open_file_dialog(FileDialogTarget::OpenStudioProject);
+            }
+            PendingUnsavedAction::OpenProjectPath(path) => {
+                let _ = self.open_studio_project(&path);
+            }
+        }
+    }
+
+    /// **Save & Continue / Save & Quit** action inside `ActiveModal::ConfirmUnsaved`.
+    pub fn confirm_unsaved_save(&mut self) {
+        self.commit_text_draft_if_active();
+        if self.project_root.is_some() {
+            self.persist_if_disk();
+            if matches!(self.save_status, ProjectSaveStatus::Saved) {
+                let pending = self.pending_unsaved_action.take();
+                self.pending_after_save_as = None;
+                self.close_modal();
+                if let Some(action) = pending {
+                    self.execute_pending_unsaved_action(action);
+                }
+            } else if let ProjectSaveStatus::Error(ref err) = self.save_status {
+                self.show_toast(format!("Save failed: {err}"));
+            }
+        } else {
+            self.pending_after_save_as = self.pending_unsaved_action.take();
+            self.open_save_as_modal();
+        }
+    }
+
+    /// **Discard** action inside `ActiveModal::ConfirmUnsaved`.
+    pub fn confirm_unsaved_discard(&mut self) {
+        self.text_edit_session = None;
+        self.inline_text_edit = crate::ui_text_edit::InlineTextEditState::new();
+        let pending = self.pending_unsaved_action.take();
+        self.pending_after_save_as = None;
+        self.close_modal();
+        if let Some(action) = pending {
+            self.execute_pending_unsaved_action(action);
+        }
+    }
+
+    /// **Cancel** action inside `ActiveModal::ConfirmUnsaved`.
+    pub fn cancel_confirm_unsaved(&mut self) {
+        self.pending_unsaved_action = None;
+        self.pending_after_save_as = None;
+        self.close_modal();
+    }
+
+    /// Perform clean shutdown of background watchers/jobs and request event-loop exit.
+    fn finish_exit(&mut self, persist: bool) {
+        self.is_playing = false;
+        if persist {
+            self.commit_text_draft_if_active();
+            self.persist_if_disk();
+            self.record_recent_current();
+        }
+        self.watcher = None;
+        self.watch_rx = None;
+        self.tts_rx = None;
+        self.export_rx = None;
+        self.file_dialog_rx = None;
+        self.media_import_rx = None;
+        self.stop_mcp_bridge();
+        self.exit_requested = true;
+    }
+
+    /// Scan all clips for missing `source_path` or `motion_scene` files.
+    pub fn scan_missing_media(&self) -> Vec<MissingMediaEntry> {
+        let mut missing = Vec::new();
+        let track_names: HashMap<&str, &str> = self
+            .manifest
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t.name.as_str()))
+            .collect();
+
+        for clip in &self.manifest.clips {
+            let track_name = track_names
+                .get(clip.track_id.as_str())
+                .copied()
+                .unwrap_or("Track")
+                .to_string();
+
+            if let Some(mpath) = clip.motion_path().map(str::trim).filter(|s| !s.is_empty()) {
+                let resolved = self.resolve_media_path(mpath);
+                let present = if self.project_root.is_some() {
+                    resolved.is_file()
+                } else {
+                    self.motion_scenes.contains_key(mpath) || resolved.is_file()
+                };
+                if !present {
+                    missing.push(MissingMediaEntry {
+                        clip_id: clip.id.clone(),
+                        clip_name: clip.name.clone(),
+                        track_name,
+                        kind: MissingMediaKind::MotionScene,
+                        stored_path: mpath.to_string(),
+                        resolved_path: resolved,
+                    });
+                }
+                continue;
+            }
+
+            if let Some(src) = clip.source_path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                let resolved = self.resolve_media_path(src);
+                if !resolved.is_file() {
+                    missing.push(MissingMediaEntry {
+                        clip_id: clip.id.clone(),
+                        clip_name: clip.name.clone(),
+                        track_name,
+                        kind: MissingMediaKind::SourceMedia,
+                        stored_path: src.to_string(),
+                        resolved_path: resolved,
+                    });
+                }
+            }
+        }
+        missing
+    }
+
+    /// Re-scan missing media for the open modal (auto-closing if all resolved).
+    pub fn refresh_missing_media_list(&mut self) {
+        self.missing_media_items = self.scan_missing_media();
+        if self.missing_media_items.is_empty() && self.active_modal() == ActiveModal::MissingMedia {
+            self.close_modal();
+            self.show_toast("All missing media relinked");
+        }
+    }
+
+    /// Run **Find Missing Media…**: toast if everything is present, or open the modal.
+    pub fn open_find_missing_media(&mut self) {
+        let items = self.scan_missing_media();
+        if items.is_empty() {
+            self.missing_media_items.clear();
+            self.show_toast("All project media files are present");
+            return;
+        }
+        self.missing_media_items = items;
+        self.missing_media_scroll_y = 0.0;
+        self.missing_media_scrollbar_dragging = false;
+        self.open_modal(ActiveModal::MissingMedia);
+    }
+
+    fn format_stored_media_path(&self, path: &Path) -> String {
+        self.project_root
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|rel| rel.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned())
+    }
+
+    /// Relink `clip_id` to `located_path`, plus any sibling missing clips of the
+    /// same kind sharing the exact stored path or matching a file by filename
+    /// inside `located_path.parent()`. Returns total number of relinked clips.
+    pub fn relink_missing_media(&mut self, clip_id: &str, located_path: &Path) -> usize {
+        let missing_snapshot = self.scan_missing_media();
+        let Some(target) = missing_snapshot.iter().find(|m| m.clip_id == clip_id) else {
+            return 0;
+        };
+        let target_kind = target.kind;
+        let target_stored = target.stored_path.clone();
+        let parent_dir = located_path.parent().map(Path::to_path_buf);
+
+        let missing_by_id: HashMap<&str, &MissingMediaEntry> = missing_snapshot
+            .iter()
+            .map(|m| (m.clip_id.as_str(), m))
+            .collect();
+
+        let mut next = self.manifest.clone();
+        let mut relinked_paths: Vec<(String, PathBuf, MissingMediaKind)> = Vec::new();
+        for clip in &mut next.clips {
+            let Some(entry) = missing_by_id.get(clip.id.as_str()) else {
+                continue;
+            };
+            if entry.kind != target_kind {
+                continue;
+            }
+            let matched_path: Option<PathBuf> = if clip.id == clip_id || entry.stored_path == target_stored
+            {
+                Some(located_path.to_path_buf())
+            } else if let Some(ref dir) = parent_dir {
+                Path::new(&entry.stored_path)
+                    .file_name()
+                    .map(|fname| dir.join(fname))
+                    .filter(|cand| cand.is_file())
+            } else {
+                None
+            };
+
+            if let Some(new_path) = matched_path {
+                let stored = self.format_stored_media_path(&new_path);
+                match target_kind {
+                    MissingMediaKind::SourceMedia => {
+                        clip.source_path = Some(stored.clone());
+                    }
+                    MissingMediaKind::MotionScene => {
+                        clip.motion_scene = Some(stored.clone());
+                    }
+                }
+                relinked_paths.push((stored, new_path, target_kind));
+            }
+        }
+
+        let count = relinked_paths.len();
+        if count == 0 {
+            return 0;
+        }
+        for (stored, abs_path, kind) in relinked_paths {
+            if kind == MissingMediaKind::MotionScene {
+                if let Ok(raw) = std::fs::read_to_string(&abs_path) {
+                    if let Ok(scene) = serde_json::from_str::<MotionScene>(&raw) {
+                        self.motion_scenes.insert(stored, scene);
+                    }
+                }
+            }
+        }
+
+        self.commit_manifest(next);
+        self.request_missing_waveforms();
+        self.refresh_missing_media_list();
+        self.show_toast(format!(
+            "Relinked {count} missing {}",
+            if count == 1 { "clip" } else { "clips" }
+        ));
+        count
+    }
+
+    /// Remove a missing clip from the timeline in one undoable commit and refresh the list.
+    pub fn remove_missing_media_clip(&mut self, clip_id: &str) {
+        let mut next = self.manifest.clone();
+        let before = next.clips.len();
+        next.clips.retain(|c| c.id != clip_id);
+        if next.clips.len() == before {
+            return;
+        }
+        self.selected_clip_ids.retain(|id| id != clip_id);
+        self.commit_manifest(next);
+        self.refresh_missing_media_list();
+        self.show_toast("Removed missing clip");
+    }
+
+    /// Close all open floating dropdowns, popovers, and context menus.
+    pub fn close_all_popovers(&mut self) {
+        self.close_project_menu();
+        self.show_workspace_menu = false;
+        self.track_add_menu = None;
         self.show_add_modifier_menu = false;
         self.open_transition_picker = None;
         self.show_blend_menu = false;
@@ -983,53 +1574,254 @@ impl EditorState {
         self.show_upsampling_menu = false;
         self.show_media_add_menu = false;
         self.show_easing_menu = None;
+        self.chat.show_provider_menu = false;
+        self.chat.show_model_menu = false;
+        self.chat.show_thinking_menu = false;
         self.show_fps_dropdown = false;
-        self.show_settings_modal = true;
+        self.hub.overflow_entry_id = None;
+        self.hub.overflow_anchor = None;
+        self.settings_ui.open_choice = None;
+    }
+
+    /// Return the single currently active modal, keeping legacy updater/hub
+    /// open flags synchronized.
+    pub fn active_modal(&self) -> ActiveModal {
+        if self.updater.modal_open {
+            ActiveModal::Updater
+        } else if self.hub.new_modal.open {
+            ActiveModal::NewProject
+        } else if self.hub.open_path_modal_open {
+            ActiveModal::OpenProjectPath
+        } else {
+            self.active_modal
+        }
+    }
+
+    pub fn is_modal_open(&self) -> bool {
+        self.active_modal() != ActiveModal::None
+    }
+
+    /// Transition to `modal`, closing all floating popovers and any other modal.
+    pub fn open_modal(&mut self, modal: ActiveModal) {
+        self.close_all_popovers();
+        self.hub.new_modal.open = modal == ActiveModal::NewProject;
+        self.hub.open_path_modal_open = modal == ActiveModal::OpenProjectPath;
+        self.updater.modal_open = modal == ActiveModal::Updater;
+        self.active_modal = modal;
+    }
+
+    /// Close the active modal, respecting updater non-cancellable phases.
+    pub fn close_modal(&mut self) {
+        if self.active_modal() == ActiveModal::Updater {
+            match self.updater.phase {
+                crate::ui_updater::UpdaterUiPhase::Downloading { .. } => {
+                    self.updater.cancel_download();
+                    self.updater.dismiss_later();
+                }
+                crate::ui_updater::UpdaterUiPhase::Verifying { .. }
+                | crate::ui_updater::UpdaterUiPhase::Installing { .. } => {
+                    return;
+                }
+                _ => {
+                    self.updater.dismiss_later();
+                }
+            }
+        }
+        let prev_modal = self.active_modal();
+        self.active_modal = ActiveModal::None;
+        self.hub.new_modal.open = false;
+        self.hub.open_path_modal_open = false;
+        self.updater.modal_open = false;
+        self.settings_ui.open_choice = None;
+        self.settings_ui.clear_sensitive_drafts();
+        if prev_modal == ActiveModal::ConfirmUnsaved {
+            self.pending_unsaved_action = None;
+        }
+        if prev_modal == ActiveModal::SaveAs {
+            self.pending_after_save_as = None;
+        }
+    }
+
+    /// Handle Escape while the Settings modal is active: close an open choice
+    /// popover first before closing Settings itself.
+    pub fn handle_settings_escape(&mut self) {
+        if !self.settings_ui.close_choice_popover() {
+            self.close_modal();
+        }
+    }
+
+    /// Handle Escape while the Shortcuts modal is active: clear search first
+    /// before closing the modal.
+    pub fn handle_shortcuts_escape(&mut self) {
+        if !self.shortcuts_ui.search_edit.text.is_empty() {
+            self.shortcuts_ui.clear_search();
+        } else {
+            self.close_modal();
+        }
+    }
+
+    /// Open the Settings modal (closing any other floating menu/modal first).
+    pub fn open_settings(&mut self) {
+        self.settings_ui.on_open();
+        self.refresh_tts_api_key_status();
+        self.trigger_ffmpeg_probe();
+        self.refresh_cli_install_status();
+        if self.settings_ui.active_category == anakot_settings::PreferenceCategory::Cache {
+            self.settings_ui
+                .cache
+                .start_scan(self.project_root.as_deref());
+        }
+        self.open_modal(ActiveModal::Settings);
+    }
+
+    /// Open the Settings modal directly on `category`.
+    pub fn open_settings_at(&mut self, category: anakot_settings::PreferenceCategory) {
+        self.settings_ui.select_category(category);
+        self.settings_ui.clear_search();
+        self.open_settings();
+    }
+
+    /// Open Settings → Integrations focused directly on the masked Gemini API key field.
+    pub fn open_gemini_api_key_settings(&mut self) {
+        self.open_settings_at(anakot_settings::PreferenceCategory::Integrations);
+        self.settings_ui.gemini_key_editing = true;
+        self.settings_ui.gemini_key_edit.clear();
+        self.settings_ui.gemini_key_error = None;
+        self.settings_ui.pending_focus_field = Some("settings:gemini_key_input".to_string());
     }
 
     /// Open the Keyboard Shortcuts modal (closing any other floating menu/modal first).
     pub fn open_shortcuts_modal(&mut self) {
-        self.show_header_menu = false;
-        self.show_workspace_menu = false;
-        self.track_add_menu = None;
-        self.show_export_modal = false;
-        self.show_settings_modal = false;
-        self.show_mcp_modal = false;
-        self.updater.modal_open = false;
-        self.show_add_modifier_menu = false;
-        self.open_transition_picker = None;
-        self.show_blend_menu = false;
-        self.show_frame_rate_menu = false;
-        self.show_repeat_menu = false;
-        self.show_stabilization_menu = false;
-        self.show_upsampling_menu = false;
-        self.show_media_add_menu = false;
-        self.show_easing_menu = None;
-        self.show_fps_dropdown = false;
-        self.show_shortcuts_modal = true;
+        self.shortcuts_ui.on_open();
+        self.open_modal(ActiveModal::Shortcuts);
+    }
+
+    /// Open the About Anakot modal.
+    pub fn open_about_modal(&mut self) {
+        self.open_modal(ActiveModal::About);
+    }
+
+    /// Record the active GPU adapter description for display in About Anakot.
+    pub fn set_gpu_adapter_info(&mut self, info: &wgpu::AdapterInfo) {
+        self.gpu_adapter_summary = Some(crate::ui_about::format_gpu_adapter_info(info));
+    }
+
+    fn resolved_secrets_path(&self) -> Option<PathBuf> {
+        if let Some(ref p) = self.tts_secrets_path_override {
+            return Some(p.clone());
+        }
+        anakot_tts::gemini_client::secrets_file_path().ok()
+    }
+
+    /// Refresh cached Gemini TTS API key status from env + `secrets.json`.
+    pub fn refresh_tts_api_key_status(&mut self) {
+        let env_val: Option<String> = {
+            #[cfg(test)]
+            {
+                if let Some(ref ov) = self.tts_env_key_override {
+                    ov.clone()
+                } else {
+                    std::env::var(anakot_tts::gemini_client::GEMINI_API_KEY_ENV).ok()
+                }
+            }
+            #[cfg(not(test))]
+            {
+                std::env::var(anakot_tts::gemini_client::GEMINI_API_KEY_ENV).ok()
+            }
+        };
+        if let Some(path) = self.resolved_secrets_path() {
+            self.tts_saved_key_present =
+                anakot_tts::gemini_client::read_api_key_from_file(&path).is_some();
+            self.tts_key_status =
+                anakot_tts::gemini_client::api_key_status_from(env_val.as_deref(), &path);
+        } else {
+            self.tts_saved_key_present = false;
+            self.tts_key_status = if let Some(key) = env_val.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                anakot_tts::TtsApiKeyStatus {
+                    configured: true,
+                    source: anakot_tts::TtsKeySource::Env,
+                    masked_key: anakot_tts::gemini_client::mask_api_key(key),
+                }
+            } else {
+                anakot_tts::TtsApiKeyStatus {
+                    configured: false,
+                    source: anakot_tts::TtsKeySource::None,
+                    masked_key: None,
+                }
+            };
+        }
+    }
+
+    /// Persist a Gemini API key to `secrets.json` (0600) and wipe the input buffer.
+    pub fn save_tts_api_key(&mut self, raw_key: &str) -> Result<(), String> {
+        let trimmed = raw_key.trim();
+        if trimmed.is_empty() {
+            let msg = "API key cannot be empty".to_string();
+            self.settings_ui.gemini_key_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let path = self
+            .resolved_secrets_path()
+            .ok_or_else(|| "Could not determine Anakot secrets directory".to_string())?;
+        anakot_tts::gemini_client::save_api_key_to_path(&path, trimmed).inspect_err(|err| {
+            self.settings_ui.gemini_key_error = Some(err.clone());
+        })?;
+        self.settings_ui.gemini_key_edit.clear();
+        self.settings_ui.gemini_key_editing = false;
+        self.settings_ui.gemini_key_error = None;
+        self.refresh_tts_api_key_status();
+        self.show_toast("Gemini API key saved");
+        Ok(())
+    }
+
+    /// Clear the saved Gemini API key from `secrets.json` (never alters env vars).
+    pub fn clear_tts_api_key(&mut self) -> Result<(), String> {
+        let path = self
+            .resolved_secrets_path()
+            .ok_or_else(|| "Could not determine Anakot secrets directory".to_string())?;
+        anakot_tts::gemini_client::save_api_key_to_path(&path, "")?;
+        self.settings_ui.gemini_key_edit.clear();
+        self.settings_ui.gemini_key_editing = false;
+        self.settings_ui.gemini_key_error = None;
+        self.refresh_tts_api_key_status();
+        self.show_toast("Saved Gemini API key cleared");
+        Ok(())
+    }
+
+    /// Apply the persisted `ffmpeg_binary_path` override into `anakot-media`.
+    pub fn apply_ffmpeg_override(&self) {
+        use anakot_settings::PreferenceSource;
+        let raw = self
+            .settings_store
+            .text(anakot_settings::PreferenceId::FfmpegBinaryPath)
+            .trim();
+        let ov = if raw.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(raw))
+        };
+        anakot_media::waveform::set_ffmpeg_binary_override(ov);
+    }
+
+    /// Kick off an asynchronous `ffmpeg -version` probe for the current setting.
+    pub fn trigger_ffmpeg_probe(&mut self) {
+        use anakot_settings::PreferenceSource;
+        let raw = self
+            .settings_store
+            .text(anakot_settings::PreferenceId::FfmpegBinaryPath)
+            .trim();
+        let ov = if raw.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(raw))
+        };
+        self.settings_ui.start_ffmpeg_probe(ov);
     }
 
     /// Open the External AI Apps (MCP) modal and refresh desktop client config statuses.
     pub fn open_mcp_modal(&mut self) {
-        self.show_header_menu = false;
-        self.show_workspace_menu = false;
-        self.track_add_menu = None;
-        self.show_shortcuts_modal = false;
-        self.show_export_modal = false;
-        self.show_settings_modal = false;
-        self.updater.modal_open = false;
-        self.show_add_modifier_menu = false;
-        self.open_transition_picker = None;
-        self.show_blend_menu = false;
-        self.show_frame_rate_menu = false;
-        self.show_repeat_menu = false;
-        self.show_stabilization_menu = false;
-        self.show_upsampling_menu = false;
-        self.show_media_add_menu = false;
-        self.show_easing_menu = None;
-        self.show_fps_dropdown = false;
         self.refresh_mcp_clients();
-        self.show_mcp_modal = true;
+        self.open_modal(ActiveModal::Mcp);
     }
 
     /// Sync the active `layout_cfg` back into `workspace_prefs` and atomically save
@@ -1262,8 +2054,180 @@ impl EditorState {
             .is_some_and(|at| at.elapsed().as_secs_f32() < 15.0)
     }
 
-    /// Apply persisted preferences into live editor toggles.
-    pub fn apply_settings(&mut self) {
+    /// Derive the runtime [`anakot_ui::theme::ThemeSpec`] from persisted settings
+    /// and any live OS appearance hint.
+    pub fn active_theme_spec(&self) -> anakot_ui::theme::ThemeSpec {
+        use anakot_settings::{parse_hex_color, ChoicePreference, ColorScheme, PreferenceId as P, PreferenceSource, WindowStyle};
+        let window_style = self.settings_store.choice::<WindowStyle>(P::WindowStyle);
+        let color_scheme = self.settings_store.choice::<ColorScheme>(P::ColorScheme);
+        let hex_str = self.settings_store.text(P::ThemeColor);
+        let rgba = parse_hex_color(hex_str).unwrap_or([0xcb, 0xa6, 0xf7, 0xff]);
+        let sel_rgba = self.settings_store.color_rgba(P::TextSelectionColor);
+        let _ = WindowStyle::OPTIONS;
+        anakot_ui::theme::ThemeSpec {
+            window_style,
+            color_scheme,
+            accent_rgb: [rgba[0], rgba[1], rgba[2]],
+            text_selection_rgba: sel_rgba,
+            system_is_light: self.system_theme_is_light,
+        }
+    }
+
+    // ---- Phase 5 preference accessors ----
+
+    pub fn caption_font_size(&self) -> f32 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        self.settings_store.int(P::CaptionFontSize).clamp(8, 240) as f32
+    }
+
+    pub fn caption_background_color_hex(&self) -> String {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        let text = self.settings_store.text(P::CaptionBackgroundColor);
+        if text.is_empty() {
+            "#11111bcc".to_string()
+        } else {
+            text.to_string()
+        }
+    }
+
+    pub fn default_text_font_family(&self) -> &str {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        let f = self.settings_store.text(P::TextFontFamily).trim();
+        if f.is_empty() {
+            "Sans-Serif"
+        } else {
+            f
+        }
+    }
+
+    /// Project manifest override wins if set; otherwise falls back to the
+    /// user's `text_font_family` preference.
+    pub fn resolved_default_font_family(&self) -> Option<&str> {
+        self.manifest
+            .default_font_family
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let pref = self.default_text_font_family();
+                (!pref.is_empty()).then_some(pref)
+            })
+    }
+
+    pub fn default_visual_duration_sec(&self) -> f64 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        self.settings_store
+            .float(P::DefaultVisualDurationSec)
+            .clamp(0.1, 60.0)
+    }
+
+    pub fn timeline_snap_radius_px(&self) -> f64 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        (self.settings_store.int(P::TimelineSnapRadiusPx) as f64).clamp(1.0, 50.0)
+    }
+
+    pub fn timeline_scroll_speed_factor(&self) -> f64 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        (self.settings_store.int(P::TimelineScrollSpeedPct) as f64 / 100.0).clamp(0.25, 4.0)
+    }
+
+    pub fn default_audio_crossfade_sec(&self) -> f64 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        self.settings_store
+            .float(P::DefaultAudioCrossfadeSec)
+            .clamp(0.0, 10.0)
+    }
+
+    pub fn preview_layout_options(&self) -> anakot_ui::PreviewLayoutOptions {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        anakot_ui::PreviewLayoutOptions {
+            controls_visible: self.settings_store.bool(P::PreviewControlsVisible),
+            padding_px: (self.settings_store.int(P::PreviewPaddingPx) as f32).clamp(0.0, 200.0),
+        }
+    }
+
+    pub fn preview_shadow_size_px(&self) -> f32 {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        (self.settings_store.int(P::PreviewShadowSizePx) as f32).clamp(0.0, 200.0)
+    }
+
+    pub fn gpu_wgpu_power_preference(&self) -> wgpu::PowerPreference {
+        use anakot_settings::{GpuPowerPreference, PreferenceId as P, PreferenceSource};
+        match self
+            .settings_store
+            .choice::<GpuPowerPreference>(P::GpuPowerPreference)
+        {
+            GpuPowerPreference::HighPerformance => wgpu::PowerPreference::HighPerformance,
+            GpuPowerPreference::Default => wgpu::PowerPreference::None,
+            GpuPowerPreference::LowPower => wgpu::PowerPreference::LowPower,
+        }
+    }
+
+    /// Apply an audio transition using the user's `default_audio_crossfade_sec` setting.
+    #[allow(dead_code)]
+    pub fn apply_default_audio_transition(
+        &mut self,
+        clip_id: &str,
+        placement: TransitionPlacement,
+        kind: TransitionKind,
+    ) -> bool {
+        let dur = self.default_audio_crossfade_sec();
+        let mut next = self.manifest.clone();
+        if set_intro_outro_transition(&mut next, clip_id, placement, kind, dur).is_ok() {
+            self.commit_manifest(next);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Select the topmost visible unlocked clip under the playhead when
+    /// `timeline_selection_follows_playhead` is enabled (prefers visual/caption
+    /// over audio; clears selection on empty gaps; skips while dragging/editing).
+    pub fn sync_selection_to_playhead(&mut self) {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
+        if !self
+            .settings_store
+            .bool(P::TimelineSelectionFollowsPlayhead)
+            || self.active_drag.is_some()
+            || self.inline_text_edit.is_active()
+            || self.text_edit_session.is_some()
+        {
+            return;
+        }
+        let t = self.playhead_sec;
+        let best = self
+            .manifest
+            .clips
+            .iter()
+            .filter_map(|clip| {
+                if clip.muted == Some(true) || clip.locked == Some(true) {
+                    return None;
+                }
+                if t < clip.timeline_start || t >= clip.timeline_end() {
+                    return None;
+                }
+                let track = self.manifest.tracks.iter().find(|tr| tr.id == clip.track_id)?;
+                if track.hidden || track.locked {
+                    return None;
+                }
+                let is_audio_rank = if clip.kind == TrackKind::Audio { 1u8 } else { 0u8 };
+                Some(((is_audio_rank, track.order), clip.id.clone()))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, id)| id);
+
+        let unchanged = match &best {
+            Some(id) => self.selected_clip_ids.len() == 1 && self.selected_clip_ids[0] == *id,
+            None => self.selected_clip_ids.is_empty(),
+        };
+        if !unchanged {
+            self.select_single_clip(best);
+        }
+    }
+
+    /// Apply persisted preferences into live editor toggles only.
+    pub fn apply_editor_toggles(&mut self) {
         self.show_guides = self.settings.show_guides;
         self.show_ruler = self.settings.show_ruler;
         if !self.show_ruler {
@@ -1273,23 +2237,169 @@ impl EditorState {
         self.follow_ai = self.settings.follow_ai;
     }
 
-    /// Save current preferences to `~/.config/anakot/settings.json`.
-    pub fn persist_settings(&mut self) -> Result<(), String> {
-        match self.settings.save_to(&self.settings_store_path) {
-            Ok(()) => Ok(()),
+    /// Apply persisted appearance preferences to the global runtime theme.
+    pub fn apply_theme_settings(&self) {
+        anakot_ui::theme::set_active_theme(self.active_theme_spec());
+    }
+
+    /// Apply persisted preferences into live editor toggles and runtime theme.
+    pub fn apply_settings(&mut self) {
+        self.apply_editor_toggles();
+        self.apply_theme_settings();
+    }
+
+    fn is_theme_preference(id: anakot_settings::PreferenceId) -> bool {
+        use anakot_settings::PreferenceId as P;
+        matches!(
+            id,
+            P::WindowStyle | P::ColorScheme | P::ThemeColor | P::TextSelectionColor
+        )
+    }
+
+    /// Ensure `settings_store` points at `settings_store_path` (supports tests
+    /// that redirect `state.settings_store_path` after construction).
+    fn ensure_settings_store_synced(&mut self) {
+        if self.settings_store.path() != Some(self.settings_store_path.as_path()) {
+            let mut store = anakot_settings::SettingsStore::open(&self.settings_store_path);
+            self.settings.write_to(&mut store);
+            self.settings_store = store;
+        }
+    }
+
+    /// Redirect settings persistence to a custom path and reload the store.
+    #[cfg(test)]
+    pub fn set_settings_store_path(&mut self, path: PathBuf) {
+        self.settings_store_path = path.clone();
+        self.settings_store = anakot_settings::SettingsStore::open(&path);
+        self.settings = AppSettings::from_source(&self.settings_store);
+        self.apply_settings();
+    }
+
+    /// Validate, apply, and persist one preference value.
+    pub fn set_preference(
+        &mut self,
+        id: anakot_settings::PreferenceId,
+        value: anakot_settings::PreferenceValue,
+    ) -> Result<(), String> {
+        use anakot_settings::PreferenceId as P;
+        self.ensure_settings_store_synced();
+        let prev_mcp = self.settings.mcp_enabled;
+        self.settings_store.set(id, value).map_err(|e| e.to_string())?;
+        self.settings = AppSettings::from_source(&self.settings_store);
+        if id == P::McpEnabled && self.settings.mcp_enabled != prev_mcp {
+            self.set_mcp_enabled(self.settings.mcp_enabled);
+        } else {
+            self.apply_editor_toggles();
+            if Self::is_theme_preference(id) {
+                self.apply_theme_settings();
+            }
+            if id == P::FfmpegBinaryPath {
+                self.apply_ffmpeg_override();
+                self.trigger_ffmpeg_probe();
+            }
+        }
+        let _ = self.save_settings_store();
+        Ok(())
+    }
+
+    /// Parse free-form text input into a preference, apply, and persist.
+    pub fn set_preference_input(
+        &mut self,
+        id: anakot_settings::PreferenceId,
+        raw: &str,
+    ) -> Result<(), String> {
+        use anakot_settings::PreferenceId as P;
+        self.ensure_settings_store_synced();
+        let prev_mcp = self.settings.mcp_enabled;
+        self.settings_store
+            .set_input(id, raw)
+            .map_err(|e| e.to_string())?;
+        self.settings = AppSettings::from_source(&self.settings_store);
+        if id == P::McpEnabled && self.settings.mcp_enabled != prev_mcp {
+            self.set_mcp_enabled(self.settings.mcp_enabled);
+        } else {
+            self.apply_editor_toggles();
+            if Self::is_theme_preference(id) {
+                self.apply_theme_settings();
+            }
+            if id == P::FfmpegBinaryPath {
+                self.apply_ffmpeg_override();
+                self.trigger_ffmpeg_probe();
+            }
+        }
+        let _ = self.save_settings_store();
+        Ok(())
+    }
+
+    /// Reset a single preference to its default, apply, and persist.
+    pub fn reset_preference(&mut self, id: anakot_settings::PreferenceId) {
+        use anakot_settings::PreferenceId as P;
+        self.ensure_settings_store_synced();
+        let prev_mcp = self.settings.mcp_enabled;
+        self.settings_store.reset(id);
+        self.settings = AppSettings::from_source(&self.settings_store);
+        if id == P::McpEnabled && self.settings.mcp_enabled != prev_mcp {
+            self.set_mcp_enabled(self.settings.mcp_enabled);
+        } else {
+            self.apply_editor_toggles();
+            if Self::is_theme_preference(id) {
+                self.apply_theme_settings();
+            }
+            if id == P::FfmpegBinaryPath {
+                self.apply_ffmpeg_override();
+                self.trigger_ffmpeg_probe();
+            }
+        }
+        let _ = self.save_settings_store();
+    }
+
+    /// Reset all implemented preferences in `category` (never touches
+    /// `secrets.json` or other categories).
+    pub fn reset_settings_category(&mut self, category: anakot_settings::PreferenceCategory) {
+        self.ensure_settings_store_synced();
+        let prev_mcp = self.settings.mcp_enabled;
+        for meta in anakot_settings::visible_in_category(category) {
+            self.settings_store.reset(meta.id);
+        }
+        self.settings = AppSettings::from_source(&self.settings_store);
+        if self.settings.mcp_enabled != prev_mcp {
+            self.set_mcp_enabled(self.settings.mcp_enabled);
+        } else {
+            self.apply_editor_toggles();
+            if category == anakot_settings::PreferenceCategory::Appearance {
+                self.apply_theme_settings();
+            }
+            if category == anakot_settings::PreferenceCategory::Integrations {
+                self.apply_ffmpeg_override();
+                self.trigger_ffmpeg_probe();
+            }
+        }
+        self.settings_ui.drafts.clear();
+        self.settings_ui.errors.clear();
+        let _ = self.save_settings_store();
+        self.show_toast(format!("{} settings reset to defaults", category.label()));
+    }
+
+    fn save_settings_store(&mut self) -> Result<(), String> {
+        match self.settings_store.save() {
+            Ok(()) => {
+                self.settings_ui.save_status = "Changes save automatically".to_string();
+                Ok(())
+            }
             Err(err) => {
-                self.show_toast(format!("Could not save settings: {err}"));
-                Err(err)
+                let msg = err.to_string();
+                self.settings_ui.save_status = format!("Save failed: {msg}");
+                self.show_toast(format!("Could not save settings: {msg}"));
+                Err(msg)
             }
         }
     }
 
-    /// Restore defaults, apply them immediately, and persist the reset.
-    pub fn reset_settings(&mut self) {
-        self.settings = AppSettings::default();
-        self.apply_settings();
-        let _ = self.persist_settings();
-        self.show_toast("Settings reset to defaults");
+    /// Save current preferences to `~/.config/anakot/settings.json`.
+    pub fn persist_settings(&mut self) -> Result<(), String> {
+        self.ensure_settings_store_synced();
+        self.settings.write_to(&mut self.settings_store);
+        self.save_settings_store()
     }
 
     /// Open a project folder on disk and attach a live [`ProjectWatcher`].
@@ -1393,7 +2503,19 @@ impl EditorState {
         let fps_edit = TextEditState::new(format!("{}", manifest.fps.round() as i32), false);
         let width_edit = TextEditState::new(format!("{}", manifest.width), false);
         let height_edit = TextEditState::new(format!("{}", manifest.height), false);
-        let settings = AppSettings::load();
+        let settings_store_path = crate::settings::settings_path();
+        let mut settings_store = anakot_settings::SettingsStore::open(&settings_store_path);
+        let settings = AppSettings::from_source(&settings_store);
+        let mut initial_settings_toast: Option<String> = None;
+        for warn in settings_store.take_warnings() {
+            if matches!(
+                warn,
+                anakot_settings::SettingsWarning::CorruptFile { .. }
+                    | anakot_settings::SettingsWarning::ReadFailed { .. }
+            ) {
+                initial_settings_toast = Some(warn.to_string());
+            }
+        }
         let ui_prefs_store_path = crate::ui_preferences::ui_preferences_path();
         let workspace_prefs = if probe_providers {
             crate::ui_preferences::load_workspace_preferences_from(&ui_prefs_store_path)
@@ -1421,7 +2543,8 @@ impl EditorState {
             None
         };
 
-        Self {
+        let last_saved_manifest_hash = Self::manifest_content_hash(&manifest);
+        let state = Self {
             manifest,
             history,
             motion_scenes,
@@ -1447,7 +2570,7 @@ impl EditorState {
             time_sec: 0.0,
             follow_ai: settings.follow_ai,
             follow_ai_paused_by_user: false,
-            toast: None,
+            toast: initial_settings_toast.map(|msg| (msg, 5.0)),
             ai_pulse_clips: HashMap::new(),
             active_tool: TimelineTool::Pointer,
             collision_mode: CollisionMode::Block,
@@ -1523,6 +2646,8 @@ impl EditorState {
             selected_media_item_idx: None,
             show_easing_menu: None,
             show_header_menu: false,
+            project_menu_ui: crate::project_menu::ProjectMenuUiState::default(),
+            exit_requested: false,
             show_workspace_menu: false,
             text_letter_spacing: 0.0,
             text_line_height: 1.2,
@@ -1544,10 +2669,7 @@ impl EditorState {
             media_path_edit: TextEditState::new("", false),
             export_path_edit: TextEditState::new("out/anakot-export.mp4", false),
             show_fps_dropdown: false,
-            show_shortcuts_modal: false,
-            show_export_modal: false,
-            show_settings_modal: false,
-            show_mcp_modal: false,
+            active_modal: ActiveModal::None,
             prev_focused_field: None,
             media_bin,
             media_folders: Vec::new(),
@@ -1571,14 +2693,51 @@ impl EditorState {
             chat: ChatUiState::new_with_welcome(probe_providers, welcome_scenes),
             updater,
             settings,
-            settings_store_path: crate::settings::settings_path(),
+            settings_store,
+            settings_ui: crate::ui_settings::SettingsUiState::default(),
+            shortcuts_ui: crate::shortcuts::ShortcutsUiState::default(),
+            system_theme_is_light: None,
+            last_timeline_tracks_width: 800.0,
+            settings_store_path,
+            tts_key_status: anakot_tts::TtsApiKeyStatus {
+                configured: false,
+                source: anakot_tts::TtsKeySource::None,
+                masked_key: None,
+            },
+            tts_saved_key_present: false,
+            tts_secrets_path_override: None,
+            #[cfg(test)]
+            tts_env_key_override: None,
+            // Cached GPU adapter summary for About Anakot modal
+            gpu_adapter_summary: None,
+            cli_install_status: crate::cli_installer::CliInstallStatus::Unavailable(
+                "Not checked yet".to_string(),
+            ),
+
+            last_saved_manifest_hash,
+            pending_unsaved_action: None,
+            pending_after_save_as: None,
+            save_as_modal: SaveAsModalState::default(),
+            missing_media_items: Vec::new(),
+            missing_media_scroll_y: 0.0,
+            missing_media_scrollbar_dragging: false,
+            missing_media_scrollbar_grab_y: 0.0,
             mcp_bridge,
             mcp_client_reports: Vec::new(),
             mcp_status_message: None,
             mcp_last_tool: None,
             mcp_call_count: 0,
             mcp_last_activity_at: None,
+        };
+        #[cfg(not(test))]
+        let mut state = state;
+        #[cfg(not(test))]
+        {
+            state.apply_settings();
+            state.apply_ffmpeg_override();
+            state.refresh_tts_api_key_status();
         }
+        state
     }
 
     pub fn attach_watcher(&mut self, root: &Path) -> Result<(), String> {
@@ -1685,6 +2844,9 @@ impl EditorState {
         }
 
         if self.updater.poll_events() {
+            if self.updater.modal_open && self.active_modal != ActiveModal::Updater {
+                self.open_modal(ActiveModal::Updater);
+            }
             dirty = true;
         }
 
@@ -1771,6 +2933,11 @@ impl EditorState {
                                 }
                             }
                         }
+                        FileDialogTarget::OpenStudioProject => {
+                            if let Some(dir) = res.paths.into_iter().next() {
+                                let _ = self.open_studio_project(&dir);
+                            }
+                        }
                         FileDialogTarget::PickNewProjectLocation => {
                             if let Some(dir) = res.paths.into_iter().next() {
                                 let dir_str = dir.to_string_lossy().into_owned();
@@ -1781,9 +2948,40 @@ impl EditorState {
                                 }
                             }
                         }
+                        FileDialogTarget::PickSaveAsLocation => {
+                            if let Some(dir) = res.paths.into_iter().next() {
+                                self.save_as_modal
+                                    .location_edit
+                                    .set_text(dir.to_string_lossy().into_owned());
+                            }
+                        }
                         FileDialogTarget::ReplaceClipSource { clip_id } => {
                             if let Some(path) = res.paths.into_iter().next() {
-                                self.replace_clip_source_path(&clip_id, &path);
+                                if self.active_modal() == ActiveModal::MissingMedia {
+                                    self.relink_missing_media(&clip_id, &path);
+                                } else {
+                                    self.replace_clip_source_path(&clip_id, &path);
+                                }
+                            }
+                        }
+                        FileDialogTarget::PickFfmpegBinary => {
+                            if let Some(path) = res.paths.into_iter().next() {
+                                let p = path.to_string_lossy().into_owned();
+                                let _ = self.set_preference(
+                                    anakot_settings::PreferenceId::FfmpegBinaryPath,
+                                    anakot_settings::PreferenceValue::Text(p),
+                                );
+                                self.settings_ui
+                                    .drafts
+                                    .remove(&anakot_settings::PreferenceId::FfmpegBinaryPath);
+                                self.settings_ui
+                                    .errors
+                                    .remove(&anakot_settings::PreferenceId::FfmpegBinaryPath);
+                            }
+                        }
+                        FileDialogTarget::PickTrustedFolder => {
+                            if let Some(dir) = res.paths.into_iter().next() {
+                                self.trust_folder(&dir, None);
                             }
                         }
                         FileDialogTarget::AttachChatImage => {
@@ -1927,14 +3125,20 @@ impl EditorState {
     }
 
     /// User manually scrubbed/seeked the timeline ruler or transport slider.
-    /// Automatically pauses Follow-AI if it was enabled!
+    /// Automatically pauses Follow-AI if it was enabled, stops playback when
+    /// `timeline_scrub_stops_playback` is on, and syncs playhead-following selection.
     pub fn user_scrub_to(&mut self, time_sec: f64) {
+        use anakot_settings::{PreferenceId as P, PreferenceSource};
         self.playhead_sec = time_sec.clamp(0.0, self.total_duration_sec().max(60.0));
+        if self.is_playing && self.settings_store.bool(P::TimelineScrubStopsPlayback) {
+            self.is_playing = false;
+        }
         if self.follow_ai {
             self.follow_ai = false;
             self.follow_ai_paused_by_user = true;
             self.show_toast("Follow AI paused — manual scrub");
         }
+        self.sync_selection_to_playhead();
     }
 
     /// Toggle Follow-AI mode explicitly from the Preview Tool Rail.
@@ -1956,8 +3160,32 @@ impl EditorState {
     }
 
     pub fn ensure_time_visible(&mut self, time_sec: f64) {
-        if time_sec < self.scroll_x_sec {
-            self.scroll_x_sec = (time_sec - 0.5).max(0.0);
+        use anakot_settings::{PlayheadFollowMode, PreferenceId as P, PreferenceSource};
+        let mode = self
+            .settings_store
+            .choice::<PlayheadFollowMode>(P::TimelinePlayheadFollow);
+        let pps = self.pixels_per_sec.max(1.0);
+        let visible_sec = (self.last_timeline_tracks_width.max(60.0) as f64) / pps;
+        let max_sx = (self.total_duration_sec() + 4.0 - visible_sec).max(0.0);
+        let t = time_sec.max(0.0);
+        match mode {
+            PlayheadFollowMode::Off => {}
+            PlayheadFollowMode::Edge => {
+                let margin = (visible_sec * 0.1).min(0.5);
+                if t < self.scroll_x_sec + margin {
+                    self.scroll_x_sec = (t - margin).clamp(0.0, max_sx);
+                } else if t > self.scroll_x_sec + visible_sec - margin {
+                    self.scroll_x_sec = (t - visible_sec + margin).clamp(0.0, max_sx);
+                }
+            }
+            PlayheadFollowMode::Page => {
+                if t < self.scroll_x_sec || t >= self.scroll_x_sec + visible_sec {
+                    self.scroll_x_sec = (t - visible_sec * 0.05).clamp(0.0, max_sx);
+                }
+            }
+            PlayheadFollowMode::Center => {
+                self.scroll_x_sec = (t - visible_sec * 0.5).clamp(0.0, max_sx);
+            }
         }
     }
 
@@ -1971,6 +3199,149 @@ impl EditorState {
         self.sync_inspector_fields();
         self.persist_if_disk();
         self.sync_mcp_session();
+    }
+
+    /// Active syntax highlighting theme for the AI Co-Editor live code preview.
+    pub fn code_theme(&self) -> anakot_settings::CodeTheme {
+        use anakot_settings::{CodeTheme, PreferenceId, PreferenceSource};
+        self.settings_store
+            .choice::<CodeTheme>(PreferenceId::CodeTheme)
+    }
+
+    /// Whether Project Trust gating is enabled.
+    pub fn require_project_trust(&self) -> bool {
+        use anakot_settings::{PreferenceId, PreferenceSource};
+        self.settings_store.bool(PreferenceId::RequireProjectTrust)
+    }
+
+    /// Returns `true` when Project Trust is disabled, the session is the
+    /// in-memory demo project, or the active project folder is trusted.
+    pub fn is_active_project_trusted(&self) -> bool {
+        if !self.require_project_trust() {
+            return true;
+        }
+        let Some(root) = self.project_root.as_deref() else {
+            return true;
+        };
+        self.settings_store.is_path_trusted(root)
+    }
+
+    /// Typed list of user-trusted project folders.
+    pub fn trusted_sources(&self) -> Vec<anakot_settings::TrustedSource> {
+        self.settings_store.trusted_source_entries()
+    }
+
+    /// Add `path` to `trusted_sources` and persist settings.
+    pub fn trust_folder(&mut self, path: &Path, label: Option<&str>) -> bool {
+        self.ensure_settings_store_synced();
+        let added = self.settings_store.trust_path(path, label);
+        if added {
+            let _ = self.save_settings_store();
+            self.show_toast("Trusted project folder");
+        }
+        added
+    }
+
+    /// Trust the active disk-backed project folder.
+    pub fn trust_current_project(&mut self) -> bool {
+        let Some(root) = self.project_root.clone() else {
+            self.show_toast("Demo session has no disk folder to trust");
+            return false;
+        };
+        self.trust_folder(&root, None)
+    }
+
+    /// Remove `stored_path` from `trusted_sources` and persist settings.
+    pub fn untrust_folder(&mut self, stored_path: &str) -> bool {
+        self.ensure_settings_store_synced();
+        let removed = self.settings_store.untrust_path(stored_path);
+        if removed {
+            let _ = self.save_settings_store();
+            self.show_toast("Removed trusted folder");
+        }
+        removed
+    }
+
+    /// Remove all typed trusted folders while keeping legacy entries intact.
+    pub fn clear_trusted_folders(&mut self) -> bool {
+        self.ensure_settings_store_synced();
+        let cleared = self.settings_store.clear_trusted_sources();
+        if cleared {
+            let _ = self.save_settings_store();
+            self.show_toast("Cleared trusted folders");
+        }
+        cleared
+    }
+
+    /// Submit the AI Co-Editor composer, gated by Project Trust when enabled.
+    pub fn submit_ai_composer(&mut self) -> bool {
+        if !self.is_active_project_trusted() {
+            self.show_toast("Project folder is untrusted — click Trust Folder to run AI Co-Editor");
+            return false;
+        }
+        let root = self.project_root.clone();
+        let manifest = self.manifest.clone();
+        let playhead = self.playhead_sec;
+        let sel = self.selected_clip_ids.clone();
+        let outcome = self
+            .chat
+            .submit_composer(root.as_deref(), &manifest, playhead, &sel);
+        !matches!(
+            outcome,
+            crate::chat::SubmitOutcome::Ignored | crate::chat::SubmitOutcome::Error(_)
+        )
+    }
+
+    /// Steer a queued AI prompt immediately, gated by Project Trust when enabled.
+    pub fn steer_ai_prompt(&mut self, queued_id: &str) -> bool {
+        if !self.is_active_project_trusted() {
+            self.show_toast("Project folder is untrusted — click Trust Folder to run AI Co-Editor");
+            return false;
+        }
+        let root = self.project_root.clone();
+        let manifest = self.manifest.clone();
+        let playhead = self.playhead_sec;
+        let sel = self.selected_clip_ids.clone();
+        self.chat
+            .steer_now(queued_id, root.as_deref(), &manifest, playhead, &sel);
+        true
+    }
+
+    /// Refresh cached `anakot` CLI symlink status (never called from render).
+    pub fn refresh_cli_install_status(&mut self) {
+        self.cli_install_status = crate::cli_installer::inspect_cli_install();
+    }
+
+    /// Install or update the `~/.local/bin/anakot` symlink.
+    pub fn install_anakot_cli(&mut self) {
+        match crate::cli_installer::install_cli_symlink() {
+            Ok(path) => {
+                self.refresh_cli_install_status();
+                self.show_toast(format!("Installed CLI symlink at {}", path.display()));
+            }
+            Err(err) => {
+                self.refresh_cli_install_status();
+                self.show_toast(err);
+            }
+        }
+    }
+
+    /// Remove the `~/.local/bin/anakot` symlink if owned by Anakot.
+    pub fn uninstall_anakot_cli(&mut self) {
+        match crate::cli_installer::uninstall_cli_symlink() {
+            Ok(true) => {
+                self.refresh_cli_install_status();
+                self.show_toast("Removed Anakot CLI symlink");
+            }
+            Ok(false) => {
+                self.refresh_cli_install_status();
+                self.show_toast("Anakot CLI symlink is not installed");
+            }
+            Err(err) => {
+                self.refresh_cli_install_status();
+                self.show_toast(err);
+            }
+        }
     }
 
     /// Drain and execute incoming loopback MCP Live Bridge commands from external
@@ -1997,7 +3368,7 @@ impl EditorState {
         dirty
     }
 
-    fn handle_mcp_command(
+    pub(crate) fn handle_mcp_command(
         &mut self,
         cmd: anakot_mcp::bridge::LiveBridgeCommand,
     ) -> anakot_mcp::bridge::BridgeResponse {
@@ -2006,6 +3377,9 @@ impl EditorState {
             StudioLiveStatus,
         };
         use serde_json::json;
+
+        const UNTRUSTED_MCP_ERR: &str =
+            "Project folder is untrusted (Project Trust is enabled). Trust this folder in Anakot Settings → Trust before allowing MCP edits.";
 
         match cmd {
             LiveBridgeCommand::Ping => BridgeResponse::ok(json!({ "ok": true })),
@@ -2070,6 +3444,9 @@ impl EditorState {
                 focus_time_sec,
                 focus_label,
             } => {
+                if !self.is_active_project_trusted() {
+                    return BridgeResponse::err(UNTRUSTED_MCP_ERR);
+                }
                 let diff = anakot_project::diff::diff_manifests(&self.manifest, &manifest);
                 self.commit_manifest(manifest);
 
@@ -2107,6 +3484,9 @@ impl EditorState {
                 relative_path,
                 scene,
             } => {
+                if !self.is_active_project_trusted() {
+                    return BridgeResponse::err(UNTRUSTED_MCP_ERR);
+                }
                 if let Some(root) = &self.project_root {
                     let json_text = match serde_json::to_string_pretty(&scene) {
                         Ok(mut s) => {
@@ -2152,6 +3532,9 @@ impl EditorState {
                 }
             }
             LiveBridgeCommand::ControlStudio(action) => {
+                if !self.is_active_project_trusted() {
+                    return BridgeResponse::err(UNTRUSTED_MCP_ERR);
+                }
                 match action {
                     StudioControlAction::Seek { time_sec } => {
                         self.playhead_sec = time_sec.clamp(0.0, self.total_duration_sec().max(60.0));
@@ -2193,7 +3576,10 @@ impl EditorState {
         };
         match suppress_manifest(&self.suppression, &self.manifest) {
             Ok(content) => match write_project_file(root, &content) {
-                Ok(()) => self.save_status = ProjectSaveStatus::Saved,
+                Ok(()) => {
+                    self.last_saved_manifest_hash = anakot_project::content_hash(&content);
+                    self.save_status = ProjectSaveStatus::Saved;
+                }
                 Err(err) => self.save_status = ProjectSaveStatus::Error(err.to_string()),
             },
             Err(err) => {
@@ -2754,6 +4140,7 @@ impl EditorState {
             ProjectWatchEvent::ProjectUpdated { manifest, diff } => {
                 self.manifest = manifest.clone();
                 self.history.replace_current(manifest);
+                self.last_saved_manifest_hash = Self::manifest_content_hash(&self.manifest);
                 self.sync_inspector_fields();
 
                 // Reload motion scenes from disk if attached so newly written scenes render immediately.
@@ -2840,6 +4227,8 @@ impl EditorState {
             if self.playhead_sec >= total {
                 self.playhead_sec = 0.0;
             }
+            self.ensure_time_visible(self.playhead_sec);
+            self.sync_selection_to_playhead();
         }
 
         // Decay AI scene highlight pulses smoothly.
@@ -2863,6 +4252,9 @@ impl EditorState {
 
         // Poll ProjectWatcher, AI stream, provider probe, TTS, and Export channels.
         if self.poll_background_events() {
+            animate = true;
+        }
+        if self.settings_ui.poll_changes() {
             animate = true;
         }
 
@@ -3944,6 +5336,12 @@ impl EditorState {
         if self.tts_loading {
             return;
         }
+        self.refresh_tts_api_key_status();
+        if !self.tts_key_status.configured {
+            self.tts_status =
+                Some("TTS error: Gemini API key required — open Settings → Integrations".to_string());
+            return;
+        }
         let script = self.tts_script_edit.text.trim().to_string();
         if script.is_empty() {
             self.tts_status = Some("Enter voiceover script first".to_string());
@@ -4082,7 +5480,8 @@ impl EditorState {
 
     /// Snap helper used during timeline drags and trims.
     pub fn snap_time(&mut self, raw_time: f64, exclude_ids: &[String]) -> f64 {
-        let threshold_sec = (10.0 / self.pixels_per_sec.max(10.0)).clamp(0.03, 0.35);
+        let radius_px = self.timeline_snap_radius_px();
+        let threshold_sec = (radius_px / self.pixels_per_sec.max(10.0)).clamp(0.01, 2.0);
         let res = compute_snap(
             &self.manifest,
             &SnapQuery {
@@ -4106,7 +5505,8 @@ impl EditorState {
         duration: f64,
         exclude_ids: &[String],
     ) -> f64 {
-        let threshold_sec = (10.0 / self.pixels_per_sec.max(10.0)).clamp(0.03, 0.35);
+        let radius_px = self.timeline_snap_radius_px();
+        let threshold_sec = (radius_px / self.pixels_per_sec.max(10.0)).clamp(0.01, 2.0);
         if !self.magnet_snap || !duration.is_finite() || duration <= 0.0 {
             self.active_snap_guide = None;
             return raw_start.max(0.0);
@@ -4528,18 +5928,27 @@ fn run_non_blocking_file_dialog(
                     ]);
                 }
             }
-            FileDialogTarget::OpenWelcomeProject => {
+            FileDialogTarget::OpenWelcomeProject | FileDialogTarget::OpenStudioProject => {
                 cmd.args(["--title=Open Anakot Project Folder", "--directory"]);
             }
             FileDialogTarget::PickNewProjectLocation => {
                 cmd.args(["--title=Choose Projects Location", "--directory"]);
             }
+            FileDialogTarget::PickSaveAsLocation => {
+                cmd.args(["--title=Choose Save As Location", "--directory"]);
+            }
             FileDialogTarget::ReplaceClipSource { .. } => {
                 cmd.args([
                     "--title=Replace Clip Source",
-                    "--file-filter=Media | *.mp4 *.mov *.mkv *.webm *.avi *.wav *.mp3 *.m4a *.ogg *.flac *.png *.jpg *.jpeg *.webp",
+                    "--file-filter=Media & Motion | *.mp4 *.mov *.mkv *.webm *.avi *.wav *.mp3 *.m4a *.ogg *.flac *.png *.jpg *.jpeg *.webp *.json",
                     "--file-filter=All Files | *",
                 ]);
+            }
+            FileDialogTarget::PickFfmpegBinary => {
+                cmd.args(["--title=Select FFmpeg Executable"]);
+            }
+            FileDialogTarget::PickTrustedFolder => {
+                cmd.args(["--title=Select Trusted Project Folder", "--directory"]);
             }
             FileDialogTarget::AttachChatImage => {
                 cmd.args([
@@ -4622,7 +6031,7 @@ fn run_non_blocking_file_dialog(
                     .collect()
             }
         }
-        FileDialogTarget::OpenWelcomeProject => dialog
+        FileDialogTarget::OpenWelcomeProject | FileDialogTarget::OpenStudioProject => dialog
             .set_title("Open Anakot Project Folder")
             .pick_folder()
             .into_iter()
@@ -4632,17 +6041,32 @@ fn run_non_blocking_file_dialog(
             .pick_folder()
             .into_iter()
             .collect(),
+        FileDialogTarget::PickSaveAsLocation => dialog
+            .set_title("Choose Save As Location")
+            .pick_folder()
+            .into_iter()
+            .collect(),
         FileDialogTarget::ReplaceClipSource { .. } => dialog
             .set_title("Replace Clip Source")
             .add_filter(
-                "Media",
+                "Media & Motion",
                 &[
                     "mp4", "mov", "mkv", "webm", "avi", "wav", "mp3", "m4a", "ogg", "flac", "png",
-                    "jpg", "jpeg", "webp",
+                    "jpg", "jpeg", "webp", "json",
                 ],
             )
             .add_filter("All Files", &["*"])
             .pick_file()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::PickFfmpegBinary => dialog
+            .set_title("Select FFmpeg Executable")
+            .pick_file()
+            .into_iter()
+            .collect(),
+        FileDialogTarget::PickTrustedFolder => dialog
+            .set_title("Select Trusted Project Folder")
+            .pick_folder()
             .into_iter()
             .collect(),
         FileDialogTarget::AttachChatImage => dialog

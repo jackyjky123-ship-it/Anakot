@@ -13,15 +13,15 @@ pub mod store;
 
 pub use registry::{
     matches_words, parse_hex_color, search, visible_in_category, ChoiceOption, ChoicePreference,
-    ColorScheme, ControlKind, GpuPowerPreference, Normalized, PlayheadFollowMode,
+    CodeTheme, ColorScheme, ControlKind, GpuPowerPreference, Normalized, PlayheadFollowMode,
     PreferenceCategory, PreferenceDefault, PreferenceGroup, PreferenceId, PreferenceMeta,
     PreferenceValue, ValidationError, WindowStyle, DEFAULT_THEME_COLOR, LEGACY_V1_KEYS, REGISTRY,
 };
 pub use store::{
     default_config_dir, resolve_settings_path, resolve_settings_path_with, JsonFileBackend,
     MemoryBackend, PreferenceSource, SetOutcome, SettingsBackend, SettingsError, SettingsSnapshot,
-    SettingsStore, SettingsWarning, CONFIG_DIR_ENV, SCHEMA_VERSION, SETTINGS_FILE_NAME,
-    SETTINGS_PATH_ENV,
+    SettingsStore, SettingsWarning, TrustedSource, CONFIG_DIR_ENV, SCHEMA_VERSION,
+    SETTINGS_FILE_NAME, SETTINGS_PATH_ENV,
 };
 
 #[cfg(test)]

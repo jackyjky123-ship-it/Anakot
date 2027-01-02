@@ -11,14 +11,11 @@ use anakot_gpu::{
     GpuContext, OffscreenTarget, StageCompositor, UiBatchRenderer, UiRect, WaveformRenderer,
 };
 use anakot_media::{PreviewFrameLookup, PreviewMediaDecoder, DEFAULT_PREVIEW_MAX_DIM};
-use anakot_ui::theme::{
-    self, ACCENT_MAUVE, BG_ELEVATED, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD,
-    RADIUS_CONTROL, STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
-    ai_width_bounds, compute_studio_layout, draw_icon_button, draw_splitter, draw_text_button,
+    ai_width_bounds, compute_studio_layout_with_options, draw_icon_button, draw_splitter, draw_text_button,
     draw_text_input, inspector_width_bounds, timeline_height_bounds, ButtonTone, HitMap, Icon,
-    InputState, SplitterOrientation, StudioLayout, TextAlign, TextRenderer, TextStyle,
+    InputState, SplitterOrientation, StudioLayout, TextRenderer, TextStyle,
     AI_COLLAPSE_THRESHOLD, INSPECTOR_COLLAPSE_THRESHOLD, TIMELINE_COLLAPSE_THRESHOLD,
 };
 use std::collections::HashMap;
@@ -93,17 +90,21 @@ impl StudioRenderer {
     ) -> StudioLayout {
         self.hits.clear();
         state.cursor_kind = CursorKind::Default;
-        let layout = compute_studio_layout(
+        let layout = compute_studio_layout_with_options(
             logical_w,
             logical_h,
             &state.layout_cfg,
             state.stage_aspect(),
+            state.preview_layout_options(),
         );
 
         self.text.set_scale_factor(scale_factor);
         self.text.begin_frame();
         if state.available_font_families.is_empty() {
             state.available_font_families = self.compositor.available_font_families().to_vec();
+        }
+        if state.gpu_adapter_summary.is_none() {
+            state.set_gpu_adapter_info(&ctx.adapter_info());
         }
 
         self.ui_base
@@ -125,11 +126,7 @@ impl StudioRenderer {
         // Projects Hub dashboard: full-window startup screen before entering Studio.
         if state.app_mode() == AppMode::Hub {
             let t = state.time_sec;
-            let hub_modal = state.updater.modal_open
-                || state.show_settings_modal
-                || state.show_mcp_modal
-                || state.hub.new_modal.open
-                || state.hub.open_path_modal_open;
+            let hub_modal = state.is_modal_open();
             let mut hub_masked_input = input.clone();
             if hub_modal {
                 hub_masked_input.mouse_pressed = false;
@@ -173,52 +170,103 @@ impl StudioRenderer {
             let mut fresh_hub_modal_input = input.clone();
             fresh_hub_modal_input.mouse_pressed = false;
             fresh_hub_modal_input.mouse_down = false;
-            let hub_modal_input: &InputState = if hub_modal {
-                input
+            let mut modal_input = if hub_modal {
+                input.clone()
             } else {
-                &fresh_hub_modal_input
+                fresh_hub_modal_input
             };
-            if state.updater.modal_open {
-                let mut modal_input = (*hub_modal_input).clone();
-                ui_updater::render_update_modal(
-                    &mut state.updater,
-                    layout.window,
-                    &mut self.ui_popover,
-                    &mut self.text,
-                    &mut self.hits,
-                    &mut modal_input,
-                );
-            } else if state.show_settings_modal {
-                let modal_input = (*hub_modal_input).clone();
-                ui_settings::render_settings_modal(
-                    state,
-                    layout.window,
-                    &mut self.ui_popover,
-                    &mut self.text,
-                    &mut self.hits,
-                    &modal_input,
-                );
-            } else if state.show_mcp_modal {
-                let modal_input = (*hub_modal_input).clone();
-                ui_mcp::render_mcp_modal(
-                    state,
-                    layout.window,
-                    &mut self.ui_popover,
-                    &mut self.text,
-                    &mut self.hits,
-                    &modal_input,
-                );
-            } else if state.hub.new_modal.open || state.hub.open_path_modal_open {
-                let mut modal_input = (*hub_modal_input).clone();
-                ui_hub::render_hub_modals(
-                    state,
-                    layout.window,
-                    &mut self.ui_popover,
-                    &mut self.text,
-                    &mut self.hits,
-                    &mut modal_input,
-                );
-                input.focused_field = modal_input.focused_field;
+            match state.active_modal() {
+                crate::state::ActiveModal::Updater => {
+                    ui_updater::render_update_modal(
+                        &mut state.updater,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &mut modal_input,
+                    );
+                    if !state.updater.modal_open
+                        && state.active_modal == crate::state::ActiveModal::Updater
+                    {
+                        state.active_modal = crate::state::ActiveModal::None;
+                    }
+                }
+                crate::state::ActiveModal::Settings => {
+                    ui_settings::render_settings_modal(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &mut modal_input,
+                    );
+                    input.focused_field = modal_input.focused_field;
+                }
+                crate::state::ActiveModal::Shortcuts => {
+                    crate::shortcuts::render_shortcuts_modal(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &mut modal_input,
+                    );
+                    input.focused_field = modal_input.focused_field;
+                }
+                crate::state::ActiveModal::About => {
+                    crate::ui_about::render_about_modal(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &modal_input,
+                        brand_logo_uv,
+                    );
+                }
+                crate::state::ActiveModal::Mcp => {
+                    ui_mcp::render_mcp_modal(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &modal_input,
+                    );
+                }
+                crate::state::ActiveModal::NewProject
+                | crate::state::ActiveModal::OpenProjectPath => {
+                    ui_hub::render_hub_modals(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &mut modal_input,
+                    );
+                    input.focused_field = modal_input.focused_field;
+                    if !state.hub.new_modal.open
+                        && state.active_modal == crate::state::ActiveModal::NewProject
+                    {
+                        state.active_modal = crate::state::ActiveModal::None;
+                    }
+                    if !state.hub.open_path_modal_open
+                        && state.active_modal == crate::state::ActiveModal::OpenProjectPath
+                    {
+                        state.active_modal = crate::state::ActiveModal::None;
+                    }
+                }
+                crate::state::ActiveModal::ConfirmUnsaved => {
+                    crate::ui_project_modals::render_confirm_unsaved_modal(
+                        state,
+                        layout.window,
+                        &mut self.ui_popover,
+                        &mut self.text,
+                        &mut self.hits,
+                        &modal_input,
+                    );
+                }
+                _ => {}
             }
             self.text
                 .sync_atlas(ctx, &mut self.ui_base, &mut self.base_atlas_ver);
@@ -243,11 +291,7 @@ impl StudioRenderer {
         }
 
         // Modal & floating dropdown input interception (BEFORE underlying panels!).
-        let modal_open = state.updater.modal_open
-            || state.show_export_modal
-            || state.show_shortcuts_modal
-            || state.show_settings_modal
-            || state.show_mcp_modal;
+        let modal_open = state.is_modal_open();
 
         let mut masked_input = input.clone();
         if modal_open {
@@ -264,6 +308,7 @@ impl StudioRenderer {
             let mut popover_consumed = ui_header::render_header_menu_popover(
                 state,
                 layout.header,
+                layout.window,
                 &mut self.ui_popover,
                 &mut self.text,
                 &mut self.hits,
@@ -321,6 +366,7 @@ impl StudioRenderer {
             if popover_consumed {
                 input.mouse_pressed = false;
                 input.mouse_down = false;
+                input.right_pressed = false;
                 input.wheel_delta = [0.0, 0.0];
             }
         }
@@ -338,7 +384,9 @@ impl StudioRenderer {
         ui_header::render_header(
             state,
             layout.header,
+            layout.window,
             &mut self.ui_base,
+            &mut self.ui_overlay,
             &mut self.text,
             &mut self.hits,
             panel_input,
@@ -531,51 +579,118 @@ impl StudioRenderer {
         } else {
             &mut fresh_modal_input
         };
-        if state.updater.modal_open {
-            ui_updater::render_update_modal(
-                &mut state.updater,
-                layout.window,
-                &mut self.ui_popover,
-                &mut self.text,
-                &mut self.hits,
-                modal_input,
-            );
-        } else if state.show_export_modal {
-            render_export_modal(
-                state,
-                layout.window,
-                &mut self.ui_popover,
-                &mut self.text,
-                &mut self.hits,
-                modal_input,
-            );
-        } else if state.show_shortcuts_modal {
-            render_shortcuts_modal(
-                state,
-                layout.window,
-                &mut self.ui_popover,
-                &mut self.text,
-                &mut self.hits,
-                modal_input,
-            );
-        } else if state.show_settings_modal {
-            ui_settings::render_settings_modal(
-                state,
-                layout.window,
-                &mut self.ui_popover,
-                &mut self.text,
-                &mut self.hits,
-                modal_input,
-            );
-        } else if state.show_mcp_modal {
-            ui_mcp::render_mcp_modal(
-                state,
-                layout.window,
-                &mut self.ui_popover,
-                &mut self.text,
-                &mut self.hits,
-                modal_input,
-            );
+        match state.active_modal() {
+            crate::state::ActiveModal::Updater => {
+                ui_updater::render_update_modal(
+                    &mut state.updater,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+                if !state.updater.modal_open
+                    && state.active_modal == crate::state::ActiveModal::Updater
+                {
+                    state.active_modal = crate::state::ActiveModal::None;
+                }
+            }
+            crate::state::ActiveModal::Export => {
+                render_export_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::Shortcuts => {
+                crate::shortcuts::render_shortcuts_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::About => {
+                crate::ui_about::render_about_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                    brand_logo_uv,
+                );
+            }
+            crate::state::ActiveModal::Settings => {
+                ui_settings::render_settings_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::Mcp => {
+                ui_mcp::render_mcp_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::NewProject
+            | crate::state::ActiveModal::OpenProjectPath => {
+                ui_hub::render_hub_modals(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::SaveAs => {
+                crate::ui_project_modals::render_save_as_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::MissingMedia => {
+                crate::ui_project_modals::render_missing_media_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            crate::state::ActiveModal::ConfirmUnsaved => {
+                crate::ui_project_modals::render_confirm_unsaved_modal(
+                    state,
+                    layout.window,
+                    &mut self.ui_popover,
+                    &mut self.text,
+                    &mut self.hits,
+                    modal_input,
+                );
+            }
+            _ => {}
+        }
+        if !modal_open {
+            input.focused_field = fresh_modal_input.focused_field;
         }
 
         // Commit Inspector text fields cleanly when they lose focus (blur).
@@ -758,7 +873,7 @@ impl StudioRenderer {
                         if let Some(resolved_text) = anakot_core::resolve_text_for_clip(
                             clip,
                             local_t,
-                            state.manifest.default_font_family.as_deref(),
+                            state.resolved_default_font_family(),
                         ) {
                             let flip_x = if clip.flip_x == Some(true) { -1.0 } else { 1.0 };
                             let flip_y = if clip.flip_y == Some(true) { -1.0 } else { 1.0 };
@@ -827,7 +942,7 @@ impl StudioRenderer {
                 if let Some(resolved_text) = anakot_core::resolve_text_for_clip(
                     clip,
                     local_t,
-                    state.manifest.default_font_family.as_deref(),
+                    state.resolved_default_font_family(),
                 ) {
                     self.compositor.render_text_layer(
                         ctx,
@@ -886,7 +1001,8 @@ impl StudioRenderer {
         height: u32,
         out_path: &Path,
     ) -> Result<(), String> {
-        let ctx = GpuContext::new_headless().map_err(|e| e.to_string())?;
+        let ctx = GpuContext::new_headless_with_power(state.gpu_wgpu_power_preference())
+            .map_err(|e| e.to_string())?;
         let target = ctx.create_offscreen_target(width, height);
         let mut renderer = StudioRenderer::new(&ctx, target.format);
         renderer.set_media_sync_mode(true);
@@ -1132,24 +1248,24 @@ fn render_export_modal(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.55));
+    overlay.push_rect(win, theme::active_theme().scrim);
     let mw = 400.0_f32.min(win.w - 40.0);
     let mh = 216.0;
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
     hits.register("modal:export_backdrop", win, 55);
     hits.register("modal:export_card", mr, 58);
     if input.mouse_pressed && !mr.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-        state.show_export_modal = false;
+        state.close_modal();
         return;
     }
-    overlay.push_shadow(mr, RADIUS_CARD, 18.0, theme::hex_alpha(0x000000, 0.7));
-    overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
+    overlay.push_shadow(mr, theme::active_theme().radius_card, theme::active_theme().shadow_modal_blur, theme::active_theme().shadow_modal);
+    overlay.push_rounded_rect(mr, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
 
     text.draw_label(
         overlay,
         UiRect::new(mr.x + 16.0, mr.y + 12.0, mr.w - 50.0, 22.0),
         "Export Video (Offscreen wgpu → FFmpeg)",
-        TextStyle::ui_bold(13.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(13.5, theme::active_theme().text_primary),
     );
     if draw_icon_button(
         overlay,
@@ -1164,7 +1280,7 @@ fn render_export_modal(
     )
     .clicked
     {
-        state.show_export_modal = false;
+        state.close_modal();
         return;
     }
 
@@ -1178,7 +1294,7 @@ fn render_export_modal(
             state.manifest.fps.round() as i32,
             state.format_timecode(state.total_duration_sec())
         ),
-        TextStyle::mono(11.5, TEXT_SECONDARY),
+        TextStyle::mono(11.5, theme::active_theme().text_secondary),
     );
 
     let _ = draw_text_input(
@@ -1197,9 +1313,9 @@ fn render_export_modal(
 
     if let Some(status) = &state.export_status {
         let col = if status.starts_with("Export failed") {
-            STATUS_ERR
+            theme::active_theme().status_err
         } else {
-            STATUS_OK
+            theme::active_theme().status_ok
         };
         text.draw_label(
             overlay,
@@ -1223,175 +1339,13 @@ fn render_export_modal(
         },
         Some(Icon::Export),
         ButtonTone::Accent,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         60,
     )
     .clicked
     {
         state.trigger_export();
     }
-}
-
-fn render_shortcuts_modal(
-    state: &mut EditorState,
-    win: UiRect,
-    overlay: &mut UiBatchRenderer,
-    text: &mut TextRenderer,
-    hits: &mut HitMap,
-    input: &InputState,
-) {
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.55));
-    let mw = 800.0_f32.min(win.w - 32.0);
-    let mh = 436.0_f32.min(win.h - 28.0);
-    let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
-    hits.register("modal:shortcuts_backdrop", win, 55);
-    hits.register("modal:shortcuts_card", mr, 58);
-    if input.mouse_pressed && !mr.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-        state.show_shortcuts_modal = false;
-        return;
-    }
-    overlay.push_shadow(mr, RADIUS_CARD, 18.0, theme::hex_alpha(0x000000, 0.7));
-    overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
-
-    text.draw_label(
-        overlay,
-        UiRect::new(mr.x + 16.0, mr.y + 11.0, mr.w - 52.0, 22.0),
-        "Anakot Studio Keyboard Shortcuts",
-        TextStyle::ui_bold(13.5, TEXT_PRIMARY),
-    );
-    if draw_icon_button(
-        overlay,
-        text,
-        hits,
-        input,
-        "modal:close_shortcuts",
-        UiRect::new(mr.x + mr.w - 34.0, mr.y + 9.0, 24.0, 24.0),
-        Icon::Close,
-        ButtonTone::Subtle,
-        60,
-    )
-    .clicked
-    {
-        state.show_shortcuts_modal = false;
-        return;
-    }
-    overlay.push_line(
-        [mr.x + 14.0, mr.y + 40.0],
-        [mr.x + mr.w - 14.0, mr.y + 40.0],
-        1.0,
-        BORDER_SUBTLE,
-    );
-
-    let pad_x = 14.0_f32;
-    let gap = 14.0_f32;
-    let col_w = (mw - pad_x * 2.0 - gap) * 0.5;
-    let key_w = 114.0_f32.min(col_w * 0.36);
-
-    let left_sections: &[(&str, &[(&str, &str)])] = &[
-        (
-            "PLAYBACK & NAVIGATION",
-            &[
-                ("Space", "Play / Pause preview"),
-                ("K", "Play / Pause & reset speed to 1x"),
-                ("J / L", "Slow (0.5x) / Fast (2x) playback"),
-                ("1", "Reset playback speed to 1x"),
-                ("Left / Right", "Step 1 frame back / forward"),
-                ("Ctrl+Scroll", "Zoom timeline in / out"),
-                ("Shift+Scroll", "Pan timeline horizontally"),
-            ],
-        ),
-        (
-            "TOOLS & PREVIEW",
-            &[
-                ("V / C", "Pointer / Cut (Razor) tool"),
-                ("O", "Toggle Select Object region mode"),
-                ("R", "Toggle Ruler & measure overlay"),
-                ("F", "Toggle Fullscreen preview"),
-                ("N", "Toggle magnetic snap"),
-            ],
-        ),
-    ];
-
-    let right_sections: &[(&str, &[(&str, &str)])] = &[
-        (
-            "TIMELINE & EDITING",
-            &[
-                ("S / Ctrl+K", "Split clip at playhead"),
-                ("Q / W", "Ripple trim clip start / end"),
-                ("Del / Shift+Del", "Delete / Ripple delete selected"),
-                ("Ctrl+D", "Duplicate selected clip"),
-                ("Ctrl+Z / Y", "Undo / Redo (or Ctrl+Shift+Z)"),
-                ("Ctrl+Shift+C / V", "Copy / Replace clip properties"),
-                ("Shift+K", "Toggle Keyframes lane"),
-                ("Alt+O / B / N", "Overwrite / Block / New Track"),
-            ],
-        ),
-        (
-            "WORKSPACE & MODALS",
-            &[
-                ("Ctrl+1 / 2 / 3", "Toggle Inspector / Timeline / AI"),
-                ("Ctrl+E", "Toggle Export modal"),
-                ("Ctrl+,", "Toggle Settings modal"),
-                ("?", "Toggle Keyboard Shortcuts guide"),
-                ("Esc", "Close modal / menu / fullscreen"),
-            ],
-        ),
-    ];
-
-    let draw_column = |overlay: &mut UiBatchRenderer,
-                       text: &mut TextRenderer,
-                       x: f32,
-                       start_y: f32,
-                       sections: &[(&str, &[(&str, &str)])]| {
-        let mut y = start_y;
-        for (sec_idx, (title, rows)) in sections.iter().enumerate() {
-            if sec_idx > 0 {
-                y += 10.0;
-            }
-            text.draw_label(
-                overlay,
-                UiRect::new(x + 2.0, y, col_w - 4.0, 14.0),
-                title,
-                TextStyle::ui_bold(10.0, TEXT_SECONDARY),
-            );
-            y += 18.0;
-            for (keys, desc) in *rows {
-                let row = UiRect::new(x, y, col_w, 20.0);
-                overlay.push_rounded_rect(row, BG_ELEVATED, 4.0, BORDER_SUBTLE, 1.0);
-                text.draw_label(
-                    overlay,
-                    UiRect::new(row.x + 8.0, row.y, key_w, row.h),
-                    keys,
-                    TextStyle::mono(10.5, ACCENT_MAUVE),
-                );
-                let desc_x = row.x + key_w + 14.0;
-                text.draw_label(
-                    overlay,
-                    UiRect::new(desc_x, row.y, (row.x + row.w - desc_x - 8.0).max(40.0), row.h),
-                    desc,
-                    TextStyle::ui(10.5, TEXT_SECONDARY).with_align(TextAlign::Left),
-                );
-                y += 22.0;
-            }
-        }
-    };
-
-    let content_y = mr.y + 52.0;
-    draw_column(overlay, text, mr.x + pad_x, content_y, left_sections);
-    draw_column(
-        overlay,
-        text,
-        mr.x + pad_x + col_w + gap,
-        content_y,
-        right_sections,
-    );
-
-    text.draw_label(
-        overlay,
-        UiRect::new(mr.x + 16.0, mr.y + mr.h - 24.0, mr.w - 32.0, 16.0),
-        "Press ? or Esc to close · Click x1 / x2 / x0.5 on the preview rail to cycle speed",
-        TextStyle::ui(10.5, TEXT_MUTED).with_align(TextAlign::Center),
-    );
 }
 
 /// Write tightly-packed RGBA8 bytes to a PNG file on disk.

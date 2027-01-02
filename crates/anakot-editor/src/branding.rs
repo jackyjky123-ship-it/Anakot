@@ -4,7 +4,7 @@
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_ui::icons::{draw_icon, Icon};
 use anakot_ui::text::TextRenderer;
-use anakot_ui::theme::{ACCENT_LAVENDER, ACCENT_MAUVE, BG_PANEL, TEXT_PRIMARY};
+use anakot_ui::theme;
 use std::io::Cursor;
 #[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
@@ -155,20 +155,20 @@ pub fn draw_logo(
         ui.push_textured_quad(rect, uv, [1.0; 4], 0.0);
         return;
     }
-    ui.push_rounded_rect(rect, BG_PANEL, 8.0, ACCENT_MAUVE, 1.5);
+    ui.push_rounded_rect(rect, theme::active_theme().bg_panel, 8.0, theme::active_theme().accent, 1.5);
     let inset = rect.w * 0.28;
     draw_icon(
         ui,
         text,
         Icon::Play,
         UiRect::new(rect.x + inset, rect.y + inset, rect.w - inset * 2.0, rect.h - inset * 2.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     ui.push_circle(
         rect.x + rect.w * 0.76,
         rect.y + rect.h * 0.26,
         rect.w * 0.055,
-        TEXT_PRIMARY,
+        theme::active_theme().text_primary,
         [0.0; 4],
         0.0,
     );

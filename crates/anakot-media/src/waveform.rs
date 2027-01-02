@@ -1,8 +1,103 @@
 //! PCM waveform peak extraction and stereo dB audio level metering.
 
 use crate::MediaError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{OnceLock, RwLock};
+
+static FFMPEG_BINARY_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn override_lock() -> &'static RwLock<Option<PathBuf>> {
+    FFMPEG_BINARY_OVERRIDE.get_or_init(|| RwLock::new(None))
+}
+
+/// Set or clear a process-wide override for the `ffmpeg` binary path.
+/// Blank/whitespace paths normalize to `None` (auto-detect).
+pub fn set_ffmpeg_binary_override(path: Option<PathBuf>) {
+    let normalized = path.and_then(|p| {
+        let s = p.to_string_lossy();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    });
+    if let Ok(mut guard) = override_lock().write() {
+        *guard = normalized;
+    }
+}
+
+/// Return the currently configured `ffmpeg` binary override, if any.
+pub fn ffmpeg_binary_override() -> Option<PathBuf> {
+    override_lock().read().ok().and_then(|g| g.clone())
+}
+
+fn auto_detect_ffmpeg_binary() -> Result<PathBuf, MediaError> {
+    if let Ok(path) = which::which("ffmpeg") {
+        return Ok(path);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let local = PathBuf::from(home).join(".local/bin/ffmpeg");
+        if local.is_file() {
+            return Ok(local);
+        }
+    }
+    Err(MediaError::ToolMissing("ffmpeg"))
+}
+
+fn parse_ffmpeg_version_line(stdout: &str) -> Option<String> {
+    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if let Some(rest) = line.strip_prefix("ffmpeg version ") {
+        let token = rest.split_whitespace().next().unwrap_or(rest).trim();
+        if !token.is_empty() {
+            let capped: String = token.chars().take(36).collect();
+            return Some(format!("ffmpeg {capped}"));
+        }
+    }
+    let capped: String = line.chars().take(48).collect();
+    Some(capped)
+}
+
+/// Run `<ffmpeg> -version` to validate an explicit override path (or auto-detected
+/// `ffmpeg` when `override_path` is `None`/blank). Returns `(resolved_path, version_summary)`.
+pub fn probe_ffmpeg_version(override_path: Option<&Path>) -> Result<(PathBuf, String), String> {
+    let explicit = override_path.and_then(|p| {
+        let s = p.to_string_lossy();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    });
+    let binary = match explicit {
+        Some(custom) => {
+            if !custom.is_file() {
+                return Err(format!("Executable not found: {}", custom.display()));
+            }
+            custom
+        }
+        None => auto_detect_ffmpeg_binary().map_err(|_| "ffmpeg not found on PATH".to_string())?,
+    };
+
+    let output = Command::new(&binary)
+        .arg("-version")
+        .output()
+        .map_err(|err| format!("Failed to run {}: {err}", binary.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr.trim();
+        if msg.is_empty() {
+            return Err(format!("Exited with status {}", output.status));
+        }
+        return Err(format!("Exited with status {}: {msg}", output.status));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let version =
+        parse_ffmpeg_version_line(&stdout).unwrap_or_else(|| "ffmpeg (unknown version)".to_string());
+    Ok((binary, version))
+}
 
 /// Default number of waveform buckets used by the timeline UI.
 pub const WAVEFORM_BUCKETS: usize = 200;
@@ -70,19 +165,17 @@ pub fn stereo_peak_db_from_pcm_i16(interleaved_stereo: &[i16]) -> (f32, f32) {
     (linear_to_db(peak_l), linear_to_db(peak_r))
 }
 
-/// Locate the `ffmpeg` binary on `PATH` (with `~/.local/bin/ffmpeg` fallback
-/// for desktop launchers that don't source shell profiles).
+/// Locate the `ffmpeg` binary using the configured override (when set) or
+/// `PATH` (with `~/.local/bin/ffmpeg` fallback for desktop launchers that don't
+/// source shell profiles).
 pub fn ffmpeg_binary() -> Result<std::path::PathBuf, MediaError> {
-    if let Ok(path) = which::which("ffmpeg") {
-        return Ok(path);
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let local = std::path::PathBuf::from(home).join(".local/bin/ffmpeg");
-        if local.is_file() {
-            return Ok(local);
+    if let Some(custom) = ffmpeg_binary_override() {
+        if custom.is_file() {
+            return Ok(custom);
         }
+        return Err(MediaError::ToolMissing("ffmpeg"));
     }
-    Err(MediaError::ToolMissing("ffmpeg"))
+    auto_detect_ffmpeg_binary()
 }
 
 /// Decode the audio stream of `path` to mono `s16le` PCM with FFmpeg and reduce
@@ -174,5 +267,68 @@ mod tests {
         assert_eq!(db_to_meter_norm(0.0), 1.0);
         assert_eq!(db_to_meter_norm(-60.0), 0.0);
         assert!((db_to_meter_norm(-30.0) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ffmpeg_override_resolution_sibling_ffprobe_and_missing_path() {
+        use std::sync::Mutex;
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                set_ffmpeg_binary_override(None);
+            }
+        }
+        let _guard = ResetGuard;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_ffmpeg = tmp.path().join("ffmpeg");
+        let fake_ffprobe = tmp.path().join("ffprobe");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &fake_ffmpeg,
+                "#!/bin/sh\necho 'ffmpeg version 7.1.2-anakot Copyright (c) FFmpeg'\n",
+            )
+            .unwrap();
+            std::fs::write(&fake_ffprobe, "#!/bin/sh\necho 'ffprobe version 7.1.2'\n").unwrap();
+            std::fs::set_permissions(&fake_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&fake_ffprobe, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&fake_ffmpeg, "").unwrap();
+            std::fs::write(&fake_ffprobe, "").unwrap();
+        }
+
+        // Blank override normalizes to None.
+        set_ffmpeg_binary_override(Some(PathBuf::from("   ")));
+        assert!(ffmpeg_binary_override().is_none());
+
+        // Valid custom ffmpeg resolves both ffmpeg and sibling ffprobe.
+        set_ffmpeg_binary_override(Some(fake_ffmpeg.clone()));
+        assert_eq!(ffmpeg_binary().unwrap(), fake_ffmpeg);
+        assert_eq!(crate::probe::ffprobe_binary().unwrap(), fake_ffprobe);
+
+        #[cfg(unix)]
+        {
+            let (resolved, ver) = probe_ffmpeg_version(Some(&fake_ffmpeg)).unwrap();
+            assert_eq!(resolved, fake_ffmpeg);
+            assert_eq!(ver, "ffmpeg 7.1.2-anakot");
+        }
+
+        // Explicit missing override fails cleanly instead of falling back silently.
+        let missing = tmp.path().join("does-not-exist-ffmpeg");
+        set_ffmpeg_binary_override(Some(missing.clone()));
+        assert!(matches!(
+            ffmpeg_binary(),
+            Err(MediaError::ToolMissing("ffmpeg"))
+        ));
+        let err = probe_ffmpeg_version(Some(&missing)).unwrap_err();
+        assert!(err.contains("Executable not found"), "unexpected err: {err}");
     }
 }

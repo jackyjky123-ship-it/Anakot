@@ -13,12 +13,7 @@ use crate::state::{EditorState, FileDialogTarget};
 use anakot_agents::{display_name, PROVIDER_ORDER};
 use anakot_core::ChatImageAttachment;
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_CARD,
-    BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_FOCUS, BORDER_SUBTLE,
-    RADIUS_CARD, RADIUS_CLIP, RADIUS_CONTROL, RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN,
-    TEXT_MUTED, TEXT_ON_ACCENT, TEXT_PRIMARY, TEXT_SECONDARY, TRACK_CAPTION,
-};
+use anakot_ui::theme::{self, TRACK_CAPTION};
 use anakot_ui::{
     draw_badge, draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon,
     InputState, KeyAction, TextRenderer, TextStyle,
@@ -67,8 +62,8 @@ pub fn render_chat_dropdown_popovers(
             (prov_r.w + 32.0).min(iw),
             menu_h,
         );
-        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
-        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+        overlay.push_shadow(menu_r, theme::active_theme().radius_control, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
         for (idx, &pid) in PROVIDER_ORDER.iter().enumerate() {
             let opt = UiRect::new(
@@ -83,7 +78,7 @@ pub fn render_chat_dropdown_popovers(
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
-                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
+                    if cur { theme::active_theme().accent_soft } else { theme::active_theme().bg_input_hover },
                     6.0,
                     [0.0; 4],
                     0.0,
@@ -93,11 +88,11 @@ pub fn render_chat_dropdown_popovers(
             let avail = pinfo.is_some_and(|p| p.available);
             let auth = pinfo.and_then(|p| p.authenticated);
             let dot_col = if !avail {
-                TEXT_MUTED
+                theme::active_theme().text_muted
             } else if auth == Some(false) {
-                STATUS_WARN
+                theme::active_theme().status_warn
             } else {
-                STATUS_OK
+                theme::active_theme().status_ok
             };
             overlay.push_circle(
                 opt.x + 10.0,
@@ -111,7 +106,7 @@ pub fn render_chat_dropdown_popovers(
                 overlay,
                 UiRect::new(opt.x + 18.0, opt.y, opt.w - 22.0, opt.h),
                 display_name(pid),
-                TextStyle::ui(11.5, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
+                TextStyle::ui(11.5, if cur { theme::active_theme().accent_hover } else { theme::active_theme().text_primary }),
             );
             if hov && input.mouse_pressed {
                 state.chat.select_provider(pid);
@@ -150,8 +145,8 @@ pub fn render_chat_dropdown_popovers(
             }
         }
 
-        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
-        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+        overlay.push_shadow(menu_r, theme::active_theme().radius_control, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
         let start = state.chat.model_menu_scroll;
         let models_clone = state.chat.models.clone();
@@ -169,7 +164,7 @@ pub fn render_chat_dropdown_popovers(
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
-                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
+                    if cur { theme::active_theme().accent_soft } else { theme::active_theme().bg_input_hover },
                     6.0,
                     [0.0; 4],
                     0.0,
@@ -179,7 +174,7 @@ pub fn render_chat_dropdown_popovers(
                 overlay,
                 UiRect::new(opt.x + 8.0, opt.y, opt.w - 14.0, opt.h),
                 &m.label,
-                TextStyle::ui(11.5, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
+                TextStyle::ui(11.5, if cur { theme::active_theme().accent_hover } else { theme::active_theme().text_primary }),
             );
             if hov && input.mouse_pressed {
                 state.chat.select_model(real_idx);
@@ -200,8 +195,8 @@ pub fn render_chat_dropdown_popovers(
         let menu_w = think_r.w.max(190.0).min(iw);
         let menu_h = levels.len() as f32 * 30.0 + 8.0;
         let menu_r = UiRect::new(think_r.x, think_r.y + think_r.h + 4.0, menu_w, menu_h);
-        overlay.push_shadow(menu_r, RADIUS_CONTROL, 10.0, theme::hex_alpha(0x000000, 0.6));
-        overlay.push_rounded_rect(menu_r, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+        overlay.push_shadow(menu_r, theme::active_theme().radius_control, 10.0, theme::hex_alpha(0x000000, 0.6));
+        overlay.push_rounded_rect(menu_r, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
 
         for (idx, lvl) in levels.iter().enumerate() {
             let opt = UiRect::new(
@@ -216,7 +211,7 @@ pub fn render_chat_dropdown_popovers(
             if hov || cur {
                 overlay.push_rounded_rect(
                     opt,
-                    if cur { ACCENT_SOFT } else { BG_INPUT_HOVER },
+                    if cur { theme::active_theme().accent_soft } else { theme::active_theme().bg_input_hover },
                     6.0,
                     [0.0; 4],
                     0.0,
@@ -226,14 +221,14 @@ pub fn render_chat_dropdown_popovers(
                 overlay,
                 UiRect::new(opt.x + 8.0, opt.y + 1.0, opt.w - 16.0, 15.0),
                 &lvl.label,
-                TextStyle::ui_bold(11.0, if cur { ACCENT_LAVENDER } else { TEXT_PRIMARY }),
+                TextStyle::ui_bold(11.0, if cur { theme::active_theme().accent_hover } else { theme::active_theme().text_primary }),
             );
             if let Some(hint) = &lvl.hint {
                 text.draw_label(
                     overlay,
                     UiRect::new(opt.x + 8.0, opt.y + 15.0, opt.w - 16.0, 12.0),
                     hint,
-                    TextStyle::ui(9.0, TEXT_MUTED),
+                    TextStyle::ui(9.0, theme::active_theme().text_muted),
                 );
             }
             if hov && input.mouse_pressed {
@@ -264,8 +259,8 @@ pub fn render_ai_panel(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    ui.push_rect(rect, BG_PANEL);
-    ui.push_line([rect.x + 0.5, rect.y], [rect.x + 0.5, rect.y + rect.h], 1.0, BORDER_SUBTLE);
+    ui.push_rect(rect, theme::active_theme().bg_panel);
+    ui.push_line([rect.x + 0.5, rect.y], [rect.x + 0.5, rect.y + rect.h], 1.0, theme::active_theme().border_subtle);
 
     let pad = 10.0;
     let ix = rect.x + pad;
@@ -280,13 +275,13 @@ pub fn render_ai_panel(
         text,
         Icon::Sparkles,
         UiRect::new(ix, hdr_y + 4.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 19.0, hdr_y, 110.0, 22.0),
         "AI Co-Editor",
-        TextStyle::ui_bold(12.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.5, theme::active_theme().text_primary),
     );
 
     let mcp_w = 56.0;
@@ -302,18 +297,18 @@ pub fn render_ai_panel(
     let mcp_active = state.mcp_recently_active();
     ui.push_rounded_rect(
         mcp_r,
-        if mcp_hov || state.show_mcp_modal {
-            BG_INPUT_HOVER
+        if mcp_hov || state.active_modal() == crate::state::ActiveModal::Mcp {
+            theme::active_theme().bg_input_hover
         } else if mcp_active {
-            ACCENT_SOFT
+            theme::active_theme().accent_soft
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
-        RADIUS_CLIP,
-        if mcp_active || state.show_mcp_modal {
-            ACCENT_MAUVE
+        theme::active_theme().radius_clip,
+        if mcp_active || state.active_modal() == crate::state::ActiveModal::Mcp {
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -322,11 +317,11 @@ pub fn render_ai_panel(
         mcp_r.y + mcp_r.h * 0.5,
         3.0,
         if mcp_active {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if mcp_on {
-            STATUS_OK
+            theme::active_theme().status_ok
         } else {
-            TEXT_MUTED
+            theme::active_theme().text_muted
         },
         [0.0; 4],
         0.0,
@@ -335,7 +330,7 @@ pub fn render_ai_panel(
         ui,
         UiRect::new(mcp_r.x + 17.0, mcp_r.y, mcp_r.w - 20.0, mcp_r.h),
         "MCP",
-        TextStyle::ui_bold(10.0, if mcp_active { ACCENT_LAVENDER } else { TEXT_SECONDARY }),
+        TextStyle::ui_bold(10.0, if mcp_active { theme::active_theme().accent_hover } else { theme::active_theme().text_secondary }),
     );
     if mcp_hov && input.mouse_pressed {
         state.open_mcp_modal();
@@ -353,7 +348,7 @@ pub fn render_ai_panel(
             "Stop",
             None,
             ButtonTone::AccentOutline,
-            RADIUS_CLIP,
+            theme::active_theme().radius_clip,
             10,
         )
         .clicked
@@ -370,15 +365,15 @@ pub fn render_ai_panel(
     ui.push_rounded_rect(
         prov_r,
         if prov_hov || state.chat.show_provider_menu {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         if state.chat.show_provider_menu {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -386,11 +381,11 @@ pub fn render_ai_panel(
     let prov_avail = sel_prov_info.as_ref().is_some_and(|p| p.available);
     let prov_auth = sel_prov_info.as_ref().and_then(|p| p.authenticated);
     let prov_dot_col = if !prov_avail {
-        TEXT_MUTED
+        theme::active_theme().text_muted
     } else if prov_auth == Some(false) {
-        STATUS_WARN
+        theme::active_theme().status_warn
     } else {
-        STATUS_OK
+        theme::active_theme().status_ok
     };
     ui.push_circle(
         prov_r.x + 10.0,
@@ -404,14 +399,14 @@ pub fn render_ai_panel(
         ui,
         UiRect::new(prov_r.x + 18.0, prov_r.y, prov_r.w - 34.0, prov_r.h),
         display_name(state.chat.selected_provider),
-        TextStyle::ui(11.5, TEXT_PRIMARY),
+        TextStyle::ui(11.5, theme::active_theme().text_primary),
     );
     draw_icon(
         ui,
         text,
         Icon::ChevronDown,
         UiRect::new(prov_r.x + prov_r.w - 18.0, prov_r.y + 7.0, 12.0, 12.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     if prov_hov && input.mouse_pressed {
         state.chat.show_provider_menu = !state.chat.show_provider_menu;
@@ -425,15 +420,15 @@ pub fn render_ai_panel(
     ui.push_rounded_rect(
         model_r,
         if mod_hov || state.chat.show_model_menu {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         if state.chat.show_model_menu {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -446,14 +441,14 @@ pub fn render_ai_panel(
         ui,
         UiRect::new(model_r.x + 9.0, model_r.y, model_r.w - 25.0, model_r.h),
         &model_label,
-        TextStyle::ui(11.5, TEXT_SECONDARY),
+        TextStyle::ui(11.5, theme::active_theme().text_secondary),
     );
     draw_icon(
         ui,
         text,
         Icon::ChevronDown,
         UiRect::new(model_r.x + model_r.w - 18.0, model_r.y + 7.0, 12.0, 12.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     if mod_hov && input.mouse_pressed {
         state.chat.show_model_menu = !state.chat.show_model_menu;
@@ -467,15 +462,15 @@ pub fn render_ai_panel(
     ui.push_rounded_rect(
         think_r,
         if think_hov || state.chat.show_thinking_menu {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         if state.chat.show_thinking_menu {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -484,21 +479,21 @@ pub fn render_ai_panel(
         text,
         Icon::Sparkles,
         UiRect::new(think_r.x + 7.0, think_r.y + 6.0, 11.5, 11.5),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     let think_label = format!("Think: {}", state.chat.selected_thinking_label());
     text.draw_label(
         ui,
         UiRect::new(think_r.x + 21.0, think_r.y, (think_r.w - 37.0).max(30.0), think_r.h),
         &think_label,
-        TextStyle::ui(10.5, TEXT_PRIMARY),
+        TextStyle::ui(10.5, theme::active_theme().text_primary),
     );
     draw_icon(
         ui,
         text,
         Icon::ChevronDown,
         UiRect::new(think_r.x + think_r.w - 16.0, think_r.y + 6.0, 11.0, 11.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     if think_hov && input.mouse_pressed {
         state.chat.show_thinking_menu = !state.chat.show_thinking_menu;
@@ -515,9 +510,9 @@ pub fn render_ai_panel(
             text,
             UiRect::new(auth_area_x, think_r.y + 1.0, auth_area_w, 22.0),
             "Working…",
-            BG_ELEVATED,
-            ACCENT_MAUVE,
-            ACCENT_LAVENDER,
+            theme::active_theme().bg_elevated,
+            theme::active_theme().accent,
+            theme::active_theme().accent_hover,
         );
     } else if !prov_avail {
         draw_badge(
@@ -525,9 +520,9 @@ pub fn render_ai_panel(
             text,
             UiRect::new(auth_area_x, think_r.y + 1.0, auth_area_w, 22.0),
             "CLI Missing",
-            BG_ELEVATED,
-            BORDER_SUBTLE,
-            TEXT_MUTED,
+            theme::active_theme().bg_elevated,
+            theme::active_theme().border_subtle,
+            theme::active_theme().text_muted,
         );
     } else if prov_auth == Some(false) {
         if draw_text_button(
@@ -540,7 +535,7 @@ pub fn render_ai_panel(
             "Login",
             None,
             ButtonTone::Accent,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             10,
         )
         .clicked
@@ -558,7 +553,7 @@ pub fn render_ai_panel(
             "Logout",
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             10,
         )
         .clicked
@@ -578,7 +573,7 @@ pub fn render_ai_panel(
             "Login",
             None,
             ButtonTone::AccentOutline,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             10,
         )
         .clicked
@@ -595,7 +590,7 @@ pub fn render_ai_panel(
             "Logout",
             None,
             ButtonTone::Subtle,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             10,
         )
         .clicked
@@ -605,7 +600,7 @@ pub fn render_ai_panel(
     }
 
     let mut top_divider_y = think_r.y + think_r.h + 8.0;
-    ui.push_line([rect.x, top_divider_y], [rect.x + rect.w, top_divider_y], 1.0, BORDER_SUBTLE);
+    ui.push_line([rect.x, top_divider_y], [rect.x + rect.w, top_divider_y], 1.0, theme::active_theme().border_subtle);
 
     // Clear Login-Required banner inside chat when selected provider is not logged in!
     if prov_avail && prov_auth == Some(false) {
@@ -614,21 +609,21 @@ pub fn render_ai_panel(
         ui.push_rounded_rect(
             banner,
             theme::hex_alpha(0xf9e2af, 0.11),
-            RADIUS_CARD,
-            STATUS_WARN,
+            theme::active_theme().radius_card,
+            theme::active_theme().status_warn,
             1.0,
         );
         text.draw_label(
             ui,
             UiRect::new(banner.x + 10.0, banner.y + 6.0, banner.w - 20.0, 16.0),
             &format!("Not logged in to {}", display_name(state.chat.selected_provider)),
-            TextStyle::ui_bold(11.0, STATUS_WARN),
+            TextStyle::ui_bold(11.0, theme::active_theme().status_warn),
         );
         text.draw_label(
             ui,
             UiRect::new(banner.x + 10.0, banner.y + 21.0, banner.w - 20.0, 14.0),
             "Please login to start chatting with this provider.",
-            TextStyle::ui(10.0, TEXT_SECONDARY),
+            TextStyle::ui(10.0, theme::active_theme().text_secondary),
         );
         let login_btn_w = ((banner.w - 26.0) * 0.62).max(70.0);
         if draw_text_button(
@@ -689,7 +684,12 @@ pub fn render_ai_panel(
     } else {
         0.0
     };
-    let bottom_h = queue_h + selected_chip_h + pending_img_h + composer_h + 14.0;
+    let trust_banner_h = if !state.is_active_project_trusted() {
+        42.0
+    } else {
+        0.0
+    };
+    let bottom_h = queue_h + selected_chip_h + pending_img_h + trust_banner_h + composer_h + 14.0;
     let transcript_top = top_divider_y + 6.0;
     let transcript_bottom = (rect.y + rect.h - bottom_h).max(transcript_top + 40.0);
     let transcript_rect = UiRect::new(
@@ -722,7 +722,7 @@ pub fn render_ai_panel(
     for (msg_idx, entry) in messages_snapshot.iter().enumerate() {
         match entry {
             ChatEntry::User { text: body, images, timestamp } => {
-                let text_h = text.measure_wrapped_height(body, iw - 22.0, TextStyle::ui(12.0, TEXT_PRIMARY));
+                let text_h = text.measure_wrapped_height(body, iw - 22.0, TextStyle::ui(12.0, theme::active_theme().text_primary));
                 let imgs_h = if images.is_empty() {
                     0.0
                 } else {
@@ -731,7 +731,7 @@ pub fn render_ai_panel(
                 let card_h = text_h + imgs_h + 24.0;
                 let card = UiRect::new(ix + 14.0, cursor_y, iw - 14.0, card_h);
                 if card.y + card.h >= transcript_rect.y + 2.0 && card.y <= transcript_rect.y + transcript_rect.h - 2.0 {
-                    ui.push_rounded_rect(card, BG_ELEVATED, RADIUS_CARD, BORDER, 1.0);
+                    ui.push_rounded_rect(card, theme::active_theme().bg_elevated, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
                     let hdr = UiRect::new(card.x + 10.0, card.y + 4.0, card.w - 20.0, 14.0)
                         .intersect(transcript_rect);
                     if hdr.h > 2.0 {
@@ -739,13 +739,13 @@ pub fn render_ai_panel(
                             ui,
                             hdr,
                             &format!("You · {timestamp}"),
-                            TextStyle::ui(10.0, TEXT_MUTED),
+                            TextStyle::ui(10.0, theme::active_theme().text_muted),
                         );
                     }
                     let body_r = UiRect::new(card.x + 10.0, card.y + 18.0, card.w - 20.0, text_h + 4.0)
                         .intersect(transcript_rect);
                     if body_r.h > 2.0 {
-                        text.draw_wrapped(ui, body_r, body, TextStyle::ui(12.0, TEXT_PRIMARY));
+                        text.draw_wrapped(ui, body_r, body, TextStyle::ui(12.0, theme::active_theme().text_primary));
                     }
                     let mut iy = card.y + 22.0 + text_h;
                     for (ii, img) in images.iter().take(4).enumerate() {
@@ -753,19 +753,19 @@ pub fn render_ai_panel(
                         if chip_r.y + chip_r.h >= transcript_rect.y
                             && chip_r.y <= transcript_rect.y + transcript_rect.h
                         {
-                            ui.push_rounded_rect(chip_r, BG_CARD, 5.0, BORDER_SUBTLE, 1.0);
+                            ui.push_rounded_rect(chip_r, theme::active_theme().bg_card, 5.0, theme::active_theme().border_subtle, 1.0);
                             draw_icon(
                                 ui,
                                 text,
                                 Icon::Image,
                                 UiRect::new(chip_r.x + 5.0, chip_r.y + 4.0, 11.0, 11.0),
-                                ACCENT_LAVENDER,
+                                theme::active_theme().accent_hover,
                             );
                             text.draw_label(
                                 ui,
                                 UiRect::new(chip_r.x + 20.0, chip_r.y, (chip_r.w - 44.0).max(20.0), chip_r.h),
                                 &img.file_name,
-                                TextStyle::ui(10.0, TEXT_SECONDARY),
+                                TextStyle::ui(10.0, theme::active_theme().text_secondary),
                             );
                             let copy_r = UiRect::new(chip_r.x + chip_r.w - 20.0, chip_r.y + 1.0, 18.0, 17.0);
                             if draw_icon_button(
@@ -790,15 +790,15 @@ pub fn render_ai_panel(
                 cursor_y += card_h + card_gap;
             }
             ChatEntry::InstantTelemetry { text: body, timestamp } => {
-                let text_h = text.measure_wrapped_height(body, iw - 24.0, TextStyle::ui(11.5, TEXT_PRIMARY));
+                let text_h = text.measure_wrapped_height(body, iw - 24.0, TextStyle::ui(11.5, theme::active_theme().text_primary));
                 let card_h = text_h + 26.0;
                 let card = UiRect::new(ix, cursor_y, iw, card_h);
                 if card.y + card.h >= transcript_rect.y + 2.0 && card.y <= transcript_rect.y + transcript_rect.h - 2.0 {
                     ui.push_rounded_rect(
                         card,
                         theme::hex_alpha(0xcba6f7, 0.12),
-                        RADIUS_CARD,
-                        ACCENT_MAUVE,
+                        theme::active_theme().radius_card,
+                        theme::active_theme().accent,
                         1.0,
                     );
                     let hdr = UiRect::new(card.x + 10.0, card.y + 5.0, card.w - 20.0, 14.0)
@@ -808,13 +808,13 @@ pub fn render_ai_panel(
                             ui,
                             hdr,
                             &format!("Instant Telemetry · {timestamp} (worker uninterrupted)"),
-                            TextStyle::ui_bold(10.0, ACCENT_LAVENDER),
+                            TextStyle::ui_bold(10.0, theme::active_theme().accent_hover),
                         );
                     }
                     let body_r = UiRect::new(card.x + 10.0, card.y + 20.0, card.w - 20.0, text_h + 4.0)
                         .intersect(transcript_rect);
                     if body_r.h > 2.0 {
-                        text.draw_wrapped(ui, body_r, body, TextStyle::ui(11.5, TEXT_PRIMARY));
+                        text.draw_wrapped(ui, body_r, body, TextStyle::ui(11.5, theme::active_theme().text_primary));
                     }
                 }
                 cursor_y += card_h + card_gap;
@@ -831,11 +831,11 @@ pub fn render_ai_panel(
                 let body_h = if body.is_empty() {
                     0.0
                 } else {
-                    text.measure_wrapped_height(body, iw - 20.0, TextStyle::ui(12.0, TEXT_PRIMARY))
+                    text.measure_wrapped_height(body, iw - 20.0, TextStyle::ui(12.0, theme::active_theme().text_primary))
                 };
                 let err_h = error
                     .as_ref()
-                    .map(|e| text.measure_wrapped_height(e, iw - 28.0, TextStyle::ui(11.5, STATUS_ERR)) + 12.0)
+                    .map(|e| text.measure_wrapped_height(e, iw - 28.0, TextStyle::ui(11.5, theme::active_theme().status_err)) + 12.0)
                     .unwrap_or(0.0);
                 let chips_rows = if edited_files.is_empty() && landed_scenes.is_empty() {
                     0.0
@@ -846,13 +846,13 @@ pub fn render_ai_panel(
                 let card = UiRect::new(ix, cursor_y, iw, card_h);
 
                 if card.y + card.h >= transcript_rect.y && card.y <= transcript_rect.y + transcript_rect.h {
-                    ui.push_rounded_rect(card, BG_CARD, RADIUS_CARD, BORDER_SUBTLE, 1.0);
+                    ui.push_rounded_rect(card, theme::active_theme().bg_card, theme::active_theme().radius_card, theme::active_theme().border_subtle, 1.0);
                     let mut cy = card.y + 6.0;
                     text.draw_label(
                         ui,
                         UiRect::new(card.x + 10.0, cy, card.w - 90.0, 16.0),
                         &format!("{} · {timestamp}", display_name(*provider_id)),
-                        TextStyle::ui_bold(10.5, TEXT_SECONDARY),
+                        TextStyle::ui_bold(10.5, theme::active_theme().text_secondary),
                     );
                     if let Some(summary) = phase_summary {
                         draw_badge(
@@ -860,9 +860,9 @@ pub fn render_ai_panel(
                             text,
                             UiRect::new(card.x + card.w - 92.0, cy - 1.0, 84.0, 17.0),
                             summary,
-                            BG_ELEVATED,
-                            BORDER_SUBTLE,
-                            TEXT_MUTED,
+                            theme::active_theme().bg_elevated,
+                            theme::active_theme().border_subtle,
+                            theme::active_theme().text_muted,
                         );
                     }
                     cy += 20.0;
@@ -872,7 +872,7 @@ pub fn render_ai_panel(
                             ui,
                             UiRect::new(card.x + 10.0, cy, card.w - 20.0, body_h + 4.0),
                             body,
-                            TextStyle::ui(12.0, TEXT_PRIMARY),
+                            TextStyle::ui(12.0, theme::active_theme().text_primary),
                         );
                         cy += body_h + 4.0;
                     }
@@ -882,15 +882,15 @@ pub fn render_ai_panel(
                         ui.push_rounded_rect(
                             er,
                             theme::hex_alpha(0xf38ba8, 0.14),
-                            RADIUS_CLIP,
-                            STATUS_ERR,
+                            theme::active_theme().radius_clip,
+                            theme::active_theme().status_err,
                             1.0,
                         );
                         text.draw_wrapped(
                             ui,
                             UiRect::new(er.x + 6.0, er.y + 5.0, er.w - 12.0, er.h - 8.0),
                             err,
-                            TextStyle::ui(11.5, STATUS_ERR),
+                            TextStyle::ui(11.5, theme::active_theme().status_err),
                         );
                         cy += err_h + 4.0;
                     }
@@ -911,7 +911,7 @@ pub fn render_ai_panel(
                     }
                     for file in edited_files.iter().take(2) {
                         let fr = UiRect::new(card.x + 10.0, cy, card.w - 20.0, 20.0);
-                        ui.push_rounded_rect(fr, BG_ELEVATED, 5.0, BORDER_SUBTLE, 1.0);
+                        ui.push_rounded_rect(fr, theme::active_theme().bg_elevated, 5.0, theme::active_theme().border_subtle, 1.0);
                         text.draw_label(
                             ui,
                             UiRect::new(fr.x + 8.0, fr.y, fr.w - 16.0, fr.h),
@@ -933,14 +933,8 @@ pub fn render_ai_panel(
         let tools_count = run.tool_steps.len().min(3);
         let code_box_h = if let Some(ref code) = run.live_code_preview {
             if run.code_preview_expanded {
-                let preview_slice: String = code.lines().take(4).collect::<Vec<_>>().join("\n");
-                let text_h = text.measure_wrapped_height(
-                    &preview_slice,
-                    iw - 36.0,
-                    TextStyle::mono(10.5, TEXT_PRIMARY),
-                );
-                // Add +14px vertical padding so the last line is never clipped.
-                (text_h + 14.0).clamp(42.0, 108.0)
+                let line_count = code.lines().take(4).count().max(1);
+                (line_count as f32 * 15.5 + 14.0).clamp(42.0, 108.0)
             } else {
                 0.0
             }
@@ -975,9 +969,9 @@ pub fn render_ai_panel(
             let pulse = 0.55 + 0.45 * (state.time_sec * 4.2).sin();
             ui.push_rounded_rect(
                 card,
-                BG_CARD,
-                RADIUS_CARD,
-                theme::with_alpha(ACCENT_MAUVE, pulse),
+                theme::active_theme().bg_card,
+                theme::active_theme().radius_card,
+                theme::with_alpha(theme::active_theme().accent, pulse),
                 1.25,
             );
 
@@ -987,13 +981,13 @@ pub fn render_ai_panel(
             if visible_in_transcript(hdr_r) {
                 let dot_x = card.x + 14.0;
                 let dot_y = cy + 9.0;
-                ui.push_circle(dot_x, dot_y, 3.8, ACCENT_LAVENDER, [0.0; 4], 0.0);
+                ui.push_circle(dot_x, dot_y, 3.8, theme::active_theme().accent_hover, [0.0; 4], 0.0);
                 let header_line = format!("{} · {}", elapsed, run.phase);
                 text.draw_label(
                     ui,
                     hdr_r,
                     &header_line,
-                    TextStyle::ui_bold(11.5, ACCENT_LAVENDER),
+                    TextStyle::ui_bold(11.5, theme::active_theme().accent_hover),
                 );
             }
             cy += 22.0;
@@ -1006,7 +1000,7 @@ pub fn render_ai_panel(
                         ui,
                         nr,
                         &format!("Thinking · {note}"),
-                        TextStyle::ui(11.0, TEXT_SECONDARY),
+                        TextStyle::ui(11.0, theme::active_theme().text_secondary),
                     );
                 }
                 cy += 17.0;
@@ -1016,12 +1010,12 @@ pub fn render_ai_panel(
             for step in run.tool_steps.iter().rev().take(3).rev() {
                 let row_r = UiRect::new(card.x + 10.0, cy, card.w - 20.0, 17.0);
                 if visible_in_transcript(row_r) {
-                    ui.push_rounded_rect(row_r, BG_ELEVATED, 4.0, [0.0; 4], 0.0);
+                    ui.push_rounded_rect(row_r, theme::active_theme().bg_elevated, 4.0, [0.0; 4], 0.0);
                     text.draw_label(
                         ui,
                         UiRect::new(row_r.x + 6.0, row_r.y, row_r.w - 12.0, row_r.h),
                         &format!("{}  {}", step.tool_name, step.summary),
-                        TextStyle::mono(10.5, TEXT_PRIMARY),
+                        TextStyle::mono(10.5, theme::active_theme().text_primary),
                     );
                 }
                 cy += 19.0;
@@ -1035,9 +1029,9 @@ pub fn render_ai_panel(
                     let hov = toggle_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
                     ui.push_rounded_rect(
                         toggle_r,
-                        if hov { BG_INPUT_HOVER } else { BG_ELEVATED },
+                        if hov { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_elevated },
                         5.0,
-                        BORDER_SUBTLE,
+                        theme::active_theme().border_subtle,
                         1.0,
                     );
                     draw_icon(
@@ -1049,13 +1043,13 @@ pub fn render_ai_panel(
                             Icon::ChevronRight
                         },
                         UiRect::new(toggle_r.x + 6.0, toggle_r.y + 4.0, 11.0, 11.0),
-                        TEXT_SECONDARY,
+                        theme::active_theme().text_secondary,
                     );
                     text.draw_label(
                         ui,
                         UiRect::new(toggle_r.x + 20.0, toggle_r.y, toggle_r.w - 26.0, toggle_r.h),
                         "Live Code / Manifest Preview",
-                        TextStyle::ui_bold(10.5, TEXT_SECONDARY),
+                        TextStyle::ui_bold(10.5, theme::active_theme().text_secondary),
                     );
                     if hov && input.mouse_pressed {
                         toggle_code_preview = true;
@@ -1065,23 +1059,19 @@ pub fn render_ai_panel(
 
                 if run.code_preview_expanded {
                     let preview_slice: String = code.lines().take(4).collect::<Vec<_>>().join("\n");
-                    let box_h = code_box_h.max(38.0);
+                    let box_h = code_box_h.max(42.0);
                     let code_box = UiRect::new(card.x + 10.0, cy, card.w - 20.0, box_h);
                     if visible_in_transcript(code_box) {
-                        ui.push_rounded_rect(code_box, BG_CANVAS, 6.0, BORDER_SUBTLE, 1.0);
-                        let inner_code = UiRect::new(
-                            code_box.x + 8.0,
-                            code_box.y + 6.0,
-                            code_box.w - 16.0,
-                            (code_box.h - 10.0).max(8.0),
-                        )
-                        .intersect(transcript_rect);
-                        if inner_code.w > 4.0 && inner_code.h > 4.0 {
-                            text.draw_wrapped(
+                        let clipped_box = code_box.intersect(transcript_rect);
+                        if clipped_box.w > 8.0 && clipped_box.h > 8.0 {
+                            crate::code_highlight::draw_highlighted_code_block(
                                 ui,
-                                inner_code,
+                                text,
+                                code_box,
                                 &preview_slice,
-                                TextStyle::mono(10.5, theme::TRACK_AUDIO_HIGH),
+                                4,
+                                10.5,
+                                state.code_theme(),
                             );
                         }
                     }
@@ -1143,12 +1133,12 @@ pub fn render_ai_panel(
     let mut by = transcript_bottom + 4.0;
     if !queued.is_empty() {
         let q_box = UiRect::new(ix, by, iw, queue_h - 4.0);
-        ui.push_rounded_rect(q_box, BG_ELEVATED, RADIUS_CONTROL, BORDER, 1.0);
+        ui.push_rounded_rect(q_box, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border, 1.0);
         text.draw_label(
             ui,
             UiRect::new(q_box.x + 8.0, q_box.y + 3.0, q_box.w - 16.0, 16.0),
             &format!("Queued Follow-ups ({})", queued.len()),
-            TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
+            TextStyle::ui_bold(10.5, theme::active_theme().accent_hover),
         );
         let mut qy = q_box.y + 21.0;
         let mut remove_id: Option<String> = None;
@@ -1156,7 +1146,7 @@ pub fn render_ai_panel(
 
         for (qi, item) in queued.iter().take(3).enumerate() {
             let row = UiRect::new(q_box.x + 6.0, qy, q_box.w - 12.0, 28.0);
-            ui.push_rounded_rect(row, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+            ui.push_rounded_rect(row, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
             let close_r = UiRect::new(row.x + row.w - 22.0, row.y + 5.0, 18.0, 18.0);
             let steer_r = UiRect::new(close_r.x - 80.0, row.y + 4.0, 76.0, 20.0);
             let txt_w = (steer_r.x - row.x - 12.0).max(30.0);
@@ -1164,7 +1154,7 @@ pub fn render_ai_panel(
                 ui,
                 UiRect::new(row.x + 8.0, row.y, txt_w, row.h),
                 &item.text,
-                TextStyle::ui(11.0, TEXT_PRIMARY),
+                TextStyle::ui(11.0, theme::active_theme().text_primary),
             );
             if draw_text_button(
                 ui,
@@ -1205,13 +1195,7 @@ pub fn render_ai_panel(
             state.chat.remove_queued(&id);
         }
         if let Some(id) = steer_id {
-            let root = state.project_root.clone();
-            let manifest = state.manifest.clone();
-            let playhead = state.playhead_sec;
-            let sel = state.selected_clip_ids.clone();
-            state
-                .chat
-                .steer_now(&id, root.as_deref(), &manifest, playhead, &sel);
+            let _ = state.steer_ai_prompt(&id);
         }
         by += queue_h;
     }
@@ -1220,13 +1204,13 @@ pub fn render_ai_panel(
     if let Some(sel) = state.stage_selected_object.clone() {
         let chip_r = UiRect::new(ix, by, iw, 24.0);
         hits.register("chat:selected_object_chip", chip_r, 10);
-        ui.push_rounded_rect(chip_r, ACCENT_SOFT, 6.0, ACCENT_MAUVE, 1.0);
+        ui.push_rounded_rect(chip_r, theme::active_theme().accent_soft, 6.0, theme::active_theme().accent, 1.0);
         draw_icon(
             ui,
             text,
             Icon::SelectObject,
             UiRect::new(chip_r.x + 7.0, chip_r.y + 5.0, 13.0, 13.0),
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
         let close_r = UiRect::new(chip_r.x + chip_r.w - 24.0, chip_r.y + 3.0, 18.0, 18.0);
         let label = format!("Selected · {} · {}", sel.kind_label, sel.name);
@@ -1234,7 +1218,7 @@ pub fn render_ai_panel(
             ui,
             UiRect::new(chip_r.x + 25.0, chip_r.y, (chip_r.w - 54.0).max(40.0), chip_r.h),
             &label,
-            TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
+            TextStyle::ui_bold(10.5, theme::active_theme().accent_hover),
         );
         if draw_icon_button(
             ui,
@@ -1257,7 +1241,7 @@ pub fn render_ai_panel(
     // Pending attached / pasted image thumbnails strip above composer
     if !state.chat.pending_images.is_empty() {
         let strip_r = UiRect::new(ix, by, iw, 46.0);
-        ui.push_rounded_rect(strip_r, BG_ELEVATED, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(strip_r, theme::active_theme().bg_elevated, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
         let pending_snap = state.chat.pending_images.clone();
         let mut remove_idx: Option<usize> = None;
         let mut copy_pending: Option<ChatImageAttachment> = None;
@@ -1269,7 +1253,7 @@ pub fn render_ai_panel(
         for (idx, item) in pending_snap.iter().take(4).enumerate() {
             let cx = strip_r.x + 5.0 + idx as f32 * (chip_w + chip_gap);
             let cr = UiRect::new(cx, strip_r.y + 4.0, chip_w, 38.0);
-            ui.push_rounded_rect(cr, BG_CARD, 6.0, BORDER, 1.0);
+            ui.push_rounded_rect(cr, theme::active_theme().bg_card, 6.0, theme::active_theme().border, 1.0);
 
             let thumb_r = UiRect::new(cr.x + 4.0, cr.y + 4.0, 30.0, 30.0);
             let thumb_uv = item.thumb_rgba.as_ref().and_then(|rgba| {
@@ -1278,13 +1262,13 @@ pub fn render_ai_panel(
             if let Some(uv) = thumb_uv {
                 ui.push_textured_quad(thumb_r, uv, [1.0, 1.0, 1.0, 1.0], 4.0);
             } else {
-                ui.push_rounded_rect(thumb_r, BG_INPUT, 4.0, BORDER_SUBTLE, 1.0);
+                ui.push_rounded_rect(thumb_r, theme::active_theme().bg_input, 4.0, theme::active_theme().border_subtle, 1.0);
                 draw_icon(
                     ui,
                     text,
                     Icon::Image,
                     UiRect::new(thumb_r.x + 7.0, thumb_r.y + 7.0, 16.0, 16.0),
-                    ACCENT_LAVENDER,
+                    theme::active_theme().accent_hover,
                 );
             }
 
@@ -1328,7 +1312,7 @@ pub fn render_ai_panel(
                     ui,
                     UiRect::new(cr.x + 38.0, cr.y + 4.0, name_w, 30.0),
                     &item.attachment.file_name,
-                    TextStyle::ui(9.5, TEXT_SECONDARY),
+                    TextStyle::ui(9.5, theme::active_theme().text_secondary),
                 );
             }
         }
@@ -1342,6 +1326,72 @@ pub fn render_ai_panel(
             }
         }
         by += pending_img_h;
+    }
+
+    // Project Trust gate banner above composer when folder is untrusted
+    if !state.is_active_project_trusted() {
+        let th = theme::active_theme();
+        let bar_r = UiRect::new(ix, by, iw, 36.0);
+        ui.push_rounded_rect(
+            bar_r,
+            theme::with_alpha(th.status_warn, 0.14),
+            th.radius_control,
+            th.status_warn,
+            1.0,
+        );
+        draw_icon(
+            ui,
+            text,
+            Icon::Lock,
+            UiRect::new(bar_r.x + 8.0, bar_r.y + 11.0, 14.0, 14.0),
+            th.status_warn,
+        );
+        let settings_w = 56.0;
+        let trust_w = 88.0;
+        let settings_r = UiRect::new(bar_r.x + bar_r.w - 6.0 - settings_w, bar_r.y + 6.0, settings_w, 24.0);
+        let trust_r = UiRect::new(settings_r.x - 4.0 - trust_w, bar_r.y + 6.0, trust_w, 24.0);
+        let label_w = (trust_r.x - bar_r.x - 30.0).max(20.0);
+        text.draw_label(
+            ui,
+            UiRect::new(bar_r.x + 26.0, bar_r.y, label_w, bar_r.h),
+            "Untrusted folder — AI edits locked",
+            TextStyle::ui_bold(10.0, th.text_primary),
+        );
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:trust_project",
+            trust_r,
+            "Trust Folder",
+            None,
+            ButtonTone::Accent,
+            6.0,
+            12,
+        )
+        .clicked
+        {
+            state.trust_current_project();
+        }
+        if draw_text_button(
+            ui,
+            text,
+            hits,
+            input,
+            "chat:open_trust_settings",
+            settings_r,
+            "Trust…",
+            None,
+            ButtonTone::Subtle,
+            6.0,
+            12,
+        )
+        .clicked
+        {
+            state.open_settings_at(anakot_settings::PreferenceCategory::Trust);
+        }
+        by += trust_banner_h;
     }
 
     // -----------------------------------------------------------------------
@@ -1390,9 +1440,9 @@ pub fn render_ai_panel(
 
     ui.push_rounded_rect(
         comp_r,
-        if comp_focused { BG_INPUT_HOVER } else { BG_INPUT },
-        RADIUS_CARD,
-        if comp_focused { BORDER_FOCUS } else { BORDER },
+        if comp_focused { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_input },
+        theme::active_theme().radius_card,
+        if comp_focused { theme::active_theme().border_focus } else { theme::active_theme().border },
         1.0,
     );
 
@@ -1405,7 +1455,7 @@ pub fn render_ai_panel(
         (comp_r.w - 20.0).max(40.0),
         (comp_r.h - 40.0).max(20.0),
     );
-    let comp_style = TextStyle::ui(12.0, TEXT_PRIMARY);
+    let comp_style = TextStyle::ui(12.0, theme::active_theme().text_primary);
     if state.chat.composer.text.is_empty() {
         let placeholder = if state.chat.is_working() {
             "Type \"status?\" or queue next edit…"
@@ -1414,7 +1464,7 @@ pub fn render_ai_panel(
         } else {
             "Describe edits or paste image (Ctrl+V)…"
         };
-        text.draw_wrapped(ui, text_area, placeholder, TextStyle::ui(12.0, TEXT_MUTED));
+        text.draw_wrapped(ui, text_area, placeholder, TextStyle::ui(12.0, theme::active_theme().text_muted));
     } else {
         text.draw_wrapped(ui, text_area, &state.chat.composer.text, comp_style);
     }
@@ -1436,7 +1486,7 @@ pub fn render_ai_panel(
             [caret_x, caret_y + 1.0],
             [caret_x, caret_y + comp_style.line_height - 2.0],
             1.5,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
     }
 
@@ -1449,7 +1499,7 @@ pub fn render_ai_panel(
         } else {
             "Image attached"
         },
-        TextStyle::ui(9.5, TEXT_MUTED),
+        TextStyle::ui(9.5, theme::active_theme().text_muted),
     );
 
     if draw_icon_button(
@@ -1505,13 +1555,7 @@ pub fn render_ai_panel(
     .clicked;
 
     if submitted || send_clicked {
-        let root = state.project_root.clone();
-        let manifest = state.manifest.clone();
-        let playhead = state.playhead_sec;
-        let sel = state.selected_clip_ids.clone();
-        let _ = state
-            .chat
-            .submit_composer(root.as_deref(), &manifest, playhead, &sel);
+        let _ = state.submit_ai_composer();
     }
 }
 
@@ -1531,10 +1575,10 @@ fn render_scene_chip(
         if hov {
             theme::hex_alpha(0xcba6f7, 0.30)
         } else {
-            ACCENT_SOFT
+            theme::active_theme().accent_soft
         },
-        RADIUS_PILL,
-        ACCENT_MAUVE,
+        theme::active_theme().radius_pill,
+        theme::active_theme().accent,
         1.0,
     );
     let label = format!("{} · {} → Preview", chip.label, format_mm_ss(chip.time_sec));
@@ -1542,7 +1586,7 @@ fn render_scene_chip(
         ui,
         UiRect::new(rect.x + 8.0, rect.y, rect.w - 16.0, rect.h),
         &label,
-        TextStyle::ui_bold(10.5, if hov { TEXT_ON_ACCENT } else { ACCENT_LAVENDER }),
+        TextStyle::ui_bold(10.5, if hov { theme::active_theme().text_on_accent } else { theme::active_theme().accent_hover }),
     );
     if hov && input.mouse_pressed {
         Some((chip.time_sec, chip.label.clone()))

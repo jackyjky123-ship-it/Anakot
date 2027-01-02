@@ -235,6 +235,17 @@ choice_enum!(
 );
 
 choice_enum!(
+    /// Syntax highlighting palette for the AI Co-Editor live code preview.
+    CodeTheme, CODE_THEME_OPTIONS, default = CatppuccinMocha {
+        CatppuccinMocha => ("catppuccin_mocha", "Catppuccin Mocha"),
+        CatppuccinLatte => ("catppuccin_latte", "Catppuccin Latte"),
+        OneDark => ("one_dark", "One Dark"),
+        Nord => ("nord", "Nord"),
+        SolarizedDark => ("solarized_dark", "Solarized Dark"),
+    }
+);
+
+choice_enum!(
     /// How the timeline scrolls to keep the playhead visible.
     PlayheadFollowMode, PLAYHEAD_FOLLOW_OPTIONS, default = Edge {
         Edge => ("edge", "Scroll at Edge"),
@@ -276,15 +287,17 @@ pub enum PreferenceCategory {
     Performance,
     Cache,
     Integrations,
+    Trust,
 }
 
 impl PreferenceCategory {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Appearance,
         Self::General,
         Self::Performance,
         Self::Cache,
         Self::Integrations,
+        Self::Trust,
     ];
 
     pub fn key(self) -> &'static str {
@@ -294,6 +307,7 @@ impl PreferenceCategory {
             Self::Performance => "performance",
             Self::Cache => "cache",
             Self::Integrations => "integrations",
+            Self::Trust => "trust",
         }
     }
 
@@ -304,6 +318,7 @@ impl PreferenceCategory {
             Self::Performance => "Performance",
             Self::Cache => "Cache",
             Self::Integrations => "Integrations",
+            Self::Trust => "Trust",
         }
     }
 
@@ -326,10 +341,11 @@ pub enum PreferenceGroup {
     Gpu,
     Tools,
     AiBridge,
+    Trust,
 }
 
 impl PreferenceGroup {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Interface,
         Self::Captions,
         Self::Text,
@@ -340,6 +356,7 @@ impl PreferenceGroup {
         Self::Gpu,
         Self::Tools,
         Self::AiBridge,
+        Self::Trust,
     ];
 
     pub fn label(self) -> &'static str {
@@ -354,6 +371,7 @@ impl PreferenceGroup {
             Self::Gpu => "GPU",
             Self::Tools => "Tools",
             Self::AiBridge => "External AI Bridge",
+            Self::Trust => "Project Trust",
         }
     }
 
@@ -365,6 +383,7 @@ impl PreferenceGroup {
             Self::Studio | Self::Updates => PreferenceCategory::General,
             Self::Gpu => PreferenceCategory::Performance,
             Self::Tools | Self::AiBridge => PreferenceCategory::Integrations,
+            Self::Trust => PreferenceCategory::Trust,
         }
     }
 }
@@ -741,6 +760,7 @@ pub enum PreferenceId {
     CaptionFontSize,
     CaptionBackgroundColor,
     TextFontFamily,
+    CodeTheme,
     // Timeline
     DefaultVisualDurationSec,
     TimelineSnapRadiusPx,
@@ -765,6 +785,8 @@ pub enum PreferenceId {
     // Integrations
     FfmpegBinaryPath,
     McpEnabled,
+    // Trust
+    RequireProjectTrust,
 }
 
 impl PreferenceId {
@@ -853,9 +875,9 @@ use PreferenceGroup as G;
 use PreferenceId as P;
 
 /// Every known preference, ordered by [`PreferenceId`] discriminant.
-pub static REGISTRY: [PreferenceMeta; 25] = [
+pub static REGISTRY: [PreferenceMeta; 27] = [
     // ---- Appearance › Interface ----
-    meta(
+    implemented(meta(
         P::WindowStyle,
         "window_style",
         "Window Style",
@@ -866,8 +888,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Str("studio"),
         &["chrome", "density", "compact", "elevated", "layout", "look"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::ColorScheme,
         "color_scheme",
         "Color Scheme",
@@ -878,8 +900,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Str("dark"),
         &["theme", "dark mode", "light mode", "appearance", "system"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::ThemeColor,
         "theme_color",
         "Theme Color",
@@ -888,9 +910,9 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Color { alpha: false },
         D::Str(DEFAULT_THEME_COLOR),
         &["accent", "highlight", "brand", "mauve", "colour"],
-    ),
+    )),
     // ---- Appearance › Captions ----
-    meta(
+    implemented(meta(
         P::CaptionFontSize,
         "caption_font_size",
         "Default Caption Size",
@@ -903,8 +925,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Int(48),
         &["subtitle", "font size", "text size", "points"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::CaptionBackgroundColor,
         "caption_background_color",
         "Caption Background",
@@ -913,9 +935,9 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Color { alpha: true },
         D::Str("#11111bcc"),
         &["subtitle", "box", "fill", "backdrop", "colour"],
-    ),
+    )),
     // ---- Appearance › Text ----
-    meta(
+    implemented(meta(
         P::TextFontFamily,
         "text_font_family",
         "Default Font",
@@ -924,9 +946,33 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::FontFamily,
         D::Str("Sans-Serif"),
         &["typeface", "font family", "typography"],
-    ),
+    )),
+    implemented(meta(
+        P::CodeTheme,
+        "code_theme",
+        "Code Theme",
+        "Syntax highlighting palette for the AI Co-Editor live code and manifest preview.",
+        G::Text,
+        C::Choice {
+            options: CODE_THEME_OPTIONS,
+        },
+        D::Str("catppuccin_mocha"),
+        &[
+            "syntax",
+            "highlight",
+            "code",
+            "manifest",
+            "json",
+            "theme",
+            "mocha",
+            "latte",
+            "nord",
+            "solarized",
+            "one dark",
+        ],
+    )),
     // ---- Appearance › Timeline ----
-    meta(
+    implemented(meta(
         P::DefaultVisualDurationSec,
         "default_visual_duration_sec",
         "Default Clip Duration",
@@ -939,8 +985,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Float(5.0),
         &["length", "seconds", "still", "image duration"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TimelineSnapRadiusPx,
         "timeline_snap_radius_px",
         "Snap Distance",
@@ -953,8 +999,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Int(10),
         &["magnet", "snapping", "threshold", "radius"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TimelineSelectionFollowsPlayhead,
         "timeline_selection_follows_playhead",
         "Selection Follows Playhead",
@@ -963,8 +1009,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Toggle,
         D::Bool(false),
         &["auto select", "active clip", "cursor"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TimelineScrubStopsPlayback,
         "timeline_scrub_stops_playback",
         "Scrubbing Stops Playback",
@@ -973,8 +1019,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Toggle,
         D::Bool(true),
         &["pause", "seek", "drag playhead"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TimelinePlayheadFollow,
         "timeline_playhead_follow",
         "Playhead Follow",
@@ -985,8 +1031,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Str("edge"),
         &["auto scroll", "follow", "center", "page"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TimelineScrollSpeedPct,
         "timeline_scroll_speed_pct",
         "Scroll Speed",
@@ -999,8 +1045,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Int(100),
         &["wheel", "pan", "sensitivity"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::DefaultAudioCrossfadeSec,
         "default_audio_crossfade_sec",
         "Default Audio Crossfade",
@@ -1013,9 +1059,9 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Float(0.5),
         &["fade", "transition", "intro", "outro", "sound"],
-    ),
+    )),
     // ---- Appearance › Preview ----
-    meta(
+    implemented(meta(
         P::PreviewControlsVisible,
         "preview_controls_visible",
         "Show Preview Controls",
@@ -1024,8 +1070,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Toggle,
         D::Bool(true),
         &["transport", "player", "overlay", "chrome"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::TextSelectionColor,
         "text_selection_color",
         "Text Selection Color",
@@ -1034,8 +1080,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Color { alpha: true },
         D::Str("#cba6f759"),
         &["highlight", "selection", "caret", "colour"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::PreviewPaddingPx,
         "preview_padding_px",
         "Preview Padding",
@@ -1048,8 +1094,8 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Int(16),
         &["margin", "spacing", "gutter", "canvas"],
-    ),
-    meta(
+    )),
+    implemented(meta(
         P::PreviewShadowSizePx,
         "preview_shadow_size_px",
         "Preview Shadow",
@@ -1062,7 +1108,7 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         },
         D::Int(14),
         &["drop shadow", "depth", "glow", "canvas"],
-    ),
+    )),
     // ---- General › Studio (legacy AppSettings) ----
     implemented(meta(
         P::ShowGuides,
@@ -1116,7 +1162,7 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         &["update", "release", "version", "upgrade"],
     )),
     // ---- Performance › GPU ----
-    restart(meta(
+    implemented(restart(meta(
         P::GpuPowerPreference,
         "gpu_power_preference",
         "GPU Preference",
@@ -1134,9 +1180,9 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
             "integrated",
             "power",
         ],
-    )),
+    ))),
     // ---- Integrations › Tools ----
-    meta(
+    implemented(meta(
         P::FfmpegBinaryPath,
         "ffmpeg_binary_path",
         "FFmpeg Path",
@@ -1145,7 +1191,7 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Path,
         D::Str(""),
         &["ffprobe", "binary", "executable", "codec", "tool"],
-    ),
+    )),
     // ---- Integrations › External AI Bridge ----
     implemented(meta(
         P::McpEnabled,
@@ -1156,6 +1202,26 @@ pub static REGISTRY: [PreferenceMeta; 25] = [
         C::Toggle,
         D::Bool(true),
         &["mcp", "ai", "agent", "claude", "bridge", "loopback"],
+    )),
+    // ---- Trust › Project Trust ----
+    implemented(meta(
+        P::RequireProjectTrust,
+        "require_project_trust",
+        "Require Project Trust",
+        "Require folders to be trusted before the AI Co-Editor or MCP bridge can edit them.",
+        G::Trust,
+        C::Toggle,
+        D::Bool(false),
+        &[
+            "trust",
+            "security",
+            "permission",
+            "folder",
+            "allowlist",
+            "ai",
+            "mcp",
+            "protect",
+        ],
     )),
 ];
 

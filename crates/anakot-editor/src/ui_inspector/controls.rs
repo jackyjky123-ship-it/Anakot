@@ -246,14 +246,14 @@ pub(crate) fn draw_scrubbable_pill(
 
     ui.push_rounded_rect(
         rect,
-        if dragging || hov { BG_INPUT_HOVER } else { BG_INPUT },
-        RADIUS_CONTROL - 1.0,
+        if dragging || hov { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_input },
+        theme::active_theme().radius_control - 1.0,
         if dragging {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else if hov {
-            BORDER
+            theme::active_theme().border
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -264,18 +264,18 @@ pub(crate) fn draw_scrubbable_pill(
         let dcx = rect.x + 14.0;
         let dcy = rect.y + rect.h * 0.5;
         let dr = 7.0;
-        ui.push_circle(dcx, dcy, dr, [0.0; 4], TEXT_SECONDARY, 1.25);
+        ui.push_circle(dcx, dcy, dr, [0.0; 4], theme::active_theme().text_secondary, 1.25);
         let rad = (angle - 90.0).to_radians();
         let tip = [dcx + rad.cos() * (dr - 2.0), dcy + rad.sin() * (dr - 2.0)];
-        ui.push_line([dcx, dcy], tip, 1.4, if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY });
-        ui.push_circle(dcx, dcy, 1.4, ACCENT_MAUVE, [0.0; 4], 0.0);
+        ui.push_line([dcx, dcy], tip, 1.4, if dragging { theme::active_theme().accent_hover } else { theme::active_theme().text_primary });
+        ui.push_circle(dcx, dcy, 1.4, theme::active_theme().accent, [0.0; 4], 0.0);
         content_x = rect.x + 26.0;
     } else if !axis_prefix.is_empty() {
         text.draw_label(
             ui,
             UiRect::new(rect.x + 7.0, rect.y, 12.0, rect.h),
             axis_prefix,
-            TextStyle::ui_bold(10.5, TEXT_MUTED),
+            TextStyle::ui_bold(10.5, theme::active_theme().text_muted),
         );
         content_x = rect.x + 19.0;
     }
@@ -284,7 +284,7 @@ pub(crate) fn draw_scrubbable_pill(
         ui,
         UiRect::new(content_x, rect.y, (rect.x + rect.w - content_x - 7.0).max(16.0), rect.h),
         formatted_val,
-        TextStyle::mono(11.0, if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY })
+        TextStyle::mono(11.0, if dragging { theme::active_theme().accent_hover } else { theme::active_theme().text_primary })
             .with_align(TextAlign::Right),
     );
 
@@ -347,9 +347,9 @@ pub(crate) fn draw_right_clock_and_expr(
     hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
     let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if track_active {
-        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 5.0, ACCENT_MAUVE, 1.2);
+        ui.push_rounded_rect(sw_r, theme::active_theme().accent_soft, 5.0, theme::active_theme().accent, 1.2);
     } else if sw_hov {
-        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 5.0, BORDER, 1.0);
+        ui.push_rounded_rect(sw_r, theme::active_theme().bg_input_hover, 5.0, theme::active_theme().border, 1.0);
     }
     draw_icon(
         ui,
@@ -357,11 +357,11 @@ pub(crate) fn draw_right_clock_and_expr(
         Icon::Stopwatch,
         UiRect::new(sw_r.x + 3.0, sw_r.y + 3.0, 16.0, 16.0),
         if track_active {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if sw_hov {
             theme::hex(0xffffff)
         } else {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         },
     );
     if sw_hov && input.mouse_pressed {
@@ -426,9 +426,9 @@ pub(crate) fn draw_right_clock_and_expr(
     if ex_open || ex_hov {
         ui.push_rounded_rect(
             ex_r,
-            if ex_open { BG_ACTIVE_CONTROL } else { BG_INPUT_HOVER },
+            if ex_open { theme::active_theme().bg_active_control } else { theme::active_theme().bg_input_hover },
             5.0,
-            if ex_open { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            if ex_open { theme::active_theme().accent } else { theme::active_theme().border_subtle },
             1.0,
         );
     }
@@ -438,11 +438,11 @@ pub(crate) fn draw_right_clock_and_expr(
         Icon::CodeBrackets,
         UiRect::new(ex_r.x + 4.0, ex_r.y + 4.0, 14.0, 14.0),
         if ex_open {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if ex_hov {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         } else {
-            TEXT_SECONDARY
+            theme::active_theme().text_secondary
         },
     );
     if ex_hov && input.mouse_pressed && !state.expanded_kf_props.remove(path) {
@@ -467,14 +467,14 @@ pub(crate) fn draw_toggle_switch(
     let track_r = rect.h * 0.5;
     let fill = if checked {
         if hov {
-            theme::hex(0x4b93ff)
+            theme::active_theme().accent_hover
         } else {
-            theme::hex(0x3b82f6)
+            theme::active_theme().accent
         }
     } else if hov {
-        theme::hex(0x4e5163)
+        theme::active_theme().bg_input_hover
     } else {
-        theme::hex(0x3e4050)
+        theme::active_theme().bg_input
     };
     ui.push_rounded_rect(rect, fill, track_r, [0.0; 4], 0.0);
     let thumb_r = (rect.h * 0.5 - 2.5).max(4.0);
@@ -484,7 +484,18 @@ pub(crate) fn draw_toggle_switch(
         rect.x + thumb_r + 2.5
     };
     let thumb_y = rect.y + rect.h * 0.5;
-    ui.push_circle(thumb_x, thumb_y, thumb_r, theme::hex(0xf4f5f8), [0.0; 4], 0.0);
+    ui.push_circle(
+        thumb_x,
+        thumb_y,
+        thumb_r,
+        if checked {
+            theme::active_theme().text_on_accent
+        } else {
+            theme::hex(0xf4f5f8)
+        },
+        [0.0; 4],
+        0.0,
+    );
     hov && input.mouse_pressed
 }
 
@@ -506,23 +517,23 @@ pub(crate) fn draw_dropdown_pill(
     let hov = in_scroll && rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
     ui.push_rounded_rect(
         rect,
-        if hov || open { BG_INPUT_HOVER } else { BG_INPUT },
-        RADIUS_CONTROL - 1.0,
-        if open { ACCENT_MAUVE } else { BORDER_SUBTLE },
+        if hov || open { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_input },
+        theme::active_theme().radius_control - 1.0,
+        if open { theme::active_theme().accent } else { theme::active_theme().border_subtle },
         1.0,
     );
     text.draw_label(
         ui,
         UiRect::new(rect.x + 10.0, rect.y, (rect.w - 26.0).max(16.0), rect.h),
         label,
-        TextStyle::ui(11.5, TEXT_PRIMARY),
+        TextStyle::ui(11.5, theme::active_theme().text_primary),
     );
     draw_icon(
         ui,
         text,
         Icon::ChevronDown,
         UiRect::new(rect.x + rect.w - 19.0, rect.y + (rect.h - 12.0) * 0.5, 12.0, 12.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     hov && input.mouse_pressed
 }
@@ -550,9 +561,9 @@ pub(crate) fn draw_single_stopwatch(
     hits.register(format!("inspector:stopwatch:{path}"), sw_r, 7);
     let sw_hov = in_scroll && sw_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if track_active {
-        ui.push_rounded_rect(sw_r, ACCENT_SOFT, 5.0, ACCENT_MAUVE, 1.2);
+        ui.push_rounded_rect(sw_r, theme::active_theme().accent_soft, 5.0, theme::active_theme().accent, 1.2);
     } else if sw_hov {
-        ui.push_rounded_rect(sw_r, BG_INPUT_HOVER, 5.0, BORDER, 1.0);
+        ui.push_rounded_rect(sw_r, theme::active_theme().bg_input_hover, 5.0, theme::active_theme().border, 1.0);
     }
     draw_icon(
         ui,
@@ -560,11 +571,11 @@ pub(crate) fn draw_single_stopwatch(
         Icon::Stopwatch,
         UiRect::new(sw_r.x + 3.0, sw_r.y + 3.0, 16.0, 16.0),
         if track_active {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if sw_hov {
             theme::hex(0xffffff)
         } else {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         },
     );
     if sw_hov && input.mouse_pressed {
@@ -612,7 +623,7 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
     let in_scroll = scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
 
     let bar = UiRect::new(x, y, w, 20.0);
-    ui.push_rounded_rect(bar, theme::hex(0x141420), 5.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(bar, theme::active_theme().bg_canvas, 5.0, theme::active_theme().border_subtle, 1.0);
 
     let info = if kfs.is_empty() {
         "No keyframes yet — click ⏱".to_string()
@@ -623,7 +634,7 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
         ui,
         UiRect::new(bar.x + 8.0, bar.y, (bar.w - 64.0).max(40.0), bar.h),
         &info,
-        TextStyle::mono(9.5, TEXT_MUTED),
+        TextStyle::mono(9.5, theme::active_theme().text_muted),
     );
 
     let mut cx = bar.x + bar.w - 50.0;
@@ -637,9 +648,9 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
         Icon::ChevronLeft,
         UiRect::new(prev_r.x + 2.0, prev_r.y + 3.0, 10.0, 10.0),
         if prev_t.is_some() {
-            if prev_hov { ACCENT_LAVENDER } else { TEXT_PRIMARY }
+            if prev_hov { theme::active_theme().accent_hover } else { theme::active_theme().text_primary }
         } else {
-            theme::with_alpha(TEXT_MUTED, 0.35)
+            theme::with_alpha(theme::active_theme().text_muted, 0.35)
         },
     );
     if prev_hov && input.mouse_pressed {
@@ -688,9 +699,9 @@ pub(crate) fn draw_inline_keyframe_nav_bar(
         Icon::ChevronRight,
         UiRect::new(next_r.x + 2.0, next_r.y + 3.0, 10.0, 10.0),
         if next_t.is_some() {
-            if next_hov { ACCENT_LAVENDER } else { TEXT_PRIMARY }
+            if next_hov { theme::active_theme().accent_hover } else { theme::active_theme().text_primary }
         } else {
-            theme::with_alpha(TEXT_MUTED, 0.35)
+            theme::with_alpha(theme::active_theme().text_muted, 0.35)
         },
     );
     if next_hov && input.mouse_pressed {
@@ -732,15 +743,15 @@ pub(super) fn draw_keyframeable_clip_slider(
         ui,
         UiRect::new(x, y, (w - val_w - right_ctrl_w - 8.0).max(32.0), 22.0),
         label,
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let val_pill = UiRect::new(x + w - right_ctrl_w - val_w - 4.0, y + 1.0, val_w, 20.0);
-    ui.push_rounded_rect(val_pill, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(val_pill, theme::active_theme().bg_input, 5.0, theme::active_theme().border_subtle, 1.0);
     text.draw_label(
         ui,
         UiRect::new(val_pill.x + 4.0, val_pill.y, val_pill.w - 8.0, val_pill.h),
         formatted,
-        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     if let Some(path) = kf_path {
         draw_right_clock_and_expr(
@@ -1172,16 +1183,16 @@ pub(super) fn draw_keyframe_diamond_btn<F: FnOnce()>(
     let hov = rect.contains(input.mouse_pos[0], input.mouse_pos[1])
         && scroll_view.contains(input.mouse_pos[0], input.mouse_pos[1]);
     let col = if active {
-        ACCENT_LAVENDER
+        theme::active_theme().accent_hover
     } else if hov {
-        TEXT_PRIMARY
+        theme::active_theme().text_primary
     } else {
-        TEXT_MUTED
+        theme::active_theme().text_muted
     };
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
     if active {
-        ui.push_circle(cx, cy, 3.2, ACCENT_MAUVE, [0.0; 4], 0.0);
+        ui.push_circle(cx, cy, 3.2, theme::active_theme().accent, [0.0; 4], 0.0);
     }
     let ic = rect.w.min(rect.h).clamp(11.0, 14.0);
     draw_icon(

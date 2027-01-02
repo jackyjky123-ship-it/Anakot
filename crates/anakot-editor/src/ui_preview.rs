@@ -12,11 +12,7 @@ use anakot_core::{
     EvaluatedPrimitiveKind, TextAlign as CoreTextAlign, TextValign as CoreTextValign, TimelineTool,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, BG_ACTIVE_CONTROL, BG_CANVAS, BG_ELEVATED,
-    BG_INPUT, BG_WINDOW, BORDER, BORDER_SUBTLE, RADIUS_CONTROL, STATUS_OK, STATUS_WARN,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon_button, draw_slider, ButtonTone, HitMap, Icon, InputState, StudioLayout, TextAlign,
     TextRenderer, TextStyle,
@@ -33,7 +29,7 @@ pub fn render_preview_chrome(
     input: &mut InputState,
 ) {
     // Canvas backdrop
-    ui.push_rect(layout.center_zone, BG_CANVAS);
+    ui.push_rect(layout.center_zone, theme::active_theme().bg_canvas);
 
     // Slim left Preview Tool Rail
     if layout.preview_rail.w >= 24.0 {
@@ -145,17 +141,23 @@ pub fn render_preview_chrome(
 
     // Subtle elevation & crisp rim around the 16:9 stage viewport
     let stage = layout.preview_stage;
-    ui.push_shadow(stage, 8.0, 14.0, theme::hex_alpha(0x000000, 0.55));
+    let th = theme::active_theme();
+    let shadow_spread = state.preview_shadow_size_px();
+    if shadow_spread > 0.5 {
+        ui.push_shadow(stage, 8.0, shadow_spread, th.shadow_popover);
+    }
     ui.push_rounded_rect(
         UiRect::new(stage.x - 1.0, stage.y - 1.0, stage.w + 2.0, stage.h + 2.0),
-        theme::hex(0x11111b),
+        th.bg_canvas,
         9.0,
-        BORDER_SUBTLE,
-        1.0,
+        th.border_subtle,
+        th.border_width,
     );
 
-    // Sleek minimalist Transport Bar underneath
-    render_transport_bar(state, layout.transport_bar, ui, text, hits, input);
+    // Sleek minimalist Transport Bar underneath (hidden when preview_controls_visible is off)
+    if layout.transport_bar.h >= 12.0 {
+        render_transport_bar(state, layout.transport_bar, ui, text, hits, input);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,12 +170,12 @@ fn render_tool_rail(
     hits: &mut HitMap,
     input: &InputState,
 ) {
-    ui.push_rect(rail, BG_WINDOW);
+    ui.push_rect(rail, theme::active_theme().bg_window);
     ui.push_line(
         [rail.x + 0.5, rail.y],
         [rail.x + 0.5, rail.y + rail.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     // Adaptive sizing guarantees all 8 tools fit cleanly with ZERO clipping even at 960×600!
@@ -242,7 +244,7 @@ fn render_tool_rail(
         [rail.x + 8.0, y],
         [rail.x + rail.w - 8.0, y],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
     y += 3.0;
 
@@ -337,7 +339,7 @@ fn render_tool_rail(
         [rail.x + 8.0, y],
         [rail.x + rail.w - 8.0, y],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
     y += 3.0;
 
@@ -420,7 +422,7 @@ fn render_tool_rail(
 
     // Crisp hover tooltip pill drawn on `overlay` right next to the tool rail
     if let Some((anchor, label)) = hovered_tooltip {
-        let style = TextStyle::ui(11.0, TEXT_PRIMARY);
+        let style = TextStyle::ui(11.0, theme::active_theme().text_primary);
         let (tw, _) = text.measure_line(label, style);
         let tip_w = (tw + 16.0).clamp(90.0, 220.0);
         let tip_h = 22.0;
@@ -428,7 +430,7 @@ fn render_tool_rail(
             .clamp(rail.y + 4.0, rail.y + rail.h - tip_h - 4.0);
         let tip_r = UiRect::new((rail.x - tip_w - 6.0).max(0.0), tip_y, tip_w, tip_h);
         overlay.push_shadow(tip_r, 6.0, 8.0, theme::hex_alpha(0x000000, 0.55));
-        overlay.push_rounded_rect(tip_r, BG_ELEVATED, 6.0, BORDER, 1.0);
+        overlay.push_rounded_rect(tip_r, theme::active_theme().bg_elevated, 6.0, theme::active_theme().border, 1.0);
         text.draw_label(
             overlay,
             UiRect::new(tip_r.x + 8.0, tip_r.y, tip_r.w - 16.0, tip_r.h),
@@ -447,12 +449,12 @@ fn render_preview_rail(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    ui.push_rect(rail, BG_WINDOW);
+    ui.push_rect(rail, theme::active_theme().bg_window);
     ui.push_line(
         [rail.x + rail.w - 0.5, rail.y],
         [rail.x + rail.w - 0.5, rail.y + rail.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let cx = rail.x + rail.w * 0.5;
@@ -463,9 +465,9 @@ fn render_preview_rail(
     // 1. Live readiness check icon (or mauve AI indicator)
     let status_r = UiRect::new(bx, y, btn_w, 24.0);
     let icon_col = if state.chat.is_working() {
-        ACCENT_LAVENDER
+        theme::active_theme().accent_hover
     } else {
-        STATUS_OK
+        theme::active_theme().status_ok
     };
     anakot_ui::draw_icon(
         ui,
@@ -486,7 +488,7 @@ fn render_preview_rail(
         ui,
         fps_r,
         &format!("{}", state.live_fps.round() as i32),
-        TextStyle::mono(11.5, TEXT_SECONDARY).with_align(TextAlign::Center),
+        TextStyle::mono(11.5, theme::active_theme().text_secondary).with_align(TextAlign::Center),
     );
     y += 28.0;
 
@@ -498,20 +500,20 @@ fn render_preview_rail(
     let (speed_bg, speed_border, speed_bw, speed_fg) = if non_normal {
         (
             if speed_hov {
-                theme::hex(0x62657c)
+                theme::active_theme().accent_outline_fill_hover
             } else {
-                BG_ACTIVE_CONTROL
+                theme::active_theme().accent_outline_fill
             },
-            theme::hex(0x6c7086),
+            theme::active_theme().accent_outline_border,
             1.0,
-            TEXT_PRIMARY,
+            theme::active_theme().text_primary,
         )
     } else if speed_hov {
-        (BG_INPUT, BORDER, 1.0, TEXT_PRIMARY)
+        (theme::active_theme().bg_input, theme::active_theme().border, 1.0, theme::active_theme().text_primary)
     } else {
-        ([0.0; 4], [0.0; 4], 0.0, TEXT_SECONDARY)
+        ([0.0; 4], [0.0; 4], 0.0, theme::active_theme().text_secondary)
     };
-    ui.push_rounded_rect(speed_r, speed_bg, RADIUS_CONTROL, speed_border, speed_bw);
+    ui.push_rounded_rect(speed_r, speed_bg, theme::active_theme().radius_control, speed_border, speed_bw);
     let speed_label = if (state.playback_speed - 0.5).abs() < 0.05 {
         "x0.5"
     } else if (state.playback_speed - 2.0).abs() < 0.05 {
@@ -594,27 +596,27 @@ fn render_preview_rail(
     let (fill, border, fg) = if state.follow_ai {
         (
             if follow_hov {
-                theme::hex(0x62657c)
+                theme::active_theme().accent_outline_fill_hover
             } else {
-                BG_ACTIVE_CONTROL
+                theme::active_theme().accent_outline_fill
             },
-            theme::hex(0x6c7086),
-            TEXT_PRIMARY,
+            theme::active_theme().accent_outline_border,
+            theme::active_theme().text_primary,
         )
     } else if state.follow_ai_paused_by_user {
         (
-            if follow_hov { BG_INPUT } else { BG_ELEVATED },
-            STATUS_WARN,
-            STATUS_WARN,
+            if follow_hov { theme::active_theme().bg_input } else { theme::active_theme().bg_elevated },
+            theme::active_theme().status_warn,
+            theme::active_theme().status_warn,
         )
     } else {
         (
-            if follow_hov { BG_INPUT } else { [0.0; 4] },
-            BORDER_SUBTLE,
-            TEXT_MUTED,
+            if follow_hov { theme::active_theme().bg_input } else { [0.0; 4] },
+            theme::active_theme().border_subtle,
+            theme::active_theme().text_muted,
         )
     };
-    ui.push_rounded_rect(follow_r, fill, RADIUS_CONTROL, border, 1.0);
+    ui.push_rounded_rect(follow_r, fill, theme::active_theme().radius_control, border, 1.0);
     anakot_ui::draw_icon(
         ui,
         text,
@@ -728,7 +730,7 @@ fn compute_text_clip_stage_layout(
         .as_deref()
         .is_some_and(|f| f.eq_ignore_ascii_case("monospace"));
     let is_bold = txt.bold.unwrap_or(true);
-    let mut fg = parse_hex_rgba(&txt.color, TEXT_PRIMARY);
+    let mut fg = parse_hex_rgba(&txt.color, theme::active_theme().text_primary);
     fg[3] *= clip_op;
 
     let y_frac = match txt.valign {
@@ -1177,7 +1179,7 @@ fn render_stage_selection_overlay(
             clamped,
             theme::hex_alpha(0xcba6f7, 0.16),
             2.0,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
             1.5,
         );
         // Corner brackets
@@ -1196,7 +1198,7 @@ fn render_stage_selection_overlay(
             ([x1, y1], [x1 - arm, y1]),
             ([x1, y1], [x1, y1 - arm]),
         ] {
-            overlay.push_line(a, b, 2.0, ACCENT_LAVENDER);
+            overlay.push_line(a, b, 2.0, theme::active_theme().accent_hover);
         }
     }
 
@@ -1207,7 +1209,7 @@ fn render_stage_selection_overlay(
                 r,
                 theme::hex_alpha(0xcba6f7, 0.06),
                 2.0,
-                theme::with_alpha(ACCENT_LAVENDER, 0.85),
+                theme::with_alpha(theme::active_theme().accent_hover, 0.85),
                 1.25,
             );
             let arm = 9.0_f32.min(r.w * 0.35).min(r.h * 0.35);
@@ -1225,10 +1227,10 @@ fn render_stage_selection_overlay(
                 ([x1, y1], [x1 - arm, y1]),
                 ([x1, y1], [x1, y1 - arm]),
             ] {
-                overlay.push_line(a, b, 2.0, ACCENT_LAVENDER);
+                overlay.push_line(a, b, 2.0, theme::active_theme().accent_hover);
             }
             let label = format!("{} · {}", sel.kind_label, sel.name);
-            let style = TextStyle::ui_bold(10.5, TEXT_PRIMARY);
+            let style = TextStyle::ui_bold(10.5, theme::active_theme().text_primary);
             let (tw, _) = text.measure_line(&label, style);
             let pill_w = (tw + 16.0).clamp(60.0, (stage.w - 12.0).max(60.0));
             let pill_h = 20.0;
@@ -1239,7 +1241,7 @@ fn render_stage_selection_overlay(
             };
             let pill_x = r.x.clamp(stage.x + 4.0, (stage.x + stage.w - pill_w - 4.0).max(stage.x + 4.0));
             let pill_r = UiRect::new(pill_x, pill_y, pill_w, pill_h);
-            overlay.push_rounded_rect(pill_r, BG_ELEVATED, 5.0, ACCENT_MAUVE, 1.0);
+            overlay.push_rounded_rect(pill_r, theme::active_theme().bg_elevated, 5.0, theme::active_theme().accent, 1.0);
             text.draw_label(
                 overlay,
                 UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
@@ -1249,11 +1251,17 @@ fn render_stage_selection_overlay(
         }
     } else if state.select_object_mode && state.stage_selection_rect.is_none() {
         let hint = "Select Object — drag over an object on the stage";
-        let style = TextStyle::ui(11.0, TEXT_PRIMARY);
+        let style = TextStyle::ui(11.0, theme::active_theme().text_primary);
         let (tw, _) = text.measure_line(hint, style);
         let w = (tw + 20.0).min(stage.w - 16.0);
         let pill_r = UiRect::new(stage.x + (stage.w - w) * 0.5, stage.y + 10.0, w, 24.0);
-        overlay.push_rounded_rect(pill_r, theme::hex_alpha(0x181825, 0.88), 12.0, ACCENT_MAUVE, 1.0);
+        overlay.push_rounded_rect(
+            pill_r,
+            theme::with_alpha(theme::active_theme().bg_window, 0.90),
+            12.0,
+            theme::active_theme().accent,
+            1.0,
+        );
         text.draw_label(
             overlay,
             UiRect::new(pill_r.x + 8.0, pill_r.y, pill_r.w - 16.0, pill_r.h),
@@ -1271,8 +1279,8 @@ fn render_transport_bar(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    ui.push_rect(bar, BG_WINDOW);
-    ui.push_line([bar.x, bar.y + 0.5], [bar.x + bar.w, bar.y + 0.5], 1.0, BORDER_SUBTLE);
+    ui.push_rect(bar, theme::active_theme().bg_window);
+    ui.push_line([bar.x, bar.y + 0.5], [bar.x + bar.w, bar.y + 0.5], 1.0, theme::active_theme().border_subtle);
 
     let compact = bar.w < 420.0;
     let btn_s = if compact { 24.0 } else { 28.0 };
@@ -1372,7 +1380,7 @@ fn render_transport_bar(
             state.format_timecode(state.total_duration_sec())
         )
     };
-    let tc_style = TextStyle::mono(if compact { 11.0 } else { 12.0 }, TEXT_PRIMARY)
+    let tc_style = TextStyle::mono(if compact { 11.0 } else { 12.0 }, theme::active_theme().text_primary)
         .with_align(TextAlign::Right);
     let (measured_tc_w, _) = text.measure_line(&tc_text, tc_style);
     let tc_w = (measured_tc_w + 8.0).min((fs_r.x - lx - 12.0).max(60.0));
@@ -1537,7 +1545,7 @@ pub fn render_preview_stage_overlay(
                 hr,
                 [0.0; 4],
                 4.0,
-                theme::with_alpha(ACCENT_LAVENDER, 0.85),
+                theme::with_alpha(theme::active_theme().accent_hover, 0.85),
                 1.25,
             );
             for (cx, cy) in [
@@ -1546,11 +1554,11 @@ pub fn render_preview_stage_overlay(
                 (hr.x, hr.y + hr.h),
                 (hr.x + hr.w, hr.y + hr.h),
             ] {
-                overlay.push_circle(cx, cy, 3.5, ACCENT_LAVENDER, theme::hex(0x11111b), 1.0);
+                overlay.push_circle(cx, cy, 3.5, theme::active_theme().accent_hover, theme::hex(0x11111b), 1.0);
             }
             if matches!(state.active_drag, Some(ActiveDrag::MoveStageClip { .. })) {
                 let badge_txt = format!("X: {px:.0} px · Y: {py:.0} px");
-                let bstyle = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+                let bstyle = TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Center);
                 let (tw, _) = text.measure_line(&badge_txt, bstyle);
                 let bw = (tw + 14.0).clamp(96.0, (stage.w - 16.0).max(96.0));
                 let by = if hr.y - 24.0 >= stage.y + 4.0 {
@@ -1565,7 +1573,7 @@ pub fn render_preview_stage_overlay(
                     br,
                     theme::hex_alpha(0x11111b, 0.92),
                     5.0,
-                    ACCENT_MAUVE,
+                    theme::active_theme().accent,
                     1.0,
                 );
                 text.draw_label(overlay, br, &badge_txt, bstyle);
@@ -1583,7 +1591,7 @@ pub fn render_preview_stage_overlay(
                 overlay,
                 stage,
                 "Decoding video frame…",
-                TextStyle::ui(12.5, TEXT_MUTED).with_align(TextAlign::Center),
+                TextStyle::ui(12.5, theme::active_theme().text_muted).with_align(TextAlign::Center),
             );
         }
         Some(StageMediaStatus::Error(err)) => {
@@ -1599,7 +1607,7 @@ pub fn render_preview_stage_overlay(
                 overlay,
                 UiRect::new(stage.x + 12.0, stage.y, (stage.w - 24.0).max(40.0), stage.h),
                 &format!("Preview unavailable: {short}"),
-                TextStyle::ui(12.0, TEXT_MUTED).with_align(TextAlign::Center),
+                TextStyle::ui(12.0, theme::active_theme().text_muted).with_align(TextAlign::Center),
             );
         }
         None => {}
@@ -1611,7 +1619,7 @@ pub fn render_preview_stage_overlay(
             overlay,
             stage,
             "No active video clip at playhead",
-            TextStyle::ui(13.0, TEXT_MUTED).with_align(TextAlign::Center),
+            TextStyle::ui(13.0, theme::active_theme().text_muted).with_align(TextAlign::Center),
         );
     }
 
@@ -1653,21 +1661,21 @@ pub fn render_preview_stage_overlay(
     // Floating Follow-AI status / toast badge at top-center of stage
     if let Some((msg, alpha_rem)) = &state.toast {
         let a = (*alpha_rem).clamp(0.0, 1.0);
-        let (tw, _) = text.measure_line(msg, TextStyle::ui(11.5, TEXT_PRIMARY));
+        let (tw, _) = text.measure_line(msg, TextStyle::ui(11.5, theme::active_theme().text_primary));
         let pill_w = (tw + 26.0).clamp(110.0, stage.w - 24.0);
         let pill_r = UiRect::new(stage.x + (stage.w - pill_w) * 0.5, stage.y + 10.0, pill_w, 26.0);
         overlay.push_rounded_rect(
             pill_r,
-            theme::with_alpha(BG_ELEVATED, 0.94 * a),
+            theme::with_alpha(theme::active_theme().bg_elevated, 0.94 * a),
             13.0,
-            theme::with_alpha(ACCENT_MAUVE, 0.85 * a),
+            theme::with_alpha(theme::active_theme().accent, 0.85 * a),
             1.0,
         );
         text.draw_label(
             overlay,
             UiRect::new(pill_r.x + 10.0, pill_r.y, pill_r.w - 20.0, pill_r.h),
             msg,
-            TextStyle::ui(11.5, theme::with_alpha(TEXT_PRIMARY, a)).with_align(TextAlign::Center),
+            TextStyle::ui(11.5, theme::with_alpha(theme::active_theme().text_primary, a)).with_align(TextAlign::Center),
         );
     }
 
@@ -1734,12 +1742,12 @@ fn handle_stage_ruler_measure(
         overlay.push_line([stage.x + ruler_w, my], [stage.x + stage.w, my], 1.0, hair);
 
         // Bright tick indicators on top & left rulers
-        overlay.push_line([mx, stage.y], [mx, stage.y + ruler_h], 1.5, ACCENT_LAVENDER);
-        overlay.push_line([stage.x, my], [stage.x + ruler_w, my], 1.5, ACCENT_LAVENDER);
+        overlay.push_line([mx, stage.y], [mx, stage.y + ruler_h], 1.5, theme::active_theme().accent_hover);
+        overlay.push_line([stage.x, my], [stage.x + ruler_w, my], 1.5, theme::active_theme().accent_hover);
 
         // Live coordinate badge in top-right corner of stage
         let coord_txt = format!("X: {px_x} px  ·  Y: {px_y} px");
-        let style = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+        let style = TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Center);
         let (tw, _) = text.measure_line(&coord_txt, style);
         let bw = (tw + 14.0).min((stage.w - ruler_w - 16.0).max(80.0));
         let badge = UiRect::new(stage.x + stage.w - bw - 8.0, stage.y + ruler_h + 8.0, bw, 20.0);
@@ -1828,7 +1836,7 @@ fn render_stage_ruler_overlay(
                     overlay,
                     UiRect::new(sx + 2.0, stage.y + 1.0, 38.0, 12.0),
                     &format!("{}", vx.round() as i32),
-                    TextStyle::mono(8.5, TEXT_SECONDARY),
+                    TextStyle::mono(8.5, theme::active_theme().text_secondary),
                 );
             }
         }
@@ -1851,7 +1859,7 @@ fn render_stage_ruler_overlay(
                     overlay,
                     UiRect::new(stage.x + 2.0, sy + 1.0, ruler_w - 8.0, 11.0),
                     &format!("{}", vy.round() as i32),
-                    TextStyle::mono(8.0, TEXT_SECONDARY).with_align(TextAlign::Right),
+                    TextStyle::mono(8.0, theme::active_theme().text_secondary).with_align(TextAlign::Right),
                 );
             }
         }
@@ -1880,14 +1888,14 @@ fn render_stage_ruler_overlay(
             // Primary bright measurement vector
             overlay.push_line(p0, p1, 2.0, theme::ACCENT_SKY);
             overlay.push_circle(p0[0], p0[1], 4.0, theme::ACCENT_SKY, theme::hex(0x11111b), 1.0);
-            overlay.push_circle(p1[0], p1[1], 4.0, ACCENT_LAVENDER, theme::hex(0x11111b), 1.0);
+            overlay.push_circle(p1[0], p1[1], 4.0, theme::active_theme().accent_hover, theme::hex(0x11111b), 1.0);
 
             // Midpoint pill readout
             let readout = format!(
                 "{:.0} px  (ΔX {:.0}, ΔY {:.0}, {:.1}°)",
                 dist_px, dx_px, dy_px, angle_deg
             );
-            let style = TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Center);
+            let style = TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Center);
             let (tw, _) = text.measure_line(&readout, style);
             let pw = (tw + 14.0).clamp(110.0, (stage.w - 20.0).max(110.0));
             let ph = 20.0;

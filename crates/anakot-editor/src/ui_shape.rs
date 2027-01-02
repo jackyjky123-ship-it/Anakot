@@ -16,10 +16,7 @@ use anakot_core::{
     toggle_property_keyframe, toggle_step_keyframe, Clip, ColorRgba, EasingType,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    ACCENT_LAVENDER, ACCENT_MAUVE, BG_CARD, BORDER, BORDER_SUBTLE, RADIUS_CONTROL, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_slider, draw_text_button, ButtonTone, HitMap, Icon,
     InputState, TextAlign, TextRenderer, TextStyle,
@@ -141,14 +138,14 @@ fn draw_shape_slider_row(
         ui,
         UiRect::new(x, y, (w - val_w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let formatted = format!("{value:.decimals$}{suffix}");
     text.draw_label(
         ui,
         UiRect::new(x + w - val_w - kf_w - 4.0, y, val_w, 16.0),
         &formatted,
-        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     let kf_clicked = draw_kf_btn(
         ui,
@@ -196,13 +193,13 @@ fn draw_shape_color_row(
         ui,
         UiRect::new(x, y, (w - preview_w - kf_w - 10.0).max(40.0), 18.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     ui.push_rounded_rect(
         UiRect::new(x + w - kf_w - preview_w - 6.0, y + 1.0, preview_w, 16.0),
         color,
         4.0,
-        BORDER,
+        theme::active_theme().border,
         1.0,
     );
     let kf_clicked = draw_kf_btn(
@@ -231,7 +228,7 @@ fn draw_shape_color_row(
             r,
             sw,
             3.5,
-            if selected { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border_subtle },
             if selected { 1.8 } else { 1.0 },
         );
         if in_scroll && r.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
@@ -260,7 +257,7 @@ fn draw_toggle_row(
         ui,
         UiRect::new(x, y, (w - btn_w - 6.0).max(40.0), 22.0),
         label,
-        TextStyle::ui_bold(10.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_primary),
     );
     let resp = draw_text_button(
         ui,
@@ -316,9 +313,9 @@ pub fn render_shape_inspector_cards(
     let card1_top = y;
     ui.push_rounded_rect(
         UiRect::new(x, card1_top, w, 30.0),
-        BG_CARD,
-        RADIUS_CONTROL,
-        BORDER_SUBTLE,
+        theme::active_theme().bg_card,
+        theme::active_theme().radius_control,
+        theme::active_theme().border_subtle,
         1.0,
     );
     draw_icon(
@@ -326,13 +323,13 @@ pub fn render_shape_inspector_cards(
         text,
         Icon::Shapes,
         UiRect::new(ix, card1_top + 8.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, card1_top, (iw - 50.0).max(40.0), 30.0),
         &format!("Shape · {}", active_kind.label()),
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     let reset_geom = draw_icon_button(
         ui,
@@ -356,7 +353,7 @@ pub fn render_shape_inspector_cards(
         ui,
         UiRect::new(ix, y, (iw - kf_w - 6.0).max(40.0), 16.0),
         "Primitive",
-        TextStyle::ui(10.0, TEXT_MUTED),
+        TextStyle::ui(10.0, theme::active_theme().text_muted),
     );
     if draw_kf_btn(
         ui,
@@ -414,7 +411,7 @@ pub fn render_shape_inspector_cards(
     }
     let rows = ShapeKind::ALL.len().div_ceil(cols);
     y += rows as f32 * row_h + 6.0;
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Width & Height
@@ -517,7 +514,7 @@ pub fn render_shape_inspector_cards(
             ui,
             UiRect::new(ix, y, (iw - kf_w - 6.0).max(40.0), 16.0),
             "Rounding",
-            TextStyle::ui(10.5, TEXT_SECONDARY),
+            TextStyle::ui(10.5, theme::active_theme().text_secondary),
         );
         if draw_kf_btn(
             ui,
@@ -833,9 +830,9 @@ pub fn render_shape_inspector_cards(
     let card2_top = y;
     ui.push_rounded_rect(
         UiRect::new(x, card2_top, w, 30.0),
-        BG_CARD,
-        RADIUS_CONTROL,
-        BORDER_SUBTLE,
+        theme::active_theme().bg_card,
+        theme::active_theme().radius_control,
+        theme::active_theme().border_subtle,
         1.0,
     );
     draw_icon(
@@ -843,13 +840,13 @@ pub fn render_shape_inspector_cards(
         text,
         Icon::Palette,
         UiRect::new(ix, card2_top + 8.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, card2_top, (iw - 50.0).max(40.0), 30.0),
         "Appearance",
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     let reset_app = draw_icon_button(
         ui,
@@ -918,7 +915,7 @@ pub fn render_shape_inspector_cards(
         }
     }
 
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Outline (Stroke) toggle + color + width
@@ -1013,7 +1010,7 @@ pub fn render_shape_inspector_cards(
         }
     }
 
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Drop Shadow toggle + color + distance + direction + width + blur

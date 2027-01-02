@@ -16,8 +16,9 @@ use anakot_media::import_media_files;
 use std::collections::HashSet;
 use std::path::Path;
 
-/// Standard duration (seconds) for quick-added Text, Shape, and Image layers.
-pub const DEFAULT_QUICK_ADD_DURATION_SEC: f64 = 4.0;
+/// Standard default duration (seconds) for quick-added Text, Shape, Paint, and Image layers.
+#[allow(dead_code)]
+pub const DEFAULT_QUICK_ADD_DURATION_SEC: f64 = 5.0;
 
 const OVERLAP_EPSILON: f64 = 1e-6;
 
@@ -588,17 +589,49 @@ pub fn default_quick_add_text_data() -> TextStripData {
     }
 }
 
+/// Default styling for newly created quick-add Text layers driven by user preferences.
+/// Caption tracks auto-enable `box_enabled` with `caption_background_color`; Video text
+/// tracks pre-seed `box_color` while keeping `box_enabled = false`.
+pub fn quick_add_text_data_for_state(state: &EditorState, track_kind: TrackKind) -> TextStripData {
+    TextStripData {
+        text: "New Text Layer".to_string(),
+        size: state.caption_font_size() as f64,
+        color: "#ffffff".to_string(),
+        align: TextAlign::Center,
+        valign: Some(TextValign::Middle),
+        wrap_width: None,
+        outline: Some(TextOutline {
+            width: 2.0,
+            color: "#11111b".to_string(),
+        }),
+        shadow: Some(TextShadow {
+            dx: 0.0,
+            dy: 3.0,
+            blur: 8.0,
+            color: "#000000".to_string(),
+        }),
+        font_family: Some(state.default_text_font_family().to_string()),
+        bold: Some(true),
+        italic: Some(false),
+        box_enabled: Some(track_kind == TrackKind::Caption),
+        box_color: Some(state.caption_background_color_hex()),
+        box_margin: None,
+        ..TextStripData::default()
+    }
+}
+
 /// Quick-add a new frame-grid-snapped Text clip on `track_id` at the current playhead.
 /// Uses strict Shrimply insertion rules: rejects occupied/locked tracks, clamps to next clip,
 /// creates exactly 1 undo entry on success.
 pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
+    let default_dur = state.default_visual_duration_sec();
     let mut next = state.manifest.clone();
     let prep = match prepare_track_add(
         &next,
         track_id,
         state.playhead_sec,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
         TrackAddAction::Text,
     ) {
         Ok(p) => p,
@@ -618,7 +651,7 @@ pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String>
         prep.duration,
     );
     clip.strip_type = Some(StripType::Text);
-    clip.text = Some(default_quick_add_text_data());
+    clip.text = Some(quick_add_text_data_for_state(state, prep.track_kind));
     clip.intro_transition = None;
     clip.outro_transition = None;
     clip.fade_in = None;
@@ -642,12 +675,13 @@ pub fn add_text_layer(state: &mut EditorState, track_id: &str) -> Option<String>
 /// at the current playhead using strict Shrimply insertion rules.
 pub fn add_shape_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
+    let default_dur = state.default_visual_duration_sec();
     let mut next = state.manifest.clone();
     let prep = match prepare_track_add(
         &next,
         track_id,
         state.playhead_sec,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
         TrackAddAction::Shape,
     ) {
         Ok(p) => p,
@@ -693,12 +727,13 @@ pub fn add_shape_layer(state: &mut EditorState, track_id: &str) -> Option<String
 /// at the current playhead using strict Shrimply insertion rules.
 pub fn add_paint_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
+    let default_dur = state.default_visual_duration_sec();
     let mut next = state.manifest.clone();
     let prep = match prepare_track_add(
         &next,
         track_id,
         state.playhead_sec,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
         TrackAddAction::Paint,
     ) {
         Ok(p) => p,
@@ -740,12 +775,13 @@ pub fn add_paint_layer(state: &mut EditorState, track_id: &str) -> Option<String
 #[allow(dead_code)]
 pub fn add_background_layer(state: &mut EditorState, track_id: &str) -> Option<String> {
     state.flush_pending_text_draft();
+    let default_dur = state.default_visual_duration_sec();
     let mut next = state.manifest.clone();
     let prep = match prepare_track_add(
         &next,
         track_id,
         state.playhead_sec,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
         TrackAddAction::Background,
     ) {
         Ok(p) => p,
@@ -827,13 +863,14 @@ pub fn complete_image_layer_import(
     meta: MediaMetadata,
 ) -> Option<String> {
     state.flush_pending_text_draft();
+    let default_dur = state.default_visual_duration_sec();
     let mut next = state.manifest.clone();
     let start = playhead_sec.max(0.0);
     let decision = match resolve_and_prepare_placement(
         &mut next,
         track_id,
         start,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
         PlacementLayerKind::Image,
     ) {
         Ok(d) => d,
@@ -850,7 +887,7 @@ pub fn complete_image_layer_import(
         TrackKind::Video,
         meta.file_name.clone(),
         start,
-        DEFAULT_QUICK_ADD_DURATION_SEC,
+        default_dur,
     );
     clip.strip_type = Some(StripType::Image);
     clip.source_path = Some(meta.relative_path.clone());
@@ -870,7 +907,7 @@ pub fn complete_image_layer_import(
         state.media_bin.push(MediaBinItem {
             name: meta.file_name.clone(),
             kind: TrackKind::Video,
-            duration: DEFAULT_QUICK_ADD_DURATION_SEC,
+            duration: default_dur,
             path: Some(meta.relative_path),
             motion_scene: None,
             folder_id: state.active_media_folder_id.clone(),
@@ -1239,13 +1276,14 @@ mod tests {
         state.playhead_sec = 5.0;
         let undo_before = state.history.undo_len();
 
-        // Add on Caption track -> kind == Caption, StripType::Text, 4s, no transition/fade, 1 undo.
+        // Add on Caption track -> kind == Caption, StripType::Text, 5s, caption box auto-enabled, no transition/fade, 1 undo.
         let id = add_text_layer(&mut state, "track-t1").expect("created caption text");
         assert_eq!(state.history.undo_len(), undo_before + 1);
         let clip = state.manifest.clips.iter().find(|c| c.id == id).unwrap();
         assert_eq!(clip.kind, TrackKind::Caption);
         assert_eq!(clip.strip_type, Some(StripType::Text));
-        assert!((clip.duration - 4.0).abs() < 1e-6);
+        assert!((clip.duration - 5.0).abs() < 1e-6);
+        assert_eq!(clip.text.as_ref().unwrap().box_enabled, Some(true));
         assert!(clip.intro_transition.is_none());
         assert!(clip.outro_transition.is_none());
         assert!(clip.fade_in.is_none());
@@ -1294,7 +1332,7 @@ mod tests {
         assert_eq!(bg_clip.strip_type, Some(StripType::Background));
         assert_eq!(bg_clip.background, Some(BackgroundStripData::default()));
         assert!((bg_clip.timeline_start - 10.0).abs() < 1e-6);
-        assert!((bg_clip.duration - 4.0).abs() < 1e-6);
+        assert!((bg_clip.duration - 5.0).abs() < 1e-6);
 
         // Add Paint at t=15.0s -> creates StripType::Paint!
         state.playhead_sec = 15.0;
@@ -1374,7 +1412,7 @@ mod tests {
         let clip = state.manifest.clips.iter().find(|c| c.id == img_id).unwrap();
         assert_eq!(clip.strip_type, Some(StripType::Image));
         assert!((clip.timeline_start - captured_playhead).abs() < 1e-6);
-        assert!((clip.duration - 4.0).abs() < 1e-6);
+        assert!((clip.duration - 5.0).abs() < 1e-6);
         assert!(clip.intro_transition.is_none());
         assert_eq!(state.selected_clip_ids, vec![img_id.clone()]);
         assert_eq!(state.clip_tab, InspectorClipTab::Effect);

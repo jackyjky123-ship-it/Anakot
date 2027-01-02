@@ -23,11 +23,7 @@ use anakot_core::{
     ClipTransform, ClipTransitions, StripType, TransitionPlacement, TransitionPreset,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_ACTIVE_CONTROL, BG_CARD, BG_ELEVATED,
-    BG_INPUT, BG_INPUT_HOVER, BORDER, BORDER_SUBTLE, RADIUS_CONTROL, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_slider, draw_text_button, draw_text_input, ButtonTone,
     HitMap, Icon, InputState, TextAlign, TextEditState, TextRenderer, TextStyle,
@@ -70,13 +66,13 @@ pub fn render_properties_header(
 
     let hdr_h = 30.0;
     let icon_r = UiRect::new(inner_x, top_y + 4.0, 22.0, 22.0);
-    ui.push_rounded_rect(icon_r, BG_ELEVATED, 6.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(icon_r, theme::active_theme().bg_elevated, 6.0, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         icon,
         UiRect::new(icon_r.x + 4.0, icon_r.y + 4.0, 14.0, 14.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
 
     let close_size = 20.0;
@@ -89,14 +85,14 @@ pub fn render_properties_header(
     hits.register("inspector:deselect", close_r, 6);
     let close_hov = close_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
     if close_hov {
-        ui.push_rounded_rect(close_r, BG_INPUT_HOVER, 5.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(close_r, theme::active_theme().bg_input_hover, 5.0, theme::active_theme().border_subtle, 1.0);
     }
     draw_icon(
         ui,
         text,
         Icon::Close,
         UiRect::new(close_r.x + 4.0, close_r.y + 4.0, 12.0, 12.0),
-        if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
+        if close_hov { theme::active_theme().text_primary } else { theme::active_theme().text_muted },
     );
     if close_hov && input.mouse_pressed {
         state.select_single_clip(None);
@@ -113,7 +109,7 @@ pub fn render_properties_header(
         ui,
         UiRect::new(name_x, top_y, name_w, hdr_h),
         &clip.name,
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
 
     if show_tag {
@@ -123,17 +119,17 @@ pub fn render_properties_header(
             tag_w,
             18.0,
         );
-        ui.push_rounded_rect(tag_r, BG_ELEVATED, 4.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(tag_r, theme::active_theme().bg_elevated, 4.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             tag_r,
             type_label,
-            TextStyle::ui(10.0, TEXT_MUTED).with_align(TextAlign::Center),
+            TextStyle::ui(10.0, theme::active_theme().text_muted).with_align(TextAlign::Center),
         );
     }
 
     let sep_y = top_y + hdr_h + 6.0;
-    ui.push_line([rect.x, sep_y], [rect.x + rect.w, sep_y], 1.0, BORDER_SUBTLE);
+    ui.push_line([rect.x, sep_y], [rect.x + rect.w, sep_y], 1.0, theme::active_theme().border_subtle);
     Some(sep_y + 4.0)
 }
 
@@ -543,7 +539,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, w - right_ctrl_w - 4.0, 22.0),
             "Opacity",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_right_clock_and_expr(
             state,
@@ -586,7 +582,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, label_w, row_h),
             "Opacity",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_scrubbable_pill(
             state,
@@ -749,7 +745,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, w - right_ctrl_w - 4.0, 22.0),
             "Scale",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_right_clock_and_expr(
             state,
@@ -799,7 +795,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, label_w, row_h),
             "Scale",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         if draw_icon_button(
             ui,
@@ -877,7 +873,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, w - right_ctrl_w - 4.0, 22.0),
             "Rotation",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_right_clock_and_expr(
             state, clip, "transform.rotation", local_t, eff_rot as f64,
@@ -895,7 +891,7 @@ fn render_flat_transform_section(
             ui,
             UiRect::new(x, y, label_w, row_h),
             "Rotation",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_scrubbable_pill(
             state, clip, local_t, UiRect::new(wide_pills_x, y, wide_pills_w, row_h), scroll_view,
@@ -962,7 +958,7 @@ fn draw_transform_xy_row(
             ui,
             UiRect::new(x, y, w - right_ctrl_w - 4.0, 22.0),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_right_clock_and_expr(
             state, clip, path_x, local_t, val_x as f64,
@@ -992,7 +988,7 @@ fn draw_transform_xy_row(
             ui,
             UiRect::new(x, y, label_w, row_h),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_scrubbable_pill(
             state, clip, local_t, UiRect::new(pills_x, y, half, row_h), scroll_view,
@@ -1383,13 +1379,13 @@ fn render_flat_details_section(
             ui,
             UiRect::new(x, y, 64.0, 20.0),
             k,
-            TextStyle::ui(11.0, TEXT_MUTED),
+            TextStyle::ui(11.0, theme::active_theme().text_muted),
         );
         text.draw_label(
             ui,
             UiRect::new(x + 66.0, y, (w - 66.0).max(40.0), 20.0),
             &v,
-            TextStyle::mono(11.0, TEXT_SECONDARY).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, theme::active_theme().text_secondary).with_align(TextAlign::Right),
         );
         y += 22.0;
     }
@@ -1408,7 +1404,7 @@ fn render_flat_details_section(
             "Duplicate",
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
@@ -1426,7 +1422,7 @@ fn render_flat_details_section(
             "Delete",
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
@@ -1446,7 +1442,7 @@ fn render_flat_details_section(
             "Duplicate",
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
@@ -1463,7 +1459,7 @@ fn render_flat_details_section(
             "Delete",
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
@@ -1504,7 +1500,7 @@ fn draw_section_header(
     if hov {
         ui.push_rounded_rect(
             UiRect::new(x - 2.0, y + 1.0, (w - right_pad + 2.0).max(40.0), SECTION_HEADER_H - 2.0),
-            theme::with_alpha(BG_INPUT, 0.45),
+            theme::with_alpha(theme::active_theme().bg_input, 0.45),
             5.0,
             [0.0; 4],
             0.0,
@@ -1520,7 +1516,7 @@ fn draw_section_header(
             Icon::ChevronDown
         },
         UiRect::new(x + 2.0, y + 8.0, 12.0, 12.0),
-        if hov { TEXT_PRIMARY } else { TEXT_MUTED },
+        if hov { theme::active_theme().text_primary } else { theme::active_theme().text_muted },
     );
     text.draw_label(
         ui,
@@ -1529,9 +1525,9 @@ fn draw_section_header(
         TextStyle::ui_bold(
             11.5,
             if !collapsed || hov {
-                TEXT_PRIMARY
+                theme::active_theme().text_primary
             } else {
-                TEXT_SECONDARY
+                theme::active_theme().text_secondary
             },
         ),
     );
@@ -1541,7 +1537,7 @@ fn draw_section_header(
 
 fn draw_section_separator(ui: &mut UiBatchRenderer, x: f32, y: f32, w: f32) -> f32 {
     let sy = y + 3.0;
-    ui.push_line([x, sy], [x + w, sy], 1.0, BORDER_SUBTLE);
+    ui.push_line([x, sy], [x + w, sy], 1.0, theme::active_theme().border_subtle);
     sy + 4.0
 }
 
@@ -1561,7 +1557,7 @@ fn begin_property_row(
             ui,
             UiRect::new(x, y, w, 16.0),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         (x, w, y + 18.0)
     } else {
@@ -1570,7 +1566,7 @@ fn begin_property_row(
             ui,
             UiRect::new(x, y, label_w - 6.0, 26.0),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         (x + label_w, (w - label_w).max(60.0), y)
     }
@@ -1597,16 +1593,16 @@ fn draw_toggle_chip(
             if hov {
                 theme::hex_alpha(0xcba6f7, 0.30)
             } else {
-                ACCENT_SOFT
+                theme::active_theme().accent_soft
             },
-            ACCENT_MAUVE,
-            ACCENT_LAVENDER,
+            theme::active_theme().accent,
+            theme::active_theme().accent_hover,
         )
     } else {
         (
-            if hov { BG_INPUT_HOVER } else { BG_INPUT },
-            if hov { BORDER } else { BORDER_SUBTLE },
-            if hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+            if hov { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_input },
+            if hov { theme::active_theme().border } else { theme::active_theme().border_subtle },
+            if hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
         )
     };
     ui.push_rounded_rect(rect, fill, 6.0, border, 1.0);
@@ -1639,7 +1635,7 @@ fn draw_toggle_header_row(
         ui,
         UiRect::new(x, y, (w - chip_w - 6.0).max(40.0), 22.0),
         label,
-        TextStyle::ui(11.0, if active { TEXT_PRIMARY } else { TEXT_SECONDARY }),
+        TextStyle::ui(11.0, if active { theme::active_theme().text_primary } else { theme::active_theme().text_secondary }),
     );
     draw_toggle_chip(
         ui,
@@ -1670,7 +1666,7 @@ fn draw_segmented_control(
     if labels.is_empty() {
         return None;
     }
-    ui.push_rounded_rect(rect, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(rect, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
     let pad = 2.0;
     let seg_w = (rect.w - pad * 2.0) / labels.len() as f32;
     let seg_h = (rect.h - pad * 2.0).max(16.0);
@@ -1686,14 +1682,14 @@ fn draw_segmented_control(
         }
         let selected = idx == active_index;
         if selected {
-            ui.push_rounded_rect(seg_r, BG_ACTIVE_CONTROL, 4.5, BORDER, 1.0);
+            ui.push_rounded_rect(seg_r, theme::active_theme().bg_active_control, 4.5, theme::active_theme().border, 1.0);
         } else if hov {
-            ui.push_rounded_rect(seg_r, BG_INPUT, 4.5, [0.0; 4], 0.0);
+            ui.push_rounded_rect(seg_r, theme::active_theme().bg_input, 4.5, [0.0; 4], 0.0);
         }
         let fg = if selected || hov {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         } else {
-            TEXT_SECONDARY
+            theme::active_theme().text_secondary
         };
         text.draw_label(
             ui,
@@ -1734,7 +1730,7 @@ fn draw_numeric_slider_row(
             ui,
             UiRect::new(x, y, w, 16.0),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         y += 18.0;
         draw_scrubbable_pill(
@@ -1764,7 +1760,7 @@ fn draw_numeric_slider_row(
             ui,
             UiRect::new(x, y, (w - val_w - 6.0).max(40.0), 22.0),
             label,
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
         draw_scrubbable_pill(
             state,
@@ -1847,8 +1843,8 @@ fn draw_color_hex_row(
     let (ctrl_x, ctrl_w, row_y) = begin_property_row(ui, text, x, y, w, label, stacked);
     let swatch_size = 24.0;
     let swatch_r = UiRect::new(ctrl_x, row_y + 1.0, swatch_size, swatch_size);
-    let parsed_rgba = parse_hex_rgba(current_hex, TEXT_PRIMARY);
-    ui.push_rounded_rect(swatch_r, parsed_rgba, 5.0, BORDER, 1.0);
+    let parsed_rgba = parse_hex_rgba(current_hex, theme::active_theme().text_primary);
+    ui.push_rounded_rect(swatch_r, parsed_rgba, 5.0, theme::active_theme().border, 1.0);
 
     let hex_r = UiRect::new(
         ctrl_x + swatch_size + 6.0,
@@ -1909,7 +1905,7 @@ fn draw_color_hex_row(
             sw,
             rgba,
             4.0,
-            if active { ACCENT_LAVENDER } else { BORDER_SUBTLE },
+            if active { theme::active_theme().accent_hover } else { theme::active_theme().border_subtle },
             if active { 1.5 } else { 1.0 },
         );
         if in_scroll && sw.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {

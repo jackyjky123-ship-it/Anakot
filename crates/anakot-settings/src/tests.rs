@@ -76,6 +76,10 @@ fn defaults_match_spec() {
     assert_eq!(d.int(PreferenceId::CaptionFontSize), 48);
     assert_eq!(d.text(PreferenceId::CaptionBackgroundColor), "#11111bcc");
     assert_eq!(d.text(PreferenceId::TextFontFamily), "Sans-Serif");
+    assert_eq!(
+        d.choice::<CodeTheme>(PreferenceId::CodeTheme),
+        CodeTheme::CatppuccinMocha
+    );
     assert_eq!(d.float(PreferenceId::DefaultVisualDurationSec), 5.0);
     assert_eq!(d.int(PreferenceId::TimelineSnapRadiusPx), 10);
     assert!(!d.bool(PreferenceId::TimelineSelectionFollowsPlayhead));
@@ -96,6 +100,7 @@ fn defaults_match_spec() {
     );
     assert!(PreferenceId::GpuPowerPreference.meta().requires_restart);
     assert_eq!(d.text(PreferenceId::FfmpegBinaryPath), "");
+    assert!(!d.bool(PreferenceId::RequireProjectTrust));
 }
 
 #[test]
@@ -103,15 +108,22 @@ fn capability_gating_hides_unimplemented_preferences() {
     for id in LEGACY_V1_KEYS {
         assert!(id.meta().implemented, "{id} has a live runtime hook");
     }
+    for id in [
+        PreferenceId::WindowStyle,
+        PreferenceId::ColorScheme,
+        PreferenceId::ThemeColor,
+    ] {
+        assert!(id.meta().implemented, "{id} has a live runtime hook (Phase 4)");
+    }
     let visible: Vec<_> = PreferenceCategory::ALL
         .into_iter()
         .flat_map(visible_in_category)
         .collect();
     assert!(visible.iter().all(|m| m.implemented));
-    assert_eq!(visible.len(), LEGACY_V1_KEYS.len());
-    // Unimplemented preferences never surface, even when the query matches.
-    assert_eq!(search("caption").count(), 0);
-    assert!(!PreferenceId::CaptionFontSize.meta().implemented);
+    assert_eq!(visible.len(), PreferenceId::COUNT);
+    assert!(PreferenceId::FfmpegBinaryPath.meta().implemented);
+    let ffmpeg_hits: Vec<_> = search("ffmpeg").map(|m| m.id).collect();
+    assert_eq!(ffmpeg_hits, vec![PreferenceId::FfmpegBinaryPath]);
 }
 
 #[test]
@@ -120,7 +132,10 @@ fn search_is_tokenized_and_case_insensitive() {
     assert!(matches_words("SAFE guides", &["Safe-Area Guides"]));
     assert!(!matches_words("safe ruler", &["Safe-Area Guides"]));
     let hits: Vec<_> = search("Magnet").map(|m| m.id).collect();
-    assert_eq!(hits, vec![PreferenceId::MagnetSnap]);
+    assert_eq!(
+        hits,
+        vec![PreferenceId::TimelineSnapRadiusPx, PreferenceId::MagnetSnap]
+    );
     let hits: Vec<_> = search("general update").map(|m| m.id).collect();
     assert_eq!(hits, vec![PreferenceId::AutoCheckUpdates]);
     // Group label + choice labels + keywords participate.
@@ -848,4 +863,94 @@ fn unreadable_settings_path_warns_and_uses_defaults() {
     assert!(store.save().is_err());
     assert_eq!(store.take_warnings().len(), 1);
     assert!(store.warnings().is_empty());
+}
+
+#[test]
+fn code_theme_choice_roundtrip() {
+    for &theme in CodeTheme::ALL {
+        assert_eq!(CodeTheme::from_key(theme.key()), Some(theme));
+    }
+    assert_eq!(CodeTheme::from_key("One-Dark"), Some(CodeTheme::OneDark));
+    assert_eq!(
+        CodeTheme::from_key("CATPPUCCIN LATTE"),
+        Some(CodeTheme::CatppuccinLatte)
+    );
+    assert_eq!(CodeTheme::from_key("dracula"), None);
+    assert_eq!(PreferenceCategory::from_key("Trust"), Some(PreferenceCategory::Trust));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.json");
+    let mut store = SettingsStore::open(&path);
+    store
+        .set(PreferenceId::CodeTheme, PreferenceValue::Text("nord".into()))
+        .unwrap();
+    store.save().unwrap();
+
+    let reopened = SettingsStore::open(&path);
+    assert_eq!(
+        reopened.choice::<CodeTheme>(PreferenceId::CodeTheme),
+        CodeTheme::Nord
+    );
+}
+
+#[test]
+fn trusted_sources_roundtrip_canonical_subpath_matching_and_legacy_preservation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings_path = tmp.path().join("settings.json");
+    let project_root = tmp.path().join("studio_projects");
+    let sub_project = project_root.join("episode_01");
+    let untrusted_dir = tmp.path().join("other");
+    fs::create_dir_all(&sub_project).unwrap();
+    fs::create_dir_all(&untrusted_dir).unwrap();
+
+    write(
+        &settings_path,
+        r#"{
+            "schema_version": 2,
+            "key_values": {},
+            "trusted_sources": [{"id": "local"}]
+        }"#,
+    );
+
+    let mut store = SettingsStore::open(&settings_path);
+    assert!(store.trusted_source_entries().is_empty());
+    assert!(!store.is_path_trusted(&project_root));
+
+    assert!(store.trust_path(&project_root, Some("Studio Projects")));
+    assert!(!store.trust_path(&project_root, Some("Duplicate")));
+    assert!(store.is_path_trusted(&project_root));
+    assert!(store.is_path_trusted(&sub_project));
+    assert!(!store.is_path_trusted(&untrusted_dir));
+    assert_eq!(store.trusted_source_entries().len(), 1);
+    assert_eq!(store.trusted_source_entries()[0].label, "Studio Projects");
+    assert!(!store.trusted_source_entries()[0].added_at.is_empty());
+
+    // Saving preserves legacy non-path entry alongside typed TrustedSource.
+    store.save().unwrap();
+    let doc = read_json(&settings_path);
+    let raw_arr = doc["trusted_sources"].as_array().unwrap();
+    assert_eq!(raw_arr.len(), 2);
+    assert_eq!(raw_arr[0], json!({"id": "local"}));
+
+    // Reopen and verify subpath trust + reset_all does not clear trusted folders.
+    let mut reopened = SettingsStore::open(&settings_path);
+    assert!(reopened.is_path_trusted(&sub_project));
+    reopened.reset_all();
+    assert!(reopened.is_path_trusted(&project_root));
+
+    let stored_path = reopened.trusted_source_entries()[0].path.clone();
+    assert!(reopened.untrust_path(&stored_path));
+    assert!(!reopened.is_path_trusted(&project_root));
+    reopened.save().unwrap();
+    assert_eq!(read_json(&settings_path)["trusted_sources"], json!([{"id": "local"}]));
+
+    // Clear removes only typed entries and keeps legacy entry.
+    assert!(reopened.trust_path(&project_root, None));
+    assert!(reopened.trust_path(&untrusted_dir, None));
+    assert_eq!(reopened.trusted_source_entries().len(), 2);
+    assert!(reopened.clear_trusted_sources());
+    assert!(!reopened.clear_trusted_sources());
+    assert!(reopened.trusted_source_entries().is_empty());
+    reopened.save().unwrap();
+    assert_eq!(read_json(&settings_path)["trusted_sources"], json!([{"id": "local"}]));
 }

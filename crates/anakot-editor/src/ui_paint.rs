@@ -11,10 +11,7 @@ use anakot_core::{
     PaintVertexRef, ProjectManifest, DEFAULT_STROKE_WIDTH,
 };
 use anakot_gpu::{PaintOnionSkinFlags, UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, BG_CARD, BG_ELEVATED, BORDER, BORDER_SUBTLE,
-    RADIUS_CONTROL, RADIUS_PILL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_slider, draw_text_button, draw_text_input, ButtonTone,
     HitMap, Icon, InputState, KeyAction, TextAlign, TextEditState, TextRenderer, TextStyle,
@@ -270,12 +267,12 @@ pub fn render_paint_preview_toolbar(
     let bar_y = (stage.y + stage.h - bar_h - 10.0).max(stage.y + 6.0);
     let bar_rect = UiRect::new(bar_x, bar_y, bar_w, bar_h);
 
-    overlay.push_shadow(bar_rect, RADIUS_PILL.min(10.0), 12.0, theme::hex_alpha(0x000000, 0.5));
+    overlay.push_shadow(bar_rect, theme::active_theme().radius_pill.min(10.0), 12.0, theme::hex_alpha(0x000000, 0.5));
     overlay.push_rounded_rect(
         bar_rect,
         theme::hex_alpha(0x181825, 0.94),
         10.0,
-        BORDER,
+        theme::active_theme().border,
         1.0,
     );
     hits.register("paint:toolbar_bg", bar_rect, 18);
@@ -384,7 +381,7 @@ pub fn render_paint_preview_toolbar(
         cx = bar_rect.x + pad;
         row2_y = bar_rect.y + 37.0;
     } else {
-        overlay.push_line([cx, row1_y + 3.0], [cx, row1_y + btn_h - 3.0], 1.0, BORDER_SUBTLE);
+        overlay.push_line([cx, row1_y + 3.0], [cx, row1_y + btn_h - 3.0], 1.0, theme::active_theme().border_subtle);
         cx += 6.0;
     }
 
@@ -405,7 +402,7 @@ pub fn render_paint_preview_toolbar(
         overlay,
         UiRect::new(cx, row2_y, 54.0, btn_h),
         &format!("{size_label} {:.0}", cur_val),
-        TextStyle::mono(10.0, TEXT_SECONDARY),
+        TextStyle::mono(10.0, theme::active_theme().text_secondary),
     );
     cx += 54.0;
 
@@ -450,7 +447,7 @@ pub fn render_paint_preview_toolbar(
             sw_r,
             entry.color,
             4.0,
-            if selected { ACCENT_MAUVE } else { BORDER },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border },
             if selected { 2.0 } else { 1.0 },
         );
         if entry.texture.as_ref().is_some_and(|t| !t.asset_path.is_empty()) {
@@ -458,7 +455,7 @@ pub fn render_paint_preview_toolbar(
                 sw_r.x + sw_r.w - 4.0,
                 sw_r.y + 4.0,
                 2.5,
-                ACCENT_LAVENDER,
+                theme::active_theme().accent_hover,
                 [0.0; 4],
                 0.0,
             );
@@ -575,7 +572,7 @@ pub fn handle_paint_canvas_input(
                     s_pos[0],
                     s_pos[1],
                     if selected { 5.0 } else { 3.5 },
-                    if selected { ACCENT_MAUVE } else { TEXT_PRIMARY },
+                    if selected { theme::active_theme().accent } else { theme::active_theme().text_primary },
                     theme::hex(0x11111b),
                     1.2,
                 );
@@ -596,9 +593,9 @@ pub fn handle_paint_canvas_input(
                     overlay.push_rounded_rect(
                         UiRect::new(s_pos[0] - half, s_pos[1] - half, half * 2.0, half * 2.0),
                         if selected {
-                            ACCENT_MAUVE
+                            theme::active_theme().accent
                         } else {
-                            ACCENT_LAVENDER
+                            theme::active_theme().accent_hover
                         },
                         1.5,
                         theme::hex(0x11111b),
@@ -638,7 +635,7 @@ pub fn handle_paint_canvas_input(
             let ring_col = if paint_ui.eraser {
                 theme::hex(0xf38ba8)
             } else {
-                ACCENT_LAVENDER
+                theme::active_theme().accent_hover
             };
             overlay.push_circle(
                 input.mouse_pos[0],
@@ -655,13 +652,13 @@ pub fn handle_paint_canvas_input(
                 [s_origin[0] - 10.0, s_origin[1]],
                 [s_origin[0] + 10.0, s_origin[1]],
                 1.5,
-                ACCENT_MAUVE,
+                theme::active_theme().accent,
             );
             overlay.push_line(
                 [s_origin[0], s_origin[1] - 10.0],
                 [s_origin[0], s_origin[1] + 10.0],
                 1.5,
-                ACCENT_MAUVE,
+                theme::active_theme().accent,
             );
         }
     }
@@ -903,13 +900,13 @@ fn draw_paint_slider_row(
         ui,
         UiRect::new(x, y, (w - val_w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     text.draw_label(
         ui,
         UiRect::new(x + w - val_w - kf_w - 4.0, y, val_w, 16.0),
         &format!("{value:.2}{suffix}"),
-        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     let kf_clicked = if let Some(active) = kf_active {
         draw_kf_btn(
@@ -955,19 +952,19 @@ fn draw_section_header(
     reset_id: Option<&str>,
 ) -> (bool, f32) {
     let hdr_r = UiRect::new(x, y, w, 28.0);
-    ui.push_rounded_rect(hdr_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(hdr_r, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         icon,
         UiRect::new(x + 10.0, y + 7.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(x + 28.0, y, (w - 60.0).max(40.0), 28.0),
         title,
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     let reset_clicked = if let Some(rid) = reset_id {
         let resp = draw_icon_button(
@@ -1059,7 +1056,7 @@ pub fn render_paint_inspector_cards(
             r,
             eff_col,
             4.0,
-            if selected { ACCENT_MAUVE } else { BORDER },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border },
             if selected { 2.0 } else { 1.0 },
         );
         if in_scroll && r.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
@@ -1127,13 +1124,13 @@ pub fn render_paint_inspector_cards(
         ui,
         UiRect::new(ix, y, (iw - 48.0).max(40.0), 18.0),
         &format!("Swatch #{} Color", active_idx + 1),
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     ui.push_rounded_rect(
         UiRect::new(ix + iw - 44.0, y + 1.0, 20.0, 16.0),
         eff_color,
         4.0,
-        BORDER,
+        theme::active_theme().border,
         1.0,
     );
     if draw_kf_btn(
@@ -1164,7 +1161,7 @@ pub fn render_paint_inspector_cards(
             r,
             sw,
             3.5,
-            if selected { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border_subtle },
             if selected { 1.8 } else { 1.0 },
         );
         if in_scroll && r.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
@@ -1252,7 +1249,7 @@ pub fn render_paint_inspector_cards(
             ui,
             UiRect::new(ix, y, iw, 15.0),
             "Texture PNG Asset Path",
-            TextStyle::ui(10.0, TEXT_MUTED),
+            TextStyle::ui(10.0, theme::active_theme().text_muted),
         );
         y += 16.0;
         let tex_res = draw_text_input(
@@ -1369,12 +1366,12 @@ pub fn render_paint_inspector_cards(
         paint.drawing_keyframes.len().max(1),
     );
     let sum_r = UiRect::new(ix, y, iw, 22.0);
-    ui.push_rounded_rect(sum_r, BG_ELEVATED, 5.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(sum_r, theme::active_theme().bg_elevated, 5.0, theme::active_theme().border_subtle, 1.0);
     text.draw_label(
         ui,
         UiRect::new(sum_r.x + 8.0, sum_r.y, sum_r.w - 16.0, sum_r.h),
         &summary,
-        TextStyle::mono(10.0, TEXT_SECONDARY),
+        TextStyle::mono(10.0, theme::active_theme().text_secondary),
     );
     y += 26.0;
 
@@ -1605,7 +1602,7 @@ pub fn render_paint_inspector_cards(
         ui,
         UiRect::new(ix, y, iw, 15.0),
         "Taper Mode",
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     y += 17.0;
     let tm_w = ((iw - 8.0) / 3.0).max(36.0);

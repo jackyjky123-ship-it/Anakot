@@ -145,13 +145,13 @@ fn draw_effect_card_header(
             Icon::ChevronDown
         },
         UiRect::new(ix, card_top + 11.0, 14.0, 14.0),
-        if hdr_hov { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if hdr_hov { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, card_top + 6.0, (iw - right_reserve - 16.0).max(32.0), 24.0),
         title,
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     let toggled = hdr_hov && input.mouse_pressed;
 
@@ -163,11 +163,11 @@ fn draw_effect_card_header(
             UiRect::new(gx, gy, 14.0, 14.0),
             [0.0; 4],
             2.0,
-            TEXT_SECONDARY,
+            theme::active_theme().text_secondary,
             1.1,
         );
-        ui.push_rect(UiRect::new(gx + 3.0, gy + 3.0, 3.5, 3.5), TEXT_SECONDARY);
-        ui.push_rect(UiRect::new(gx + 7.5, gy + 7.5, 3.5, 3.5), TEXT_SECONDARY);
+        ui.push_rect(UiRect::new(gx + 3.0, gy + 3.0, 3.5, 3.5), theme::active_theme().text_secondary);
+        ui.push_rect(UiRect::new(gx + 7.5, gy + 7.5, 3.5, 3.5), theme::active_theme().text_secondary);
     }
 
     let reset_clicked = draw_icon_button(
@@ -219,9 +219,9 @@ pub(super) fn render_playback_card(
     };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -333,7 +333,7 @@ pub(super) fn render_playback_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Speed",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let sw_w = 24.0;
@@ -398,7 +398,7 @@ pub(super) fn render_playback_card(
         ui,
         UiRect::new(ix, y, label_w, 26.0),
         "Frame rate",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let fps_label = match clip.frame_rate {
         Some(f) if f.is_finite() && f > 0.0 => format!("{} fps", f.round() as i32),
@@ -428,7 +428,7 @@ pub(super) fn render_playback_card(
         ui,
         UiRect::new(ix, y, label_w, 26.0),
         "Repeat",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let repeat_label = clip.repeat_mode.unwrap_or_default().label();
     if draw_dropdown_pill(
@@ -470,9 +470,9 @@ fn render_stabilization_card(
     let card_h = if collapsed { 36.0 } else { 36.0 + 36.0 + 4.0 };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -511,7 +511,7 @@ fn render_stabilization_card(
         ui,
         UiRect::new(ix, ry, label_w, 26.0),
         "Method",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let method_label = clip.stabilization.unwrap_or_default().label();
     if draw_dropdown_pill(
@@ -564,9 +564,9 @@ fn render_compositing_card(
     };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -609,7 +609,7 @@ fn render_compositing_card(
         ui,
         UiRect::new(ix, y, (main_w - 42.0).max(40.0), 26.0),
         "Visible",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let sw_r = UiRect::new(ix + main_w - 36.0, y + 3.0, 36.0, 20.0);
     if draw_toggle_switch(
@@ -650,7 +650,7 @@ fn render_compositing_card(
         ui,
         UiRect::new(ix, y, label_w, 26.0),
         "Upsampling",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let filter_label = clip
         .filter
@@ -694,7 +694,7 @@ fn render_compositing_card(
         ui,
         UiRect::new(ix, y, main_w, 18.0),
         "Opacity",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let op_r = UiRect::new(ix, y, main_w, 26.0);
@@ -707,14 +707,14 @@ fn render_compositing_card(
     );
     ui.push_rounded_rect(
         op_r,
-        if dragging || op_hov { BG_INPUT_HOVER } else { BG_INPUT },
-        RADIUS_CONTROL - 1.0,
+        if dragging || op_hov { theme::active_theme().bg_input_hover } else { theme::active_theme().bg_input },
+        theme::active_theme().radius_control - 1.0,
         if dragging {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else if op_hov {
-            BORDER
+            theme::active_theme().border
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -723,7 +723,7 @@ fn render_compositing_card(
         ui.push_rounded_rect(
             UiRect::new(op_r.x + 1.0, op_r.y + 1.0, (op_r.w - 2.0) * fill_frac, op_r.h - 2.0),
             theme::hex_alpha(0x7f849c, 0.24),
-            RADIUS_CONTROL - 2.0,
+            theme::active_theme().radius_control - 2.0,
             [0.0; 4],
             0.0,
         );
@@ -732,7 +732,7 @@ fn render_compositing_card(
         ui,
         UiRect::new(op_r.x + 8.0, op_r.y, (op_r.w - 16.0).max(16.0), op_r.h),
         &format!("{} %", (eff_op * 100.0).round() as i32),
-        TextStyle::mono(11.0, if dragging { ACCENT_LAVENDER } else { TEXT_PRIMARY })
+        TextStyle::mono(11.0, if dragging { theme::active_theme().accent_hover } else { theme::active_theme().text_primary })
             .with_align(TextAlign::Right),
     );
     if op_hov && input.mouse_pressed && state.active_drag.is_none() {
@@ -801,7 +801,7 @@ fn render_compositing_card(
         ui,
         UiRect::new(ix, y, label_w, 26.0),
         "Blend mode",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     if draw_dropdown_pill(
         ui,
@@ -898,9 +898,9 @@ fn render_transform_card(
     };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -949,7 +949,7 @@ fn render_transform_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Position",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     draw_scrubbable_pill(
@@ -977,7 +977,7 @@ fn render_transform_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Anchor",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     draw_scrubbable_pill(
@@ -1005,7 +1005,7 @@ fn render_transform_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Scale",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let lock_w = 24.0;
@@ -1055,7 +1055,7 @@ fn render_transform_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Shear",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     draw_scrubbable_pill(
@@ -1083,7 +1083,7 @@ fn render_transform_card(
         ui,
         UiRect::new(ix, y, iw, 18.0),
         "Rotation",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     draw_scrubbable_pill(
@@ -1122,9 +1122,9 @@ fn render_motion_blur_card(
     let card_h = if collapsed { 36.0 } else { 36.0 + 4.0 * 32.0 + 10.0 };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -1168,7 +1168,7 @@ fn render_motion_blur_card(
         ui,
         UiRect::new(ix, y, (iw - 44.0).max(40.0), 26.0),
         "Enabled",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     if draw_toggle_switch(
         ui,
@@ -1190,7 +1190,7 @@ fn render_motion_blur_card(
 
     let label_w = (iw * 0.36).clamp(58.0, 84.0);
     let pill_w = (iw - label_w).max(80.0);
-    let field_label_col = if mb.enabled { TEXT_SECONDARY } else { TEXT_MUTED };
+    let field_label_col = if mb.enabled { theme::active_theme().text_secondary } else { theme::active_theme().text_muted };
 
     // 2. Angle (`180 °`)
     text.draw_label(
@@ -1222,12 +1222,12 @@ fn render_motion_blur_card(
         );
     } else {
         let r = UiRect::new(ix + label_w, y, pill_w, 26.0);
-        ui.push_rounded_rect(r, theme::with_alpha(BG_INPUT, 0.55), RADIUS_CONTROL - 1.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::with_alpha(theme::active_theme().bg_input, 0.55), theme::active_theme().radius_control - 1.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, (r.w - 16.0).max(16.0), r.h),
             &format!("{:.0} °", mb.shutter_angle),
-            TextStyle::mono(11.0, TEXT_MUTED).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, theme::active_theme().text_muted).with_align(TextAlign::Right),
         );
     }
     y += 32.0;
@@ -1262,12 +1262,12 @@ fn render_motion_blur_card(
         );
     } else {
         let r = UiRect::new(ix + label_w, y, pill_w, 26.0);
-        ui.push_rounded_rect(r, theme::with_alpha(BG_INPUT, 0.55), RADIUS_CONTROL - 1.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::with_alpha(theme::active_theme().bg_input, 0.55), theme::active_theme().radius_control - 1.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, (r.w - 16.0).max(16.0), r.h),
             &format!("{:.0} °", mb.shutter_phase),
-            TextStyle::mono(11.0, TEXT_MUTED).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, theme::active_theme().text_muted).with_align(TextAlign::Right),
         );
     }
     y += 32.0;
@@ -1302,12 +1302,12 @@ fn render_motion_blur_card(
         );
     } else {
         let r = UiRect::new(ix + label_w, y, pill_w, 26.0);
-        ui.push_rounded_rect(r, theme::with_alpha(BG_INPUT, 0.55), RADIUS_CONTROL - 1.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::with_alpha(theme::active_theme().bg_input, 0.55), theme::active_theme().radius_control - 1.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, (r.w - 16.0).max(16.0), r.h),
             &format!("{}", mb.samples),
-            TextStyle::mono(11.0, TEXT_MUTED).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, theme::active_theme().text_muted).with_align(TextAlign::Right),
         );
     }
 
@@ -1333,9 +1333,9 @@ fn render_transitions_card(
     let card_h = if collapsed { 36.0 } else { 194.0 };
     ui.push_rounded_rect(
         UiRect::new(x, card_top, w, card_h),
-        BG_CARD,
+        theme::active_theme().bg_card,
         8.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
 
@@ -1354,13 +1354,13 @@ fn render_transitions_card(
             Icon::ChevronDown
         },
         UiRect::new(ix, card_top + 11.0, 14.0, 14.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, card_top + 6.0, (iw - 114.0).max(32.0), 24.0),
         "Transitions",
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     if in_scroll && hdr_hit.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
         state.transitions_collapsed = !state.transitions_collapsed;

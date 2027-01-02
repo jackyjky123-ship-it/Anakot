@@ -6,12 +6,7 @@ use crate::state::{
     EditorState, FileDialogTarget, HubFilter, HUB_FPS_PRESETS, HUB_RESOLUTION_PRESETS,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_ACTIVE_CONTROL, BG_CANVAS, BG_CARD,
-    BG_ELEVATED, BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BG_ROW_HOVER, BG_WINDOW, BORDER,
-    BORDER_SUBTLE, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, SHADOW_POPOVER, STATUS_ERR,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_popover_frame, draw_popover_row, draw_text_button,
     draw_text_input, ButtonTone, HitMap, Icon, InputState, TextAlign, TextRenderer, TextStyle,
@@ -139,7 +134,7 @@ pub fn render_hub_overflow_popover(
             [menu_r.x + 10.0, div_y],
             [menu_r.x + menu_r.w - 10.0, div_y],
             1.0,
-            BORDER_SUBTLE,
+            theme::active_theme().border_subtle,
         );
         ry += 9.0;
     }
@@ -197,7 +192,7 @@ fn render_new_project_modal(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.58));
+    overlay.push_rect(win, theme::active_theme().scrim);
 
     let mw = (win.w - 48.0).clamp(360.0, 488.0);
     let has_err = state.hub.new_modal.error.is_some();
@@ -208,8 +203,8 @@ fn render_new_project_modal(
         mw,
         mh,
     );
-    overlay.push_shadow(card, RADIUS_CARD, 18.0, SHADOW_POPOVER);
-    overlay.push_rounded_rect(card, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
+    overlay.push_shadow(card, theme::active_theme().radius_card, 18.0, theme::active_theme().shadow_popover);
+    overlay.push_rounded_rect(card, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
     hits.register("modal:new_project_card", card, 70);
 
     // Header
@@ -217,7 +212,7 @@ fn render_new_project_modal(
         overlay,
         UiRect::new(card.x + 20.0, card.y + 16.0, card.w - 64.0, 24.0),
         "New Project",
-        TextStyle::ui_bold(15.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(15.0, theme::active_theme().text_primary),
     );
     let close_r = UiRect::new(card.x + card.w - 42.0, card.y + 14.0, 26.0, 26.0);
     if draw_icon_button(
@@ -233,7 +228,7 @@ fn render_new_project_modal(
     )
     .clicked
     {
-        state.hub.new_modal.open = false;
+        state.close_modal();
         return;
     }
 
@@ -246,7 +241,7 @@ fn render_new_project_modal(
         overlay,
         UiRect::new(inner_x, y, inner_w, 16.0),
         "Project Name",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let name_res = draw_text_input(
@@ -269,7 +264,7 @@ fn render_new_project_modal(
         overlay,
         UiRect::new(inner_x, y, inner_w, 16.0),
         "Location",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let browse_w = 82.0;
@@ -296,7 +291,7 @@ fn render_new_project_modal(
         "Browse",
         None,
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked
@@ -310,7 +305,7 @@ fn render_new_project_modal(
         overlay,
         UiRect::new(inner_x, y, inner_w, 16.0),
         "Resolution",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let gap = 6.0;
@@ -347,7 +342,7 @@ fn render_new_project_modal(
         overlay,
         UiRect::new(inner_x, y, inner_w, 16.0),
         "Frame Rate",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     y += 20.0;
     let fps_w = (inner_w - gap * 2.0) / 3.0;
@@ -384,14 +379,14 @@ fn render_new_project_modal(
             err_r,
             theme::hex_alpha(0xf38ba8, 0.14),
             6.0,
-            STATUS_ERR,
+            theme::active_theme().status_err,
             1.0,
         );
         text.draw_label(
             overlay,
             UiRect::new(err_r.x + 10.0, err_r.y, err_r.w - 20.0, err_r.h),
             &err,
-            TextStyle::ui(11.0, STATUS_ERR),
+            TextStyle::ui(11.0, theme::active_theme().status_err),
         );
     }
 
@@ -417,7 +412,7 @@ fn render_new_project_modal(
         "Cancel",
         None,
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked;
@@ -432,13 +427,13 @@ fn render_new_project_modal(
         "Create Project",
         Some(Icon::Plus),
         ButtonTone::Accent,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked;
 
     if cancel_clicked || name_res.cancelled || loc_res.cancelled {
-        state.hub.new_modal.open = false;
+        state.close_modal();
         return;
     }
     if create_clicked || name_res.submitted || loc_res.submitted {
@@ -448,7 +443,7 @@ fn render_new_project_modal(
 
     // Click outside modal card closes it
     if input.mouse_pressed && !card.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-        state.hub.new_modal.open = false;
+        state.close_modal();
     }
 }
 
@@ -460,7 +455,7 @@ fn render_open_path_modal(
     hits: &mut HitMap,
     input: &mut InputState,
 ) {
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.58));
+    overlay.push_rect(win, theme::active_theme().scrim);
 
     let mw = (win.w - 48.0).clamp(360.0, 488.0);
     let has_err = state.hub.open_path_error.is_some();
@@ -471,15 +466,15 @@ fn render_open_path_modal(
         mw,
         mh,
     );
-    overlay.push_shadow(card, RADIUS_CARD, 18.0, SHADOW_POPOVER);
-    overlay.push_rounded_rect(card, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
+    overlay.push_shadow(card, theme::active_theme().radius_card, 18.0, theme::active_theme().shadow_popover);
+    overlay.push_rounded_rect(card, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
     hits.register("modal:open_path_card", card, 70);
 
     text.draw_label(
         overlay,
         UiRect::new(card.x + 20.0, card.y + 16.0, card.w - 64.0, 24.0),
         "Open Project Folder",
-        TextStyle::ui_bold(15.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(15.0, theme::active_theme().text_primary),
     );
     if draw_icon_button(
         overlay,
@@ -494,7 +489,7 @@ fn render_open_path_modal(
     )
     .clicked
     {
-        state.hub.open_path_modal_open = false;
+        state.close_modal();
         return;
     }
 
@@ -504,7 +499,7 @@ fn render_open_path_modal(
         overlay,
         UiRect::new(inner_x, card.y + 52.0, inner_w, 16.0),
         "Folder path containing project.json",
-        TextStyle::ui(11.0, TEXT_SECONDARY),
+        TextStyle::ui(11.0, theme::active_theme().text_secondary),
     );
     let browse_w = 82.0;
     let path_res = draw_text_input(
@@ -530,7 +525,7 @@ fn render_open_path_modal(
         "Browse",
         None,
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked
@@ -544,14 +539,14 @@ fn render_open_path_modal(
             err_r,
             theme::hex_alpha(0xf38ba8, 0.14),
             6.0,
-            STATUS_ERR,
+            theme::active_theme().status_err,
             1.0,
         );
         text.draw_label(
             overlay,
             UiRect::new(err_r.x + 10.0, err_r.y, err_r.w - 20.0, err_r.h),
             &err,
-            TextStyle::ui(11.0, STATUS_ERR),
+            TextStyle::ui(11.0, theme::active_theme().status_err),
         );
     }
 
@@ -568,7 +563,7 @@ fn render_open_path_modal(
         "Cancel",
         None,
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked;
@@ -582,13 +577,13 @@ fn render_open_path_modal(
         "Open Project",
         Some(Icon::Folder),
         ButtonTone::Accent,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         75,
     )
     .clicked;
 
     if cancel_clicked || path_res.cancelled {
-        state.hub.open_path_modal_open = false;
+        state.close_modal();
         return;
     }
     if open_clicked || path_res.submitted {
@@ -596,7 +591,7 @@ fn render_open_path_modal(
         return;
     }
     if input.mouse_pressed && !card.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-        state.hub.open_path_modal_open = false;
+        state.close_modal();
     }
 }
 
@@ -614,7 +609,7 @@ pub fn render_hub(
 ) {
     state.sync_hub_catalog_if_seeded();
 
-    ui.push_rect(win, BG_CANVAS);
+    ui.push_rect(win, theme::active_theme().bg_canvas);
 
     let compact = win.w < 860.0;
     let sidebar_w = if compact { 184.0 } else { 224.0 };
@@ -624,12 +619,12 @@ pub fn render_hub(
     // -----------------------------------------------------------------------
     // 1. Quiet Left Sidebar
     // -----------------------------------------------------------------------
-    ui.push_rect(sidebar, BG_WINDOW);
+    ui.push_rect(sidebar, theme::active_theme().bg_window);
     ui.push_line(
         [sidebar.x + sidebar.w - 0.5, sidebar.y],
         [sidebar.x + sidebar.w - 0.5, sidebar.y + sidebar.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     // Brand mark + app name + version
@@ -640,13 +635,13 @@ pub fn render_hub(
         ui,
         UiRect::new(logo_r.x + logo_r.w + 10.0, sidebar.y + 19.0, sidebar.w - 64.0, 17.0),
         "Anakot",
-        TextStyle::ui_bold(14.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(14.5, theme::active_theme().text_primary),
     );
     text.draw_label(
         ui,
         UiRect::new(logo_r.x + logo_r.w + 10.0, sidebar.y + 37.0, sidebar.w - 64.0, 14.0),
         &format!("v{}", env!("CARGO_PKG_VERSION")),
-        TextStyle::mono(10.0, TEXT_MUTED),
+        TextStyle::mono(10.0, theme::active_theme().text_muted),
     );
 
     // Navigation: All / Local
@@ -664,23 +659,23 @@ pub fn render_hub(
         let active = state.hub.filter == filter;
         let hov = row_r.contains(input.mouse_pos[0], input.mouse_pos[1]);
         if active {
-            ui.push_rounded_rect(row_r, ACCENT_SOFT, 7.0, [0.0; 4], 0.0);
+            ui.push_rounded_rect(row_r, theme::active_theme().accent_soft, 7.0, [0.0; 4], 0.0);
             ui.push_rounded_rect(
                 UiRect::new(row_r.x + 1.0, row_r.y + 7.0, 3.0, row_r.h - 14.0),
-                ACCENT_MAUVE,
+                theme::active_theme().accent,
                 1.5,
                 [0.0; 4],
                 0.0,
             );
         } else if hov {
-            ui.push_rounded_rect(row_r, BG_ROW_HOVER, 7.0, [0.0; 4], 0.0);
+            ui.push_rounded_rect(row_r, theme::active_theme().bg_row_hover, 7.0, [0.0; 4], 0.0);
         }
         let fg = if active {
-            ACCENT_LAVENDER
+            theme::active_theme().accent_hover
         } else if hov {
-            TEXT_PRIMARY
+            theme::active_theme().text_primary
         } else {
-            TEXT_SECONDARY
+            theme::active_theme().text_secondary
         };
         draw_icon(
             ui,
@@ -703,7 +698,7 @@ pub fn render_hub(
             ui,
             UiRect::new(row_r.x + row_r.w - 36.0, row_r.y, 26.0, row_r.h),
             &count.to_string(),
-            TextStyle::mono(10.5, if active { ACCENT_LAVENDER } else { TEXT_MUTED })
+            TextStyle::mono(10.5, if active { theme::active_theme().accent_hover } else { theme::active_theme().text_muted })
                 .with_align(TextAlign::Right),
         );
         if hov && input.mouse_pressed {
@@ -751,7 +746,7 @@ pub fn render_hub(
         UiRect::new(nav_x, util_y, nav_w, util_h),
         "Settings",
         Icon::Settings,
-        state.show_settings_modal,
+        state.active_modal() == crate::state::ActiveModal::Settings,
     )
     .clicked
     {
@@ -768,7 +763,7 @@ pub fn render_hub(
         UiRect::new(nav_x, util_y, nav_w, util_h),
         "Connect AI (MCP)",
         Icon::Link,
-        state.show_mcp_modal,
+        state.active_modal() == crate::state::ActiveModal::Mcp,
     )
     .clicked
     {
@@ -779,7 +774,7 @@ pub fn render_hub(
         [nav_x, util_y - 10.0],
         [nav_x + nav_w, util_y - 10.0],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     // -----------------------------------------------------------------------
@@ -824,7 +819,7 @@ pub fn render_hub(
             "New Project",
             Some(Icon::Plus),
             ButtonTone::Accent,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked
@@ -861,7 +856,7 @@ pub fn render_hub(
             "Path…",
             None,
             ButtonTone::Subtle,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked;
@@ -875,7 +870,7 @@ pub fn render_hub(
         ui,
         UiRect::new(content_x, top_y, heading_w, heading_h),
         "Projects",
-        TextStyle::ui_bold(21.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(21.0, theme::active_theme().text_primary),
     );
 
     let _search_res = draw_text_input(
@@ -918,15 +913,15 @@ pub fn render_hub(
         ui.push_rounded_rect(
             err_r,
             theme::hex_alpha(0xf38ba8, 0.12),
-            RADIUS_CONTROL,
-            STATUS_ERR,
+            theme::active_theme().radius_control,
+            theme::active_theme().status_err,
             1.0,
         );
         text.draw_label(
             ui,
             UiRect::new(err_r.x + 12.0, err_r.y, err_r.w - 44.0, err_r.h),
             &err,
-            TextStyle::ui(11.5, STATUS_ERR),
+            TextStyle::ui(11.5, theme::active_theme().status_err),
         );
         if draw_icon_button(
             ui,
@@ -995,16 +990,16 @@ pub fn render_hub(
     if total_rows == 0 {
         let empty_h = 186.0;
         let empty_r = UiRect::new(content_x, list_viewport.y + 12.0, content_w, empty_h);
-        ui.push_rounded_rect(empty_r, BG_PANEL, RADIUS_CARD, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(empty_r, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border_subtle, 1.0);
 
         let icon_badge = UiRect::new(empty_r.x + (empty_r.w - 44.0) * 0.5, empty_r.y + 24.0, 44.0, 44.0);
-        ui.push_rounded_rect(icon_badge, BG_ELEVATED, 12.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(icon_badge, theme::active_theme().bg_elevated, 12.0, theme::active_theme().border_subtle, 1.0);
         draw_icon(
             ui,
             text,
             Icon::FolderPlus,
             UiRect::new(icon_badge.x + 11.0, icon_badge.y + 11.0, 22.0, 22.0),
-            ACCENT_LAVENDER,
+            theme::active_theme().accent_hover,
         );
 
         let (empty_title, empty_sub) = if !query.is_empty() {
@@ -1022,13 +1017,13 @@ pub fn render_hub(
             ui,
             UiRect::new(empty_r.x + 24.0, empty_r.y + 78.0, empty_r.w - 48.0, 20.0),
             &empty_title,
-            TextStyle::ui_bold(14.0, TEXT_PRIMARY).with_align(TextAlign::Center),
+            TextStyle::ui_bold(14.0, theme::active_theme().text_primary).with_align(TextAlign::Center),
         );
         text.draw_label(
             ui,
             UiRect::new(empty_r.x + 24.0, empty_r.y + 100.0, empty_r.w - 48.0, 18.0),
             empty_sub,
-            TextStyle::ui(11.5, TEXT_SECONDARY).with_align(TextAlign::Center),
+            TextStyle::ui(11.5, theme::active_theme().text_secondary).with_align(TextAlign::Center),
         );
 
         let btn_y = empty_r.y + 132.0;
@@ -1045,7 +1040,7 @@ pub fn render_hub(
             "New Project",
             Some(Icon::Plus),
             ButtonTone::Accent,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked
@@ -1063,7 +1058,7 @@ pub fn render_hub(
             "Open Project Folder",
             Some(Icon::Folder),
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked
@@ -1101,12 +1096,12 @@ pub fn render_hub(
 
             ui.push_rounded_rect(
                 row,
-                if row_hov || is_overflow_open { BG_INPUT } else { BG_CARD },
-                RADIUS_CARD,
+                if row_hov || is_overflow_open { theme::active_theme().bg_input } else { theme::active_theme().bg_card },
+                theme::active_theme().radius_card,
                 if row_hov || is_overflow_open {
-                    ACCENT_MAUVE
+                    theme::active_theme().accent
                 } else {
-                    BORDER_SUBTLE
+                    theme::active_theme().border_subtle
                 },
                 if row_hov || is_overflow_open { 1.1 } else { 1.0 },
             );
@@ -1118,13 +1113,13 @@ pub fn render_hub(
                 if missing {
                     theme::hex_alpha(0xf38ba8, 0.14)
                 } else {
-                    BG_ELEVATED
+                    theme::active_theme().bg_elevated
                 },
                 8.0,
                 if missing {
                     theme::hex_alpha(0xf38ba8, 0.45)
                 } else {
-                    BORDER_SUBTLE
+                    theme::active_theme().border_subtle
                 },
                 1.0,
             );
@@ -1134,11 +1129,11 @@ pub fn render_hub(
                 Icon::Folder,
                 UiRect::new(badge_r.x + 9.0, badge_r.y + 9.0, 18.0, 18.0),
                 if missing {
-                    STATUS_ERR
+                    theme::active_theme().status_err
                 } else if row_hov {
-                    ACCENT_LAVENDER
+                    theme::active_theme().accent_hover
                 } else {
-                    TEXT_SECONDARY
+                    theme::active_theme().text_secondary
                 },
             );
 
@@ -1170,7 +1165,7 @@ pub fn render_hub(
                     ui,
                     UiRect::new(text_x, row.y + 10.0, text_w, 19.0),
                     &entry.name,
-                    TextStyle::ui_bold(13.0, if missing { TEXT_SECONDARY } else { TEXT_PRIMARY }),
+                    TextStyle::ui_bold(13.0, if missing { theme::active_theme().text_secondary } else { theme::active_theme().text_primary }),
                 );
             }
 
@@ -1181,7 +1176,7 @@ pub fn render_hub(
                 ui.push_rounded_rect(
                     pill_r,
                     theme::hex_alpha(0xf38ba8, 0.14),
-                    RADIUS_PILL,
+                    theme::active_theme().radius_pill,
                     theme::hex_alpha(0xf38ba8, 0.55),
                     1.0,
                 );
@@ -1189,7 +1184,7 @@ pub fn render_hub(
                     ui,
                     pill_r,
                     "Missing folder",
-                    TextStyle::ui_bold(9.5, STATUS_ERR).with_align(TextAlign::Center),
+                    TextStyle::ui_bold(9.5, theme::active_theme().status_err).with_align(TextAlign::Center),
                 );
                 let path_x = pill_r.x + pill_r.w + 8.0;
                 if text_x + text_w > path_x + 40.0 {
@@ -1197,7 +1192,7 @@ pub fn render_hub(
                         ui,
                         UiRect::new(path_x, row.y + 33.0, text_x + text_w - path_x, 17.0),
                         &entry.path.to_string_lossy(),
-                        TextStyle::mono(10.0, TEXT_MUTED),
+                        TextStyle::mono(10.0, theme::active_theme().text_muted),
                     );
                 }
             } else {
@@ -1206,7 +1201,7 @@ pub fn render_hub(
                     ui,
                     UiRect::new(text_x, row.y + 33.0, text_w, 17.0),
                     &sub,
-                    TextStyle::ui(10.5, TEXT_MUTED),
+                    TextStyle::ui(10.5, theme::active_theme().text_muted),
                 );
             }
 
@@ -1261,30 +1256,30 @@ pub fn render_hub(
                 let hov = vis.contains(input.mouse_pos[0], input.mouse_pos[1]);
                 ui.push_rounded_rect(
                     row,
-                    if hov { BG_INPUT } else { BG_CARD },
-                    RADIUS_CARD,
-                    if hov { ACCENT_MAUVE } else { BORDER_SUBTLE },
+                    if hov { theme::active_theme().bg_input } else { theme::active_theme().bg_card },
+                    theme::active_theme().radius_card,
+                    if hov { theme::active_theme().accent } else { theme::active_theme().border_subtle },
                     if hov { 1.1 } else { 1.0 },
                 );
 
                 let badge_r = UiRect::new(row.x + 12.0, row.y + 12.0, 36.0, 36.0);
-                ui.push_rounded_rect(badge_r, ACCENT_SOFT, 8.0, theme::hex_alpha(0xcba6f7, 0.45), 1.0);
+                ui.push_rounded_rect(badge_r, theme::active_theme().accent_soft, 8.0, theme::hex_alpha(0xcba6f7, 0.45), 1.0);
                 draw_icon(
                     ui,
                     text,
                     Icon::Sparkles,
                     UiRect::new(badge_r.x + 9.0, badge_r.y + 9.0, 18.0, 18.0),
-                    ACCENT_LAVENDER,
+                    theme::active_theme().accent_hover,
                 );
 
                 let chip_w = 62.0;
                 let chip_r = UiRect::new(row.x + row.w - chip_w - 14.0, row.y + 20.0, chip_w, 20.0);
-                ui.push_rounded_rect(chip_r, BG_ELEVATED, RADIUS_PILL, BORDER_SUBTLE, 1.0);
+                ui.push_rounded_rect(chip_r, theme::active_theme().bg_elevated, theme::active_theme().radius_pill, theme::active_theme().border_subtle, 1.0);
                 text.draw_label(
                     ui,
                     chip_r,
                     "Built-in",
-                    TextStyle::ui(10.0, TEXT_SECONDARY).with_align(TextAlign::Center),
+                    TextStyle::ui(10.0, theme::active_theme().text_secondary).with_align(TextAlign::Center),
                 );
 
                 let text_x = badge_r.x + badge_r.w + 12.0;
@@ -1293,13 +1288,13 @@ pub fn render_hub(
                     ui,
                     UiRect::new(text_x, row.y + 10.0, text_w, 19.0),
                     "Demo Project",
-                    TextStyle::ui_bold(13.0, TEXT_PRIMARY),
+                    TextStyle::ui_bold(13.0, theme::active_theme().text_primary),
                 );
                 text.draw_label(
                     ui,
                     UiRect::new(text_x, row.y + 33.0, text_w, 17.0),
                     "Built-in interactive sample · Motion scenes, audio & AI co-editor",
-                    TextStyle::ui(10.5, TEXT_MUTED),
+                    TextStyle::ui(10.5, theme::active_theme().text_muted),
                 );
 
                 if hov && input.mouse_pressed {
@@ -1350,15 +1345,15 @@ fn draw_sidebar_util_row(
     let clicked = hovered && input.mouse_pressed;
 
     if active {
-        ui.push_rounded_rect(rect, BG_ACTIVE_CONTROL, 7.0, BORDER, 1.0);
+        ui.push_rounded_rect(rect, theme::active_theme().bg_active_control, 7.0, theme::active_theme().border, 1.0);
     } else if hovered {
-        ui.push_rounded_rect(rect, BG_INPUT_HOVER, 7.0, [0.0; 4], 0.0);
+        ui.push_rounded_rect(rect, theme::active_theme().bg_input_hover, 7.0, [0.0; 4], 0.0);
     }
 
     let fg = if active || hovered {
-        TEXT_PRIMARY
+        theme::active_theme().text_primary
     } else {
-        TEXT_SECONDARY
+        theme::active_theme().text_secondary
     };
     draw_icon(
         ui,

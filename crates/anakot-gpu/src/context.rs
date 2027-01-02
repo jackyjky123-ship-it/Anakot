@@ -62,9 +62,15 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
-    /// Initialize a headless `wgpu` context (tries hardware adapter first, then
-    /// falls back to software adapter if available).
+    /// Initialize a headless `wgpu` context with the default high-performance
+    /// power preference.
     pub fn new_headless() -> Result<Self, GpuError> {
+        Self::new_headless_with_power(wgpu::PowerPreference::HighPerformance)
+    }
+
+    /// Initialize a headless `wgpu` context honoring `power_preference`
+    /// (falls back to a software adapter if no hardware adapter is available).
+    pub fn new_headless_with_power(power_preference: wgpu::PowerPreference) -> Result<Self, GpuError> {
         let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
@@ -72,7 +78,7 @@ impl GpuContext {
         });
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
@@ -106,11 +112,27 @@ impl GpuContext {
     }
 
     /// Initialize a windowed `wgpu` context and configured [`SurfaceState`] from
-    /// any `wgpu::SurfaceTarget` (e.g., `Arc<winit::window::Window>`).
+    /// any `wgpu::SurfaceTarget` using the default high-performance preference.
     pub fn new_for_surface<'window>(
         target: impl Into<wgpu::SurfaceTarget<'window>>,
         width: u32,
         height: u32,
+    ) -> Result<(Self, SurfaceState<'window>), GpuError> {
+        Self::new_for_surface_with_power(
+            target,
+            width,
+            height,
+            wgpu::PowerPreference::HighPerformance,
+        )
+    }
+
+    /// Initialize a windowed `wgpu` context and configured [`SurfaceState`]
+    /// honoring `power_preference`.
+    pub fn new_for_surface_with_power<'window>(
+        target: impl Into<wgpu::SurfaceTarget<'window>>,
+        width: u32,
+        height: u32,
+        power_preference: wgpu::PowerPreference,
     ) -> Result<(Self, SurfaceState<'window>), GpuError> {
         let _init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -120,7 +142,7 @@ impl GpuContext {
         let surface = instance.create_surface(target)?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
         }))
@@ -320,5 +342,24 @@ impl GpuContext {
             }
         }
         Ok(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_hook_gpu_power_preference_initializes_headless_for_all_modes() {
+        for pref in [
+            wgpu::PowerPreference::HighPerformance,
+            wgpu::PowerPreference::None,
+            wgpu::PowerPreference::LowPower,
+        ] {
+            let Ok(ctx) = GpuContext::new_headless_with_power(pref) else {
+                return;
+            };
+            assert!(!ctx.adapter_info().name.is_empty());
+        }
     }
 }

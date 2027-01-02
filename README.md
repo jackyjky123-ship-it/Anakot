@@ -87,11 +87,18 @@ Restart the AI desktop app after connecting so it picks up the `anakot` toolset.
 
 ## Studio highlights
 
-- **Settings & Updates** — open Settings from the header gear, Menu (`Ctrl+,`),
-  or the Welcome screen. Preferences (guides, Ruler, magnetic snapping, Follow AI,
-  MCP Live Bridge, and update checks on launch) persist under `~/.config/anakot/settings.json`.
-  Use **Check for Updates** in Settings, the header menu, or the Welcome screen to
-  check, download, verify, and install new releases in-app.
+- **Settings, Project Options Menu & Shortcuts** — open the two-pane searchable
+  Settings modal from the header gear or `Ctrl+,` (Appearance themes, window
+  styles & syntax `code_theme`, Captions/Text/Timeline/Preview/GPU preferences,
+  Cache management, Integrations for Gemini BYOK TTS, custom FFmpeg path, MCP,
+  and the `~/.local/bin/anakot` CLI symlink installer, plus Project Trust folder
+  allowlisting). Use the
+  sectioned **Project options** header menu for New/Open/New Track/Import/Find
+  Missing Media/Save/Save As/Undo/Redo/Settings/MCP/Shortcuts/Updates/About/Close,
+  and press `?` for the searchable Keyboard Shortcuts guide.
+- **Updates** — use **Check for Updates** in Settings, About, the Project options
+  menu, or the Welcome screen to check, download, verify, and install new releases
+  in-app.
 - **External AI Apps (MCP)** — click **MCP** in the AI Co-Editor header, Welcome screen,
   or Header Menu (`Connect AI App (MCP)`) to connect **Antigravity App**,
   **Claude Desktop**, **ChatGPT Codex**, or **OpenCode Desktop** directly to Anakot
@@ -120,6 +127,41 @@ Restart the AI desktop app after connecting so it picks up the `anakot` toolset.
 - **GPU preview, 29 transitions, visual/audio modifiers, TTS, timer-based in-app
   self-updater**, and a persistent project workspace (`project.json`,
   `motion/*.motion.json`, `assets/`).
+
+## Configuration, Secrets & Environment Variables
+
+| Path / Variable | Purpose |
+| --- | --- |
+| `~/.config/anakot/settings.json` | Versioned (`schema_version: 2`) app preferences with automatic legacy v1 migration, unknown-key preservation, atomic saves, and `.bak` recovery on corrupt JSON. |
+| `ANAKOT_SETTINGS_PATH` | Override the exact `settings.json` file path (useful for isolated runs and tests). |
+| `ANAKOT_CONFIG_DIR` | Override Anakot's config directory (`settings.json`, `secrets.json`, `catalog.json`, `recent_projects.json`, `ui.json`). |
+| `~/.config/anakot/secrets.json` | Mode `0600` local secret store holding your Gemini TTS API key (`gemini_api_key`). Managed via **Settings → Integrations**; never written to `settings.json` or logs. |
+| `GEMINI_API_KEY` | Optional env override for Gemini TTS. Takes precedence over `secrets.json` (flagged with an env-override banner in **Settings → Integrations**). |
+| `ffmpeg_binary_path` (Settings) | Optional custom `ffmpeg` executable path configured in **Settings → Integrations** (leave blank to auto-detect on `PATH` / `~/.local/bin/ffmpeg`). Sibling `ffprobe` is resolved automatically next to the overridden binary. |
+| `code_theme` (Settings) | Syntax highlighting palette (`catppuccin_mocha`, `catppuccin_latte`, `one_dark`, `nord`, `solarized_dark`) for the AI Co-Editor live code/manifest preview and the live swatch in **Settings → Appearance**. |
+| `require_project_trust` & `trusted_sources` | Optional Project Trust gate in **Settings → Trust** (defaults to `false`). When enabled, disk-backed project folders must be explicitly trusted before AI Co-Editor submissions or mutating MCP bridge edits are permitted; unknown legacy entries in `trusted_sources` are preserved verbatim. |
+| `~/.local/bin/anakot` (CLI symlink) | Optional in-app symlink installer in **Settings → Integrations › Tools** that links the running `anakot` binary onto `PATH`. Safely refuses to overwrite or remove non-symlink executables. |
+| `~/.cache/anakot/workspaces`, `<project>/.cache/tts`, `~/.cache/anakot/tts` | Anakot-owned cache buckets measured and safely cleared from **Settings → Cache**. |
+
+## Headless Snapshot & QA CLI Flags
+
+Render any studio view or modal headlessly to RGBA8 PNG without launching a window:
+
+```bash
+anakot --snapshot out.png [--width 1440] [--height 900] [--welcome] [--workspace edit|effects|ai|preview]
+```
+
+Demo/inspection flags:
+
+- `--demo-project-menu` / `--demo-project-submenu` — sectioned Project options menu and `New Track` submenu
+- `--demo-settings [appearance|general|performance|cache|integrations|trust|search]` — Settings modal on a specific category or search view
+- `--demo-shortcuts` — searchable Keyboard Shortcuts panel
+- `--demo-about` — About Anakot modal with live GPU adapter summary
+- `--demo-mcp` — Connect AI App (MCP) modal
+- `--demo-save-as` / `--demo-missing-media` / `--demo-confirm-unsaved` — project lifecycle modals
+- `--demo-update-modal` — in-app updater dialog
+- `--demo-ai-streaming` / `--demo-modifiers` / `--demo-media-folders` / `--demo-add-menu` — studio panel previews
+- `--demo-hub-new-modal` / `--demo-hub-missing` / `--demo-hub-empty` / `--demo-hub-overflow` — Projects hub states
 
 ## Runtime requirements
 

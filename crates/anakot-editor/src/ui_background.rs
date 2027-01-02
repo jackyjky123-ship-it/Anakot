@@ -12,10 +12,7 @@ use anakot_core::{
     NoiseDistribution, PerlinMode, RainbowMode, TestPatternKind, VoronoiMode,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    ACCENT_LAVENDER, ACCENT_MAUVE, BG_CARD, BG_INPUT, BORDER, BORDER_SUBTLE, RADIUS_CONTROL,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_slider, draw_text_button, ButtonTone, HitMap, Icon,
     InputState, TextAlign, TextRenderer, TextStyle,
@@ -124,13 +121,13 @@ fn draw_bg_slider_row(
         ui,
         UiRect::new(x, y, (w - val_w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     text.draw_label(
         ui,
         UiRect::new(x + w - val_w - kf_w - 4.0, y, val_w, 16.0),
         &format!("{value:.2}{suffix}"),
-        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     let kf_clicked = draw_kf_btn(
         ui,
@@ -178,13 +175,13 @@ fn draw_bg_color_row(
         ui,
         UiRect::new(x, y, (w - preview_w - kf_w - 10.0).max(40.0), 18.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     ui.push_rounded_rect(
         UiRect::new(x + w - kf_w - preview_w - 6.0, y + 1.0, preview_w, 16.0),
         color,
         4.0,
-        BORDER,
+        theme::active_theme().border,
         1.0,
     );
     let kf_clicked = draw_kf_btn(
@@ -213,7 +210,7 @@ fn draw_bg_color_row(
             r,
             sw,
             3.5,
-            if selected { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border_subtle },
             if selected { 1.8 } else { 1.0 },
         );
         if in_scroll && r.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
@@ -244,7 +241,7 @@ fn draw_bg_mode_row<T: Copy + PartialEq>(
         ui,
         UiRect::new(x, y, (w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let kf_clicked = draw_kf_btn(
         ui,
@@ -312,7 +309,7 @@ fn draw_bg_linked_vec2_row(
         ui,
         UiRect::new(x, y, (w - lock_w - 6.0).max(40.0), 18.0),
         label,
-        TextStyle::ui_bold(10.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_primary),
     );
     let lock_resp = draw_icon_button(
         ui,
@@ -403,7 +400,7 @@ fn draw_bg_seed_row(
         ui,
         UiRect::new(x, y, (w - btn_w * 2.0 - val_w - kf_w - 14.0).max(36.0), 22.0),
         "Seed",
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let mut rx = x + w - kf_w;
     let kf_clicked = draw_kf_btn(
@@ -432,12 +429,12 @@ fn draw_bg_seed_row(
     );
     rx -= val_w + 4.0;
     let val_r = UiRect::new(rx, y, val_w, 22.0);
-    ui.push_rounded_rect(val_r, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(val_r, theme::active_theme().bg_input, 5.0, theme::active_theme().border_subtle, 1.0);
     text.draw_label(
         ui,
         val_r,
         &format!("{seed}"),
-        TextStyle::mono(10.5, TEXT_PRIMARY).with_align(TextAlign::Center),
+        TextStyle::mono(10.5, theme::active_theme().text_primary).with_align(TextAlign::Center),
     );
     rx -= btn_w + 4.0;
     let minus = draw_text_button(
@@ -489,19 +486,19 @@ pub fn render_background_card(
     // Reserve backdrop rect after measuring content? Since `UiBatchRenderer` draws in
     // submission order, draw a crisp card frame header + subtle divider cleanly.
     let hdr_r = UiRect::new(x, card_top, w, 30.0);
-    ui.push_rounded_rect(hdr_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(hdr_r, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         Icon::Wallpaper,
         UiRect::new(ix, card_top + 8.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, card_top, (iw - 50.0).max(40.0), 30.0),
         &format!("Background · {}", active_kind.label()),
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     let reset_resp = draw_icon_button(
         ui,
@@ -526,7 +523,7 @@ pub fn render_background_card(
         ui,
         UiRect::new(ix, y, iw, 16.0),
         "Generator Type",
-        TextStyle::ui(10.0, TEXT_MUTED),
+        TextStyle::ui(10.0, theme::active_theme().text_muted),
     );
     y += 18.0;
     let col_gap = 4.0;
@@ -565,7 +562,7 @@ pub fn render_background_card(
         }
     }
     y += 5.0 * 24.0 + 6.0;
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Per-generator controls (with live keyframe evaluation + toggles).

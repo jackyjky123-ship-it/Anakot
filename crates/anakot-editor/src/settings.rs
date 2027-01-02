@@ -59,6 +59,7 @@ impl AppSettings {
         }
     }
 
+    #[allow(dead_code)]
     pub fn load() -> Self {
         Self::load_from(&settings_path())
     }
@@ -70,6 +71,7 @@ impl AppSettings {
     }
 
     /// Atomically persist, preserving all non-studio keys already on disk.
+    #[cfg(test)]
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let mut store = SettingsStore::open(path);
         self.write_to(&mut store);

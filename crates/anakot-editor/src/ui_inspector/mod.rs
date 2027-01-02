@@ -27,12 +27,7 @@ use anakot_core::{
     TransitionPlacement, TransitionPreset, DEFAULT_SHAPE_STROKE_COLOR, DEFAULT_SHAPE_STROKE_WIDTH,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_ACTIVE_CONTROL, BG_CARD, BG_ELEVATED,
-    BG_INPUT, BG_INPUT_HOVER, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CLIP, RADIUS_CONTROL,
-    RADIUS_PILL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO,
-};
+use anakot_ui::theme::{self, TRACK_AUDIO, TRACK_CAPTION, TRACK_OVERLAY, TRACK_VIDEO};
 use anakot_ui::{
     draw_badge, draw_icon, draw_icon_button, draw_pill_input_row, draw_segmented_tabs, draw_slider,
     draw_text_button, draw_text_input, ButtonTone, HitMap, Icon, InputState, TextAlign,
@@ -123,12 +118,12 @@ pub fn render_inspector(
         state.pending_inspector_scroll_top = false;
     }
 
-    ui.push_rect(rect, BG_PANEL);
+    ui.push_rect(rect, theme::active_theme().bg_panel);
     ui.push_line(
         [rect.x + rect.w - 0.5, rect.y],
         [rect.x + rect.w - 0.5, rect.y + rect.h],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let pad = 12.0;
@@ -203,7 +198,7 @@ pub fn render_inspector(
             TrackKind::Caption => TRACK_CAPTION,
             TrackKind::Comment => TRACK_OVERLAY,
         };
-        ui.push_rounded_rect(hdr_rect, BG_CARD, RADIUS_CLIP, BORDER, 1.0);
+        ui.push_rounded_rect(hdr_rect, theme::active_theme().bg_card, theme::active_theme().radius_clip, theme::active_theme().border, 1.0);
         ui.push_rounded_rect(
             UiRect::new(hdr_rect.x + 6.0, hdr_rect.y + 7.0, 4.0, 16.0),
             accent,
@@ -215,7 +210,7 @@ pub fn render_inspector(
             ui,
             UiRect::new(hdr_rect.x + 16.0, hdr_rect.y, hdr_rect.w - 44.0, hdr_rect.h),
             &format!("Track {} ({:?})", track.name, track.kind),
-            TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+            TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
         );
         let close_r = UiRect::new(hdr_rect.x + hdr_rect.w - 24.0, hdr_rect.y + 6.0, 18.0, 18.0);
         hits.register("inspector:deselect_track", close_r, 6);
@@ -225,7 +220,7 @@ pub fn render_inspector(
             text,
             Icon::Close,
             UiRect::new(close_r.x + 3.0, close_r.y + 3.0, 12.0, 12.0),
-            if close_hov { TEXT_PRIMARY } else { TEXT_MUTED },
+            if close_hov { theme::active_theme().text_primary } else { theme::active_theme().text_muted },
         );
         if close_hov && input.mouse_pressed {
             state.select_track(None);
@@ -452,12 +447,12 @@ fn render_inspector_footer(
     input: &mut InputState,
 ) {
     let footer_r = UiRect::new(rect.x, footer_y, rect.w - 1.0, FOOTER_BAR_H);
-    ui.push_rect(footer_r, BG_PANEL);
+    ui.push_rect(footer_r, theme::active_theme().bg_panel);
     ui.push_line(
         [rect.x, footer_y + 0.5],
         [rect.x + rect.w - 1.0, footer_y + 0.5],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let no_selection =

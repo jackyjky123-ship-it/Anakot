@@ -4,7 +4,6 @@
 use crate::renderer::StudioRenderer;
 use crate::state::{CursorKind, EditorState};
 use crate::ui_updater::UpdaterUiPhase;
-use anakot_core::{CollisionMode, RationalTime, RippleTrimSide, TimelineTool};
 use anakot_gpu::{GpuContext, SurfaceState};
 use anakot_ui::{InputState, KeyAction, Modifiers};
 use std::sync::Arc;
@@ -72,236 +71,30 @@ pub(crate) fn dispatch_global_shortcuts(state: &mut EditorState, input: &mut Inp
         let mods = input.modifiers;
         let keys = std::mem::take(&mut input.keys_pressed);
         for key in keys {
-            match key {
-                KeyAction::Escape => {
-                    state.hub.new_modal.open = false;
-                    state.hub.open_path_modal_open = false;
-                    state.hub.overflow_entry_id = None;
-                    state.hub.overflow_anchor = None;
-                    state.hub.renaming_entry_id = None;
-                    state.show_settings_modal = false;
-                    state.show_mcp_modal = false;
-                    if state.updater.modal_open {
-                        state.updater.dismiss_later();
-                    }
-                }
-                KeyAction::Character(ref ch) if mods.primary() => {
-                    let modal_open = state.hub.new_modal.open
-                        || state.hub.open_path_modal_open
-                        || state.show_settings_modal
-                        || state.show_mcp_modal
-                        || state.updater.modal_open;
-                    if !modal_open {
-                        match ch.to_ascii_lowercase().as_str() {
-                            "n" => state.open_new_project_modal(),
-                            "o" => state.open_file_dialog(
-                                crate::state::FileDialogTarget::OpenWelcomeProject,
-                            ),
-                            "f" => input.focus("hub:search"),
-                            "," => state.open_settings(),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
+            crate::shortcuts::dispatch_hub_shortcut(state, input, &key, mods);
         }
         return;
     }
     if input.focused_field.is_some() {
         return;
     }
+
+    let modal_open = state.is_modal_open();
+    if !modal_open && state.show_header_menu {
+        let keys = std::mem::take(&mut input.keys_pressed);
+        for key in keys {
+            if !state.show_header_menu {
+                break;
+            }
+            state.handle_project_menu_key(&key);
+        }
+        return;
+    }
+
     let mods = input.modifiers;
     let keys = std::mem::take(&mut input.keys_pressed);
-
     for key in keys {
-        match key {
-            KeyAction::Escape => {
-                if state.updater.modal_open {
-                    match state.updater.phase {
-                        UpdaterUiPhase::Downloading { .. } => {
-                            state.updater.cancel_download();
-                            state.updater.dismiss_later();
-                        }
-                        UpdaterUiPhase::Verifying { .. }
-                        | UpdaterUiPhase::Installing { .. } => {}
-                        _ => {
-                            state.updater.dismiss_later();
-                        }
-                    }
-                }
-                state.show_export_modal = false;
-                state.show_shortcuts_modal = false;
-                state.show_settings_modal = false;
-                state.show_mcp_modal = false;
-                state.show_header_menu = false;
-                state.show_workspace_menu = false;
-                state.track_add_menu = None;
-                state.show_add_modifier_menu = false;
-                state.open_transition_picker = None;
-                state.show_blend_menu = false;
-                state.show_frame_rate_menu = false;
-                state.show_repeat_menu = false;
-                state.show_stabilization_menu = false;
-                state.show_upsampling_menu = false;
-                state.show_media_add_menu = false;
-                state.show_easing_menu = None;
-                state.chat.show_provider_menu = false;
-                state.chat.show_model_menu = false;
-                state.chat.show_thinking_menu = false;
-                state.show_fps_dropdown = false;
-                state.select_object_mode = false;
-                if state.layout_cfg.fullscreen_preview {
-                    state.toggle_preview_workspace();
-                }
-            }
-            KeyAction::Space => {
-                state.is_playing = !state.is_playing;
-            }
-            KeyAction::ArrowLeft => {
-                let frame = RationalTime::from_frames(1, state.manifest.fps).to_seconds();
-                let next = (state.playhead_sec - frame).max(0.0);
-                state.user_scrub_to(next);
-            }
-            KeyAction::ArrowRight => {
-                let frame = RationalTime::from_frames(1, state.manifest.fps).to_seconds();
-                let next = (state.playhead_sec + frame).min(state.total_duration_sec());
-                state.user_scrub_to(next);
-            }
-            KeyAction::Delete | KeyAction::Backspace => {
-                state.delete_selected(mods.shift);
-            }
-            KeyAction::Character(ref ch) => {
-                let lower = ch.to_ascii_lowercase();
-                if mods.primary() {
-                    match lower.as_str() {
-                        "1" => {
-                            state.toggle_inspector_pane();
-                        }
-                        "2" => {
-                            state.toggle_timeline_pane();
-                        }
-                        "3" => {
-                            state.toggle_ai_pane();
-                        }
-                        "e" => {
-                            state.show_export_modal = !state.show_export_modal;
-                            state.show_shortcuts_modal = false;
-                            state.show_settings_modal = false;
-                            state.show_mcp_modal = false;
-                        }
-                        "," => {
-                            if state.show_settings_modal {
-                                state.show_settings_modal = false;
-                            } else {
-                                state.open_settings();
-                            }
-                        }
-                        "k" => state.split_at_current_playhead(),
-                        "d" => state.duplicate_selected(),
-                        "c" if mods.shift => state.copy_selected_modifiers(),
-                        "v" if mods.shift => state.replace_selected_clip_properties(),
-                        "z" if mods.shift => state.redo(),
-                        "z" => state.undo(),
-                        "y" => state.redo(),
-                        _ => {}
-                    }
-                } else if mods.alt {
-                    match lower.as_str() {
-                        "o" => {
-                            state.collision_mode = CollisionMode::Overwrite;
-                            state.show_toast("Collision: Overwrite (Alt+O)");
-                        }
-                        "b" => {
-                            state.collision_mode = CollisionMode::Block;
-                            state.show_toast("Collision: Block (Alt+B)");
-                        }
-                        "n" => {
-                            state.collision_mode = CollisionMode::NewTrack;
-                            state.show_toast("Collision: New Track (Alt+N)");
-                        }
-                        _ => {}
-                    }
-                } else {
-                    match lower.as_str() {
-                        "v" => {
-                            state.active_tool = TimelineTool::Pointer;
-                            state.select_object_mode = false;
-                            state.show_ruler = false;
-                            state.ruler_measure = None;
-                        }
-                        "c" => {
-                            state.active_tool = TimelineTool::Cut;
-                            state.select_object_mode = false;
-                            state.show_ruler = false;
-                            state.ruler_measure = None;
-                        }
-                        "o" => {
-                            state.select_object_mode = !state.select_object_mode;
-                            if state.select_object_mode {
-                                state.active_tool = TimelineTool::Pointer;
-                                state.show_ruler = false;
-                                state.ruler_measure = None;
-                                state.show_toast("Select Object — drag a region over the preview");
-                            }
-                        }
-                        "n" => state.magnet_snap = !state.magnet_snap,
-                        "s" => state.split_at_current_playhead(),
-                        "q" => state.ripple_trim_selected(RippleTrimSide::Start),
-                        "w" => state.ripple_trim_selected(RippleTrimSide::End),
-                        "f" => {
-                            state.toggle_preview_workspace();
-                        }
-                        "r" => {
-                            state.show_ruler = !state.show_ruler;
-                            if !state.show_ruler {
-                                state.ruler_measure = None;
-                                state.show_toast("Ruler hidden");
-                            } else {
-                                state.select_object_mode = false;
-                                state.show_toast(
-                                    "Ruler ON (R) — drag on preview to measure px & angle",
-                                );
-                            }
-                        }
-                        "1" if !mods.shift => {
-                            state.playback_speed = 1.0;
-                            state.show_toast("Playback speed: 1x");
-                        }
-                        "k" if mods.shift => {
-                            state.show_keyframes = !state.show_keyframes;
-                        }
-                        "k" => {
-                            let was_non_normal = (state.playback_speed - 1.0).abs() > 0.05;
-                            if was_non_normal {
-                                state.playback_speed = 1.0;
-                                state.show_toast("Playback speed reset to 1x");
-                            }
-                            state.is_playing = !state.is_playing;
-                        }
-                        "j" => {
-                            state.playback_speed = 0.5;
-                            state.is_playing = true;
-                            state.show_toast("Playback: 0.5x (press 1 or K for 1x)");
-                        }
-                        "l" => {
-                            state.playback_speed = 2.0;
-                            state.is_playing = true;
-                            state.show_toast("Playback: 2x (press 1 or K for 1x)");
-                        }
-                        "?" => {
-                            if state.show_shortcuts_modal {
-                                state.show_shortcuts_modal = false;
-                            } else {
-                                state.open_shortcuts_modal();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
+        crate::shortcuts::dispatch_studio_shortcut(state, input, &key, mods);
     }
 }
 
@@ -334,9 +127,19 @@ impl ApplicationHandler for AnakotApp {
                 return;
             }
         };
+        self.state.system_theme_is_light = window
+            .theme()
+            .map(|t| matches!(t, winit::window::Theme::Light));
+        self.state.apply_settings();
         let phys = window.inner_size();
-        match GpuContext::new_for_surface(Arc::clone(&window), phys.width.max(1), phys.height.max(1)) {
+        match GpuContext::new_for_surface_with_power(
+            Arc::clone(&window),
+            phys.width.max(1),
+            phys.height.max(1),
+            self.state.gpu_wgpu_power_preference(),
+        ) {
             Ok((ctx, surface)) => {
+                self.state.set_gpu_adapter_info(&ctx.adapter_info());
                 let renderer = StudioRenderer::new(&ctx, surface.format());
                 window.request_redraw();
                 self.gpu = Some(WindowGpu {
@@ -367,11 +170,24 @@ impl ApplicationHandler for AnakotApp {
 
         match event {
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                self.state.request_exit();
+                if self.state.exit_requested {
+                    event_loop.exit();
+                } else if let Some(gpu) = &self.gpu {
+                    gpu.window.request_redraw();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.surface.resize(&gpu.ctx, new_size.width, new_size.height);
+                    gpu.window.request_redraw();
+                }
+            }
+            WindowEvent::ThemeChanged(new_theme) => {
+                self.state.system_theme_is_light =
+                    Some(matches!(new_theme, winit::window::Theme::Light));
+                self.state.apply_settings();
+                if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
             }
@@ -463,6 +279,10 @@ impl ApplicationHandler for AnakotApp {
                 self.last_frame = now;
 
                 self.handle_global_shortcuts();
+                if self.state.exit_requested {
+                    event_loop.exit();
+                    return;
+                }
                 let _keep_animating = self.state.tick(dt);
 
                 if let Some(gpu) = self.gpu.as_mut() {
@@ -521,6 +341,9 @@ impl ApplicationHandler for AnakotApp {
                         Err(_) => {}
                     }
                     self.input.end_frame();
+                    if self.state.exit_requested {
+                        event_loop.exit();
+                    }
                 }
             }
             _ => {}
@@ -544,6 +367,10 @@ impl ApplicationHandler for AnakotApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.exit_requested {
+            event_loop.exit();
+            return;
+        }
         let animating = self.is_animating();
         let decoding_media = self
             .gpu
@@ -703,23 +530,22 @@ mod tests {
     fn question_mark_toggles_shortcuts_modal_and_escape_closes() {
         let mut state = EditorState::new_demo(false);
         let mut input = InputState::new();
-        state.show_settings_modal = true;
+        state.open_settings();
 
         // Shift + / produces '?' with shift modifier held.
         input.modifiers.shift = true;
         press(&mut state, &mut input, KeyAction::Character("?".into()));
-        assert!(state.show_shortcuts_modal);
-        assert!(!state.show_settings_modal);
+        assert_eq!(state.active_modal(), crate::state::ActiveModal::Shortcuts);
 
         // Pressing ? again closes it.
         press(&mut state, &mut input, KeyAction::Character("?".into()));
-        assert!(!state.show_shortcuts_modal);
+        assert_eq!(state.active_modal(), crate::state::ActiveModal::None);
 
         // Re-open with ?, then close with Escape.
         press(&mut state, &mut input, KeyAction::Character("?".into()));
-        assert!(state.show_shortcuts_modal);
+        assert_eq!(state.active_modal(), crate::state::ActiveModal::Shortcuts);
         input.modifiers.shift = false;
         press(&mut state, &mut input, KeyAction::Escape);
-        assert!(!state.show_shortcuts_modal);
+        assert_eq!(state.active_modal(), crate::state::ActiveModal::None);
     }
 }

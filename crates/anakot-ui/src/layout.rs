@@ -385,11 +385,48 @@ pub struct StudioLayout {
 /// the user's saved `LayoutConfig`: on narrow windows, the right AI dock hides
 /// first, then the left dock reduces and collapses only when there is not enough
 /// width left for a usable center preview.
+/// User-configurable layout options for the preview center zone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewLayoutOptions {
+    /// When `false`, hides the left Preview Rail and bottom Transport Bar
+    /// while keeping the right Tool Rail accessible.
+    pub controls_visible: bool,
+    /// Padding (logical px) around the aspect-fitted preview stage.
+    pub padding_px: f32,
+}
+
+impl Default for PreviewLayoutOptions {
+    fn default() -> Self {
+        Self {
+            controls_visible: true,
+            padding_px: 16.0,
+        }
+    }
+}
+
+/// Compute the full 5-zone studio layout using default preview options.
 pub fn compute_studio_layout(
     width: f32,
     height: f32,
     cfg: &LayoutConfig,
     stage_aspect: f32,
+) -> StudioLayout {
+    compute_studio_layout_with_options(
+        width,
+        height,
+        cfg,
+        stage_aspect,
+        PreviewLayoutOptions::default(),
+    )
+}
+
+/// Compute the full 5-zone studio layout with explicit preview chrome options.
+pub fn compute_studio_layout_with_options(
+    width: f32,
+    height: f32,
+    cfg: &LayoutConfig,
+    stage_aspect: f32,
+    preview: PreviewLayoutOptions,
 ) -> StudioLayout {
     let w = width.max(320.0);
     let h = height.max(240.0);
@@ -623,7 +660,7 @@ pub fn compute_studio_layout(
 
     // Center preview sub-layout: left preview rail + main canvas + right preview tool rail
     // + bottom transport bar.
-    let rail_w = if cfg.fullscreen_preview {
+    let rail_w = if cfg.fullscreen_preview || !preview.controls_visible {
         0.0
     } else {
         PREVIEW_RAIL_WIDTH.min((center_zone.w * 0.16).max(36.0))
@@ -642,7 +679,11 @@ pub fn compute_studio_layout(
     );
     let preview_inner_x = center_zone.x + rail_w;
     let preview_inner_w = (center_zone.w - rail_w - tool_w).max(1.0);
-    let transport_h = TRANSPORT_HEIGHT.min(center_zone.h * 0.3);
+    let transport_h = if !preview.controls_visible {
+        0.0
+    } else {
+        TRANSPORT_HEIGHT.min(center_zone.h * 0.3)
+    };
     let transport_bar = UiRect::new(
         preview_inner_x,
         center_zone.y + center_zone.h - transport_h,
@@ -655,7 +696,8 @@ pub fn compute_studio_layout(
         preview_inner_w,
         (center_zone.h - transport_h).max(1.0),
     );
-    let preview_stage = fit_aspect_rect(preview_canvas, stage_aspect, 18.0);
+    let preview_stage =
+        fit_aspect_rect(preview_canvas, stage_aspect, preview.padding_px.clamp(0.0, 200.0));
 
     // Bottom timeline sub-layout: action bar + (track headers | ruler+lanes+hscroll) | stereo dB meter.
     let (
@@ -867,5 +909,48 @@ mod tests {
         // Reset restores Effects defaults
         let reset = prefs.reset_active_preset();
         assert_eq!(reset, WorkspacePreset::Effects.default_layout());
+    }
+
+    #[test]
+    fn settings_hook_preview_layout_controls_visible_and_padding() {
+        let cfg = WorkspacePreset::Edit.default_layout();
+        let shown = compute_studio_layout_with_options(
+            1440.0,
+            900.0,
+            &cfg,
+            16.0 / 9.0,
+            PreviewLayoutOptions {
+                controls_visible: true,
+                padding_px: 16.0,
+            },
+        );
+        let hidden = compute_studio_layout_with_options(
+            1440.0,
+            900.0,
+            &cfg,
+            16.0 / 9.0,
+            PreviewLayoutOptions {
+                controls_visible: false,
+                padding_px: 16.0,
+            },
+        );
+        assert!(shown.preview_rail.w > 0.0);
+        assert!(shown.transport_bar.h > 0.0);
+        assert_eq!(hidden.preview_rail.w, 0.0);
+        assert_eq!(hidden.transport_bar.h, 0.0);
+        assert!(hidden.preview_tool_rail.w >= 36.0, "right tool rail stays accessible");
+        assert!(hidden.preview_stage.w > shown.preview_stage.w);
+
+        let padded = compute_studio_layout_with_options(
+            1440.0,
+            900.0,
+            &cfg,
+            16.0 / 9.0,
+            PreviewLayoutOptions {
+                controls_visible: true,
+                padding_px: 64.0,
+            },
+        );
+        assert!(padded.preview_stage.w < shown.preview_stage.w);
     }
 }

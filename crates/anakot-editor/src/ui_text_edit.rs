@@ -24,10 +24,7 @@ use anakot_core::{
     TextShadow, TextStripData, TextValign, TimelineTool,
 };
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, ACCENT_SOFT, BG_CARD, BG_ELEVATED, BG_INPUT, BORDER,
-    BORDER_FOCUS, BORDER_SUBTLE, RADIUS_CONTROL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_slider, draw_text_button, draw_text_input, ButtonTone,
     HitMap, Icon, InputState, KeyAction, TextAlign, TextEditState, TextRenderer, TextStyle,
@@ -346,7 +343,7 @@ pub fn render_inline_text_editor_overlay(
         box_r,
         theme::hex_alpha(0x11111b, 0.88),
         8.0,
-        BORDER_FOCUS,
+        theme::active_theme().border_focus,
         1.75,
     );
 
@@ -391,7 +388,7 @@ pub fn render_inline_text_editor_overlay(
                 if sx1 > sx0 + 0.5 {
                     overlay.push_rounded_rect(
                         UiRect::new(sx0, ly + 1.0, sx1 - sx0, (line_h - 2.0).max(6.0)),
-                        ACCENT_SOFT,
+                        theme::active_theme().text_selection_color,
                         3.0,
                         [0.0; 4],
                         0.0,
@@ -408,7 +405,7 @@ pub fn render_inline_text_editor_overlay(
                 line_rect,
                 "Type text…",
                 TextStyle {
-                    color: TEXT_MUTED,
+                    color: theme::active_theme().text_muted,
                     ..preview_style
                 },
             );
@@ -429,7 +426,7 @@ pub fn render_inline_text_editor_overlay(
                     [cx, ly + 2.0],
                     [cx, ly + line_h - 2.0],
                     2.0,
-                    ACCENT_LAVENDER,
+                    theme::active_theme().accent_hover,
                 );
             }
         }
@@ -444,7 +441,7 @@ pub fn render_inline_text_editor_overlay(
         ""
     };
     let hint = format!("{dir_tag}Enter commit · Shift+Enter newline · Esc cancel");
-    let hstyle = TextStyle::ui(9.5, TEXT_SECONDARY).with_align(TextAlign::Center);
+    let hstyle = TextStyle::ui(9.5, theme::active_theme().text_secondary).with_align(TextAlign::Center);
     let (hw, _) = text.measure_line(&hint, hstyle);
     let pill_w = (hw + 16.0).min((stage.w - 16.0).max(100.0));
     let pill_h = 20.0;
@@ -458,9 +455,9 @@ pub fn render_inline_text_editor_overlay(
     let pill_r = UiRect::new(pill_x, pill_y, pill_w, pill_h);
     overlay.push_rounded_rect(
         pill_r,
-        theme::with_alpha(BG_ELEVATED, 0.94),
+        theme::with_alpha(theme::active_theme().bg_elevated, 0.94),
         6.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
         1.0,
     );
     text.draw_label(overlay, pill_r, &hint, hstyle);
@@ -506,7 +503,7 @@ fn compute_inline_text_stage_rect(
     let resolved = resolve_text_for_clip(
         clip,
         local_t,
-        state.manifest.default_font_family.as_deref(),
+        state.resolved_default_font_family(),
     )?;
 
     let sx_stage = stage.w / state.manifest.width.max(1) as f32;
@@ -764,13 +761,13 @@ fn draw_text_slider_row(
         ui,
         UiRect::new(x, y, (w - val_w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     text.draw_label(
         ui,
         UiRect::new(x + w - val_w - kf_w - 4.0, y, val_w, 16.0),
         value_label,
-        TextStyle::mono(10.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     let kf_clicked = draw_kf_btn(
         ui,
@@ -818,13 +815,13 @@ fn draw_text_color_row(
         ui,
         UiRect::new(x, y, (w - preview_w - kf_w - 10.0).max(40.0), 18.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     ui.push_rounded_rect(
         UiRect::new(x + w - kf_w - preview_w - 6.0, y + 1.0, preview_w, 16.0),
         color,
         4.0,
-        BORDER,
+        theme::active_theme().border,
         1.0,
     );
     let kf_clicked = draw_kf_btn(
@@ -853,7 +850,7 @@ fn draw_text_color_row(
             r,
             sw,
             3.5,
-            if selected { ACCENT_MAUVE } else { BORDER_SUBTLE },
+            if selected { theme::active_theme().accent } else { theme::active_theme().border_subtle },
             if selected { 1.8 } else { 1.0 },
         );
         if in_scroll && r.contains(input.mouse_pos[0], input.mouse_pos[1]) && input.mouse_pressed {
@@ -884,7 +881,7 @@ fn draw_text_mode_row<T: Copy + PartialEq>(
         ui,
         UiRect::new(x, y, (w - kf_w - 6.0).max(40.0), 16.0),
         label,
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let kf_clicked = if let Some(active) = kf_active {
         draw_kf_btn(
@@ -971,12 +968,12 @@ pub fn render_text_inspector_cards(
     let resolved = resolve_text_for_clip(
         clip,
         local_t,
-        state.manifest.default_font_family.as_deref(),
+        state.resolved_default_font_family(),
     )
     .unwrap_or_else(|| {
         let mut tmp = clip.clone();
         tmp.text = Some(crate::quick_add::default_quick_add_text_data());
-        resolve_text_for_clip(&tmp, local_t, state.manifest.default_font_family.as_deref())
+        resolve_text_for_clip(&tmp, local_t, state.resolved_default_font_family())
             .expect("default text resolves")
     });
 
@@ -984,19 +981,19 @@ pub fn render_text_inspector_cards(
     // CARD 1: Text (Content, Font Family List, H-Align, V-Align, Direction)
     // =======================================================================
     let hdr1 = UiRect::new(x, y, w, 30.0);
-    ui.push_rounded_rect(hdr1, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(hdr1, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         Icon::TextLayer,
         UiRect::new(ix, y + 8.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, y, (iw - 84.0).max(40.0), 30.0),
         "Text",
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     // Quick button to enter inline preview editing directly from the inspector
     let inline_btn = draw_text_button(
@@ -1034,7 +1031,7 @@ pub fn render_text_inspector_cards(
         ui,
         UiRect::new(ix, y, (iw - 26.0).max(40.0), 16.0),
         "Content",
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let content_kf_clicked = draw_kf_btn(
         ui,
@@ -1108,7 +1105,7 @@ pub fn render_text_inspector_cards(
         ui,
         UiRect::new(ix, y, (iw - 56.0).max(40.0), 16.0),
         "Font Families",
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let browse_resp = draw_text_button(
         ui,
@@ -1150,12 +1147,12 @@ pub fn render_text_inspector_cards(
         7,
     );
     let name_r = UiRect::new(ix + arrow_w + 4.0, y, (iw - arrow_w * 2.0 - 8.0).max(40.0), 24.0);
-    ui.push_rounded_rect(name_r, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(name_r, theme::active_theme().bg_input, 5.0, theme::active_theme().border_subtle, 1.0);
     text.draw_label(
         ui,
         UiRect::new(name_r.x + 8.0, name_r.y, (name_r.w - 16.0).max(16.0), name_r.h),
         &active_primary,
-        TextStyle::ui(11.0, TEXT_PRIMARY),
+        TextStyle::ui(11.0, theme::active_theme().text_primary),
     );
     let next_resp = draw_icon_button(
         ui,
@@ -1195,12 +1192,12 @@ pub fn render_text_inspector_cards(
             let mut remove_idx: Option<usize> = None;
             for (idx, fam) in fams.iter().enumerate().skip(1) {
                 let chip_r = UiRect::new(ix, y, iw - 24.0, 20.0);
-                ui.push_rounded_rect(chip_r, BG_ELEVATED, 4.0, BORDER_SUBTLE, 1.0);
+                ui.push_rounded_rect(chip_r, theme::active_theme().bg_elevated, 4.0, theme::active_theme().border_subtle, 1.0);
                 text.draw_label(
                     ui,
                     UiRect::new(chip_r.x + 6.0, chip_r.y, (chip_r.w - 12.0).max(16.0), chip_r.h),
                     &format!("Fallback {idx}: {fam}"),
-                    TextStyle::ui(9.5, TEXT_SECONDARY),
+                    TextStyle::ui(9.5, theme::active_theme().text_secondary),
                 );
                 let del_r = UiRect::new(ix + iw - 20.0, y, 20.0, 20.0);
                 if in_scroll
@@ -1320,7 +1317,7 @@ pub fn render_text_inspector_cards(
                 ui,
                 UiRect::new(ix + 44.0, y, (iw - 88.0).max(24.0), 20.0),
                 &format!("{}/{}", inline_state.font_picker_page + 1, total_pages),
-                TextStyle::mono(9.5, TEXT_MUTED).with_align(TextAlign::Center),
+                TextStyle::mono(9.5, theme::active_theme().text_muted).with_align(TextAlign::Center),
             );
             let p_next = draw_text_button(
                 ui,
@@ -1436,19 +1433,19 @@ pub fn render_text_inspector_cards(
     //         Background Box, Outline, Shadow, Reset)
     // =======================================================================
     let hdr2 = UiRect::new(x, y, w, 30.0);
-    ui.push_rounded_rect(hdr2, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(hdr2, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         Icon::Palette,
         UiRect::new(ix, y + 8.0, 14.0, 14.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(ix + 20.0, y, (iw - 50.0).max(40.0), 30.0),
         "Appearance",
-        TextStyle::ui_bold(11.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_primary),
     );
     let reset_resp = draw_icon_button(
         ui,
@@ -1660,7 +1657,7 @@ pub fn render_text_inspector_cards(
         toggle_col_kf(state, &clip_id, "text.color", local_t, resolved.color);
     }
 
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Background Box Section
@@ -1668,7 +1665,7 @@ pub fn render_text_inspector_cards(
         ui,
         UiRect::new(ix, y, (iw - 58.0).max(40.0), 20.0),
         "Background Box",
-        TextStyle::ui_bold(10.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_primary),
     );
     let box_toggle = draw_text_button(
         ui,
@@ -1786,7 +1783,7 @@ pub fn render_text_inspector_cards(
         }
     }
 
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Outline Section
@@ -1794,7 +1791,7 @@ pub fn render_text_inspector_cards(
         ui,
         UiRect::new(ix, y, iw, 16.0),
         "Outline",
-        TextStyle::ui_bold(10.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_primary),
     );
     y += 20.0;
 
@@ -1883,7 +1880,7 @@ pub fn render_text_inspector_cards(
         );
     }
 
-    ui.push_line([ix, y], [ix + iw, y], 1.0, BORDER_SUBTLE);
+    ui.push_line([ix, y], [ix + iw, y], 1.0, theme::active_theme().border_subtle);
     y += 8.0;
 
     // Shadow Section (Color, Distance, Direction, Width, Blur)
@@ -1891,7 +1888,7 @@ pub fn render_text_inspector_cards(
         ui,
         UiRect::new(ix, y, iw, 16.0),
         "Drop Shadow",
-        TextStyle::ui_bold(10.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(10.5, theme::active_theme().text_primary),
     );
     y += 20.0;
 

@@ -9,11 +9,17 @@
 mod app;
 mod audio;
 mod branding;
+mod cache_manager;
 mod chat;
+mod cli_installer;
+mod code_highlight;
+mod project_menu;
 mod quick_add;
 mod renderer;
 mod settings;
+mod shortcuts;
 mod state;
+mod ui_about;
 mod ui_background;
 mod ui_chat;
 mod ui_header;
@@ -23,6 +29,7 @@ mod ui_mcp;
 mod ui_paint;
 mod ui_preferences;
 mod ui_preview;
+mod ui_project_modals;
 mod ui_properties;
 mod ui_settings;
 mod ui_shape;
@@ -36,6 +43,13 @@ use crate::renderer::StudioRenderer;
 use crate::state::EditorState;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DemoSettingsTarget {
+    Default,
+    Category(anakot_settings::PreferenceCategory),
+    Search,
+}
+
 struct CliArgs {
     project: Option<PathBuf>,
     snapshot: Option<PathBuf>,
@@ -46,15 +60,21 @@ struct CliArgs {
     demo_update_modal: bool,
     demo_modifiers: bool,
     demo_media_folders: bool,
-    demo_settings: bool,
+    demo_settings: Option<DemoSettingsTarget>,
     demo_mcp: bool,
     demo_shortcuts: bool,
+    demo_about: bool,
+    demo_save_as: bool,
+    demo_missing_media: bool,
+    demo_confirm_unsaved: bool,
     welcome: bool,
     demo_hub_new_modal: bool,
     demo_hub_missing: bool,
     demo_hub_empty: bool,
     demo_hub_overflow: bool,
     demo_add_menu: bool,
+    demo_project_menu: bool,
+    demo_project_submenu: bool,
 }
 
 /// Detect `--tts-cli` anywhere in CLI arguments and return the sub-arguments
@@ -81,7 +101,7 @@ pub fn try_extract_mcp_cli_args(raw_args: &[String]) -> Option<Vec<String>> {
 }
 
 fn parse_args(raw_args: &[String]) -> CliArgs {
-    let mut args = raw_args.iter();
+    let mut args = raw_args.iter().peekable();
     let mut cli = CliArgs {
         project: None,
         snapshot: None,
@@ -92,15 +112,21 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
         demo_update_modal: false,
         demo_modifiers: false,
         demo_media_folders: false,
-        demo_settings: false,
+        demo_settings: None,
         demo_mcp: false,
         demo_shortcuts: false,
+        demo_about: false,
+        demo_save_as: false,
+        demo_missing_media: false,
+        demo_confirm_unsaved: false,
         welcome: false,
         demo_hub_new_modal: false,
         demo_hub_missing: false,
         demo_hub_empty: false,
         demo_hub_overflow: false,
         demo_add_menu: false,
+        demo_project_menu: false,
+        demo_project_submenu: false,
     };
 
     while let Some(arg) = args.next() {
@@ -144,13 +170,40 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
                 cli.demo_media_folders = true;
             }
             "--demo-settings" => {
-                cli.demo_settings = true;
+                let target = match args.peek().map(|s| s.as_str()) {
+                    Some("search") => {
+                        let _ = args.next();
+                        DemoSettingsTarget::Search
+                    }
+                    Some(cat_str) if !cat_str.starts_with('-') => {
+                        if let Some(cat) = anakot_settings::PreferenceCategory::from_key(cat_str) {
+                            let _ = args.next();
+                            DemoSettingsTarget::Category(cat)
+                        } else {
+                            DemoSettingsTarget::Default
+                        }
+                    }
+                    _ => DemoSettingsTarget::Default,
+                };
+                cli.demo_settings = Some(target);
             }
             "--demo-mcp" => {
                 cli.demo_mcp = true;
             }
             "--demo-shortcuts" => {
                 cli.demo_shortcuts = true;
+            }
+            "--demo-about" => {
+                cli.demo_about = true;
+            }
+            "--demo-save-as" => {
+                cli.demo_save_as = true;
+            }
+            "--demo-missing-media" => {
+                cli.demo_missing_media = true;
+            }
+            "--demo-confirm-unsaved" => {
+                cli.demo_confirm_unsaved = true;
             }
             "--welcome" | "--hub" => {
                 cli.welcome = true;
@@ -174,13 +227,19 @@ fn parse_args(raw_args: &[String]) -> CliArgs {
             "--demo-add-menu" => {
                 cli.demo_add_menu = true;
             }
+            "--demo-project-menu" => {
+                cli.demo_project_menu = true;
+            }
+            "--demo-project-submenu" => {
+                cli.demo_project_submenu = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "Anakot Studio — Pure-Rust wgpu + Slang NLE & Real-Time AI Co-Editor\n\
                      \n\
                      USAGE:\n\
                        anakot [--project <dir>] [--welcome] [--workspace <edit|effects|ai|preview>] [--width 1440] [--height 900]\n\
-                       anakot --snapshot <out.png> [--welcome] [--workspace <edit|effects|ai|preview>] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings] [--demo-mcp] [--demo-shortcuts]\n\
+                       anakot --snapshot <out.png> [--welcome] [--workspace <edit|effects|ai|preview>] [--width 1440] [--height 900] [--demo-ai-streaming] [--demo-update-modal] [--demo-modifiers] [--demo-settings [appearance|general|performance|cache|integrations|trust|search]] [--demo-mcp] [--demo-shortcuts] [--demo-about] [--demo-save-as] [--demo-missing-media] [--demo-confirm-unsaved] [--demo-project-menu] [--demo-project-submenu]\n\
                        anakot --mcp [--project <dir>]\n\
                        anakot --mcp-install <antigravity|claude|codex|opencode|all>\n\
                        anakot --mcp-status\n\
@@ -281,8 +340,16 @@ fn main() {
         state.updater.seed_demo_update_modal();
     }
 
-    if cli.demo_settings {
-        state.open_settings();
+    if let Some(target) = cli.demo_settings {
+        match target {
+            DemoSettingsTarget::Default => state.open_settings(),
+            DemoSettingsTarget::Category(cat) => state.open_settings_at(cat),
+            DemoSettingsTarget::Search => {
+                state.open_settings();
+                state.settings_ui.search_edit = anakot_ui::TextEditState::new("snap", false);
+                state.settings_ui.pending_focus_field = Some("settings:search".to_string());
+            }
+        }
     }
 
     if cli.demo_mcp {
@@ -291,6 +358,45 @@ fn main() {
 
     if cli.demo_shortcuts {
         state.open_shortcuts_modal();
+    }
+
+    if cli.demo_about {
+        state.open_about_modal();
+    }
+
+    if cli.demo_save_as {
+        state.open_save_as_modal();
+    }
+
+    if cli.demo_missing_media {
+        let mut next = state.manifest.clone();
+        let mut m1 = anakot_core::Clip::new(
+            "demo-missing-vid",
+            "track-v1",
+            anakot_core::TrackKind::Video,
+            "b-roll-intro.mp4",
+            2.0,
+            3.0,
+        );
+        m1.source_path = Some("assets/video/b-roll-intro.mp4".to_string());
+        let mut m2 = anakot_core::Clip::new(
+            "demo-missing-motion",
+            "track-v2",
+            anakot_core::TrackKind::Video,
+            "Lower Third Card",
+            5.0,
+            2.5,
+        );
+        m2.motion_scene = Some("motion/lower-third-missing.motion.json".to_string());
+        next.clips.push(m1);
+        next.clips.push(m2);
+        state.commit_manifest(next);
+        state.open_find_missing_media();
+    }
+
+    if cli.demo_confirm_unsaved {
+        state.add_track(anakot_core::TrackKind::Video);
+        state.request_exit();
     }
 
     if cli.demo_hub_empty {
@@ -335,6 +441,12 @@ fn main() {
             track_id: "track-v2".into(),
             anchor: anakot_gpu::UiRect::new(112.0, 682.0, 21.0, 21.0),
         });
+    }
+
+    if cli.demo_project_submenu {
+        state.open_project_menu_submenu();
+    } else if cli.demo_project_menu {
+        state.toggle_project_menu();
     }
 
     if let Some(out_path) = cli.snapshot {
@@ -520,7 +632,7 @@ mod tests {
             renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
 
         // 1. Export modal intercepts click on top of play/pause button (underlying button must NOT toggle!).
-        state.show_export_modal = true;
+        state.open_modal(state::ActiveModal::Export);
         let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
         let mut click_behind = InputState::new();
         click_behind.mouse_pos = [play_r.x + 8.0, play_r.y + 8.0];
@@ -535,7 +647,11 @@ mod tests {
             1.0,
         );
         assert!(!state.is_playing, "modal backdrop click must not trigger transport play");
-        assert!(!state.show_export_modal, "clicking modal backdrop closes modal");
+        assert_eq!(
+            state.active_modal(),
+            state::ActiveModal::None,
+            "clicking modal backdrop closes modal"
+        );
 
         // 2. FPS dropdown click selects 60 fps WITHOUT focusing Canvas Width underneath.
         state.idle_tab = state::InspectorIdleTab::Project;
@@ -2168,7 +2284,7 @@ mod tests {
         assert_eq!(state.manifest.clips.len(), clips_before + 2);
         let added_txt = state.primary_selected_clip().unwrap();
         assert_eq!(added_txt.strip_type, Some(anakot_core::StripType::Text));
-        assert!((added_txt.duration - 4.0).abs() < 1e-6);
+        assert!((added_txt.duration - 5.0).abs() < 1e-6);
         assert!(added_txt.intro_transition.is_none() && added_txt.outro_transition.is_none());
         assert!(added_txt.fade_in.is_none() && added_txt.fade_out.is_none());
         assert!(!state.prop_text_collapsed && state.prop_transform_collapsed);
@@ -2226,16 +2342,25 @@ mod tests {
             900.0,
             1.0,
         );
-        assert!(state.show_settings_modal, "gear button opens Settings modal");
+        assert_eq!(
+            state.active_modal(),
+            state::ActiveModal::Settings,
+            "gear button opens Settings modal"
+        );
+        // Opens on Appearance › Interface now that Interface preferences are implemented.
         for key in [
             "modal:settings_card",
-            "settings:toggle_guides",
-            "settings:toggle_ruler",
-            "settings:toggle_magnet",
-            "settings:toggle_follow_ai",
-            "settings:toggle_auto_updates",
-            "settings:check_updates",
-            "settings:reset_defaults",
+            "settings:cat:appearance",
+            "settings:cat:general",
+            "settings:cat:performance",
+            "settings:cat:cache",
+            "settings:cat:integrations",
+            "settings:search",
+            "settings:pref:window_style",
+            "settings:pref:color_scheme",
+            "settings:pref:theme_color",
+            "settings:theme_preset:0",
+            "settings:reset_category",
             "settings:done",
         ] {
             assert!(
@@ -2244,8 +2369,36 @@ mod tests {
             );
         }
 
+        // Switch to General to verify studio toggles & updates card.
+        let gen_btn = renderer.hits.rect_of("settings:cat:general").unwrap();
+        let mut click_gen = InputState::new();
+        click_gen.mouse_pos = [gen_btn.x + 12.0, gen_btn.y + 12.0];
+        click_gen.on_left_press();
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut click_gen,
+            1440.0,
+            900.0,
+            1.0,
+        );
+        for key in [
+            "settings:pref:show_guides",
+            "settings:pref:show_ruler",
+            "settings:pref:magnet_snap",
+            "settings:pref:follow_ai",
+            "settings:pref:auto_check_updates",
+            "settings:check_updates",
+        ] {
+            assert!(
+                renderer.hits.rect_of(key).is_some(),
+                "missing General settings target `{key}`"
+            );
+        }
+
         // Toggle Safe-Area Guides and confirm it applies live and persists to disk.
-        let guides_btn = renderer.hits.rect_of("settings:toggle_guides").unwrap();
+        let guides_btn = renderer.hits.rect_of("settings:pref:show_guides").unwrap();
         let mut click_guides = InputState::new();
         click_guides.mouse_pos = [guides_btn.x + 20.0, guides_btn.y + 18.0];
         click_guides.on_left_press();
@@ -2278,7 +2431,7 @@ mod tests {
             900.0,
             1.0,
         );
-        assert!(!state.show_settings_modal);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
 
         // Header menu also has a Settings row.
         let menu_btn = renderer.hits.rect_of("header:menu").unwrap();
@@ -2351,8 +2504,18 @@ mod tests {
             900.0,
             1.0,
         );
-        assert!(state.show_settings_modal);
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
         assert!(renderer.hits.rect_of("modal:settings_card").is_some());
+        state.settings_ui.select_category(anakot_settings::PreferenceCategory::General);
+        renderer.render_frame(
+            &ctx,
+            &target.view,
+            &mut state,
+            &mut InputState::new(),
+            1440.0,
+            900.0,
+            1.0,
+        );
         assert!(renderer.hits.rect_of("settings:check_updates").is_some());
     }
 
@@ -2458,7 +2621,7 @@ mod tests {
         click_mcp.mouse_pos = [mcp_btn.x + 12.0, mcp_btn.y + 10.0];
         click_mcp.on_left_press();
         renderer.render_frame(&ctx, &target.view, &mut state, &mut click_mcp, 1440.0, 900.0, 1.0);
-        assert!(state.show_mcp_modal);
+        assert_eq!(state.active_modal(), state::ActiveModal::Mcp);
         for key in [
             "modal:mcp_card",
             "modal:close_mcp",
@@ -2491,7 +2654,7 @@ mod tests {
             1.0,
         );
         assert!(!state.is_playing);
-        assert!(!state.show_mcp_modal);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
 
         // Compact 960x600 renders cleanly without panic
         state.open_mcp_modal();
@@ -2881,7 +3044,7 @@ mod tests {
         assert_eq!(shape_clip.track_id, "track-v2");
         assert!(shape_clip.shape.is_some());
         assert!((shape_clip.timeline_start - 9.0).abs() < 1e-6);
-        assert!((shape_clip.duration - 4.0).abs() < 1e-6);
+        assert!((shape_clip.duration - 5.0).abs() < 1e-6);
         assert!(shape_clip.intro_transition.is_none() && shape_clip.outro_transition.is_none());
         assert!(shape_clip.fade_in.is_none() && shape_clip.fade_out.is_none());
         assert!((state.inspector_scroll_y - 0.0).abs() < 1e-3);
@@ -3158,7 +3321,7 @@ mod tests {
         assert_eq!(img_clip.id, img_id);
         assert_eq!(img_clip.strip_type, Some(anakot_core::StripType::Image));
         assert!((img_clip.timeline_start - captured_playhead).abs() < 1e-6);
-        assert!((img_clip.duration - 4.0).abs() < 1e-6);
+        assert!((img_clip.duration - 5.0).abs() < 1e-6);
         assert!(img_clip.intro_transition.is_none() && img_clip.outro_transition.is_none());
         assert_ne!(img_clip.track_id, "track-v2");
         assert_eq!(state.clip_tab, state::InspectorClipTab::Effect);
@@ -4234,5 +4397,2138 @@ mod tests {
         renderer.render_frame(&ctx, &target.view, &mut state, &mut vo_in, 1440.0, 900.0, 1.0);
         assert_eq!(vo_in.focused_field.as_deref(), Some("inspector:tts_script"));
         assert!(renderer.hits.rect_of("inspector:tts_generate").is_some());
+    }
+
+    #[test]
+    fn header_menu_sectioned_dropdown_submenu_hover_click_and_zero_clickthrough() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+
+        // 1. Clicking header:menu opens the sectioned Project options menu.
+        let menu_btn = renderer.hits.rect_of("header:menu").unwrap();
+        let mut click_open = InputState::new();
+        click_open.mouse_pos = [menu_btn.x + 14.0, menu_btn.y + 14.0];
+        click_open.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_open, 1440.0, 900.0, 1.0);
+        assert!(state.show_header_menu);
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        // Expected current-capability rows on a demo (non-disk) project:
+        for id in [
+            "header_menu:new_project",
+            "header_menu:open_project",
+            "header_menu:new_track",
+            "header_menu:import",
+            "header_menu:find_missing_media",
+            "header_menu:save",
+            "header_menu:save_as",
+            "header_menu:undo",
+            "header_menu:redo",
+            "header_menu:settings",
+            "header_menu:mcp",
+            "header_menu:shortcuts",
+            "header_menu:check_updates",
+            "header_menu:about",
+            "header_menu:close",
+        ] {
+            assert!(renderer.hits.rect_of(id).is_some(), "missing row {id}");
+        }
+        // Only Restart Local Service stays capability-hidden:
+        assert!(
+            renderer
+                .hits
+                .rect_of("header_menu:restart_local_service")
+                .is_none(),
+            "unexpected row header_menu:restart_local_service"
+        );
+
+        // Section ordering top-to-bottom across all 15 rows:
+        let ys: Vec<f32> = [
+            "header_menu:new_project",
+            "header_menu:open_project",
+            "header_menu:new_track",
+            "header_menu:import",
+            "header_menu:find_missing_media",
+            "header_menu:save",
+            "header_menu:save_as",
+            "header_menu:undo",
+            "header_menu:redo",
+            "header_menu:settings",
+            "header_menu:mcp",
+            "header_menu:shortcuts",
+            "header_menu:check_updates",
+            "header_menu:about",
+            "header_menu:close",
+        ]
+        .iter()
+        .map(|id| renderer.hits.rect_of(id).unwrap().y)
+        .collect();
+        for pair in ys.windows(2) {
+            assert!(pair[1] > pair[0], "rows must be ordered top-to-bottom");
+        }
+
+        // 2. Clicking disabled Undo row keeps menu open with zero click-through.
+        let undo_r = renderer.hits.rect_of("header_menu:undo").unwrap();
+        let mut click_disabled = InputState::new();
+        click_disabled.mouse_pos = [undo_r.x + 20.0, undo_r.y + 10.0];
+        click_disabled.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_disabled, 1440.0, 900.0, 1.0);
+        assert!(state.show_header_menu, "clicking disabled row keeps menu open");
+
+        // 3. Clicking outside (over transport:play_pause) dismisses menu with zero click-through.
+        let play_r = renderer.hits.rect_of("transport:play_pause").unwrap();
+        assert!(!state.is_playing);
+        let mut outside = InputState::new();
+        outside.mouse_pos = [play_r.x + 10.0, play_r.y + 10.0];
+        outside.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut outside, 1440.0, 900.0, 1.0);
+        assert!(!state.show_header_menu);
+        assert!(!state.is_playing, "outside click must not click through to play/pause");
+
+        // 4. Hovering New Track opens submenu with all 4 track kinds; clicking Audio Track adds it.
+        state.toggle_project_menu();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let new_track_r = renderer.hits.rect_of("header_menu:new_track").unwrap();
+        let mut hover_nt = InputState::new();
+        hover_nt.mouse_pos = [new_track_r.x + 80.0, new_track_r.y + 14.0];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut hover_nt, 1440.0, 900.0, 1.0);
+        assert!(state.project_menu_ui.submenu_open);
+        for sub_id in [
+            "header_menu:new_track:comment",
+            "header_menu:new_track:caption",
+            "header_menu:new_track:video",
+            "header_menu:new_track:audio",
+        ] {
+            let sr = renderer
+                .hits
+                .rect_of(sub_id)
+                .unwrap_or_else(|| panic!("missing submenu row {sub_id}"));
+            assert!(
+                sr.x + sr.w <= new_track_r.x + 1.0,
+                "submenu must flip left of right-aligned main menu"
+            );
+        }
+
+        // Hover-tunnel: diagonal move over Import (sibling row below New Track) keeps submenu open briefly.
+        let import_r = renderer.hits.rect_of("header_menu:import").unwrap();
+        state.time_sec = 10.0;
+        let mut tunnel_move = InputState::new();
+        tunnel_move.mouse_pos = [import_r.x + 20.0, import_r.y + 12.0];
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut tunnel_move, 1440.0, 900.0, 1.0);
+        assert!(
+            state.project_menu_ui.submenu_open,
+            "hover tunnel should preserve submenu during brief diagonal transit"
+        );
+
+        // Clicking Audio Track adds an audio track and closes the menu.
+        let tracks_before = state.manifest.tracks.len();
+        let audio_r = renderer.hits.rect_of("header_menu:new_track:audio").unwrap();
+        let mut click_audio = InputState::new();
+        click_audio.mouse_pos = [audio_r.x + 20.0, audio_r.y + 14.0];
+        click_audio.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_audio, 1440.0, 900.0, 1.0);
+        assert!(!state.show_header_menu);
+        assert_eq!(state.manifest.tracks.len(), tracks_before + 1);
+        assert_eq!(
+            state.manifest.tracks.last().unwrap().kind,
+            anakot_core::TrackKind::Audio
+        );
+
+        // 5. Undo is now enabled and clicking it reverts the added track.
+        state.toggle_project_menu();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let undo_r2 = renderer.hits.rect_of("header_menu:undo").unwrap();
+        let mut click_undo = InputState::new();
+        click_undo.mouse_pos = [undo_r2.x + 20.0, undo_r2.y + 14.0];
+        click_undo.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_undo, 1440.0, 900.0, 1.0);
+        assert_eq!(state.manifest.tracks.len(), tracks_before);
+
+        // 6. Close action sets exit_requested cleanly.
+        state.toggle_project_menu();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let close_r = renderer.hits.rect_of("header_menu:close").unwrap();
+        let mut click_close = InputState::new();
+        click_close.mouse_pos = [close_r.x + 20.0, close_r.y + 14.0];
+        click_close.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_close, 1440.0, 900.0, 1.0);
+        assert!(state.exit_requested);
+        assert!(!state.show_header_menu);
+    }
+
+    #[test]
+    fn header_menu_keyboard_navigation_and_submenu_activation() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.toggle_project_menu();
+
+        // Down x3 -> New Track, Right -> open submenu, Down -> Caption Track, Space -> activate!
+        let tracks_before = state.manifest.tracks.len();
+        let mut nav = InputState::new();
+        nav.keys_pressed = vec![
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowRight,
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::Space,
+        ];
+        crate::app::dispatch_global_shortcuts(&mut state, &mut nav);
+        assert!(!state.show_header_menu);
+        assert!(!state.is_playing, "Space inside menu must activate row, not play timeline");
+        assert_eq!(state.manifest.tracks.len(), tracks_before + 1);
+        assert_eq!(
+            state.manifest.tracks.last().unwrap().kind,
+            anakot_core::TrackKind::Caption
+        );
+
+        // Escape closes submenu first, then closes the menu without toggling preview preset.
+        state.open_project_menu_submenu();
+        assert!(state.project_menu_ui.submenu_open);
+        let mut esc1 = InputState::new();
+        esc1.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        crate::app::dispatch_global_shortcuts(&mut state, &mut esc1);
+        assert!(state.show_header_menu, "first Esc closes only submenu");
+        assert!(!state.project_menu_ui.submenu_open);
+
+        let mut esc2 = InputState::new();
+        esc2.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut esc2, 1440.0, 900.0, 1.0);
+        assert!(!state.show_header_menu, "second Esc closes menu via render_frame too");
+    }
+
+    #[test]
+    fn header_menu_save_action_persists_disk_project_and_ctrl_q_requests_exit() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = crate::welcome::create_welcome_project(tmp.path(), "Disk Test").unwrap();
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::open_folder(&project_dir, false).unwrap();
+        state.toggle_project_menu();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+
+        // Disk-backed project exposes the Save row.
+        let save_r = renderer
+            .hits
+            .rect_of("header_menu:save")
+            .expect("disk-backed project must expose Save");
+        let mut click_save = InputState::new();
+        click_save.mouse_pos = [save_r.x + 20.0, save_r.y + 14.0];
+        click_save.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_save, 1440.0, 900.0, 1.0);
+        assert!(!state.show_header_menu);
+        assert!(matches!(state.save_status, state::ProjectSaveStatus::Saved));
+        assert!(project_dir.join("project.json").exists());
+
+        // Ctrl+Q requests exit cleanly.
+        let mut ctrl_q = InputState::new();
+        ctrl_q.modifiers.ctrl = true;
+        ctrl_q.keys_pressed.push(anakot_ui::KeyAction::Character("q".into()));
+        crate::app::dispatch_global_shortcuts(&mut state, &mut ctrl_q);
+        assert!(state.exit_requested);
+    }
+
+    #[test]
+    fn active_modal_mutual_exclusion_and_demo_settings_cli_parsing() {
+        let mut state = EditorState::new_demo(false);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+        assert!(!state.is_modal_open());
+
+        state.open_settings();
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
+        state.open_shortcuts_modal();
+        assert_eq!(state.active_modal(), state::ActiveModal::Shortcuts);
+        state.open_mcp_modal();
+        assert_eq!(state.active_modal(), state::ActiveModal::Mcp);
+        state.open_new_project_modal();
+        assert_eq!(state.active_modal(), state::ActiveModal::NewProject);
+        assert!(!state.hub.open_path_modal_open);
+        state.close_modal();
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+        assert!(!state.hub.new_modal.open);
+
+        // Escape inside Settings closes an open choice popover before closing modal.
+        state.open_settings();
+        state.settings_ui.open_choice = Some((
+            anakot_settings::PreferenceId::WindowStyle,
+            anakot_gpu::UiRect::new(0.0, 0.0, 120.0, 28.0),
+        ));
+        state.handle_settings_escape();
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
+        assert!(state.settings_ui.open_choice.is_none());
+        state.handle_settings_escape();
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+
+        // CLI parser supports bare flag, every category, search, and trailing flags.
+        let bare = parse_args(&["--demo-settings".into()]);
+        assert_eq!(bare.demo_settings, Some(DemoSettingsTarget::Default));
+
+        let with_next_flag = parse_args(&["--demo-settings".into(), "--welcome".into()]);
+        assert_eq!(with_next_flag.demo_settings, Some(DemoSettingsTarget::Default));
+        assert!(with_next_flag.welcome);
+
+        for (arg, expected) in [
+            ("appearance", anakot_settings::PreferenceCategory::Appearance),
+            ("general", anakot_settings::PreferenceCategory::General),
+            ("performance", anakot_settings::PreferenceCategory::Performance),
+            ("cache", anakot_settings::PreferenceCategory::Cache),
+            ("integrations", anakot_settings::PreferenceCategory::Integrations),
+            ("trust", anakot_settings::PreferenceCategory::Trust),
+        ] {
+            let parsed = parse_args(&["--demo-settings".into(), arg.into()]);
+            assert_eq!(parsed.demo_settings, Some(DemoSettingsTarget::Category(expected)));
+        }
+
+        let search = parse_args(&["--demo-settings".into(), "search".into()]);
+        assert_eq!(search.demo_settings, Some(DemoSettingsTarget::Search));
+    }
+
+    #[test]
+    fn settings_two_pane_search_categories_reset_and_narrow_layout() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.open_settings();
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut input = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1440.0, 900.0, 1.0);
+
+        // Category switching works via left rail.
+        let integ_btn = renderer.hits.rect_of("settings:cat:integrations").unwrap();
+        let mut click_integ = InputState::new();
+        click_integ.mouse_pos = [integ_btn.x + 12.0, integ_btn.y + 12.0];
+        click_integ.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_integ, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.settings_ui.active_category,
+            anakot_settings::PreferenceCategory::Integrations
+        );
+        assert!(renderer.hits.rect_of("settings:pref:mcp_enabled").is_some());
+        assert!(renderer.hits.rect_of("settings:open_mcp").is_some());
+
+        // Switching back to General and modifying a preference exposes per-row Reset
+        // and Reset Category only clears that category (keeping MCP override intact).
+        state.set_preference(
+            anakot_settings::PreferenceId::McpEnabled,
+            anakot_settings::PreferenceValue::Bool(false),
+        ).unwrap();
+        state.settings_ui.select_category(anakot_settings::PreferenceCategory::General);
+        state.set_preference(
+            anakot_settings::PreferenceId::ShowGuides,
+            anakot_settings::PreferenceValue::Bool(true),
+        ).unwrap();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(
+            renderer.hits.rect_of("settings:reset:show_guides").is_some(),
+            "non-default row exposes per-row reset button"
+        );
+        let reset_cat_r = renderer.hits.rect_of("settings:reset_category").unwrap();
+        let mut click_reset = InputState::new();
+        click_reset.mouse_pos = [reset_cat_r.x + 20.0, reset_cat_r.y + 12.0];
+        click_reset.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_reset, 1440.0, 900.0, 1.0);
+        assert!(!state.settings.show_guides, "General reset restores ShowGuides");
+        assert!(
+            !state.settings.mcp_enabled,
+            "Reset General must NOT reset Integrations prefs"
+        );
+
+        // Search filtering + empty state + Clear Search + global shortcut suppression.
+        let search_r = renderer.hits.rect_of("settings:search").unwrap();
+        let mut click_search = InputState::new();
+        click_search.mouse_pos = [search_r.x + 20.0, search_r.y + 14.0];
+        click_search.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_search, 1440.0, 900.0, 1.0);
+        assert_eq!(click_search.focused_field.as_deref(), Some("settings:search"));
+
+        // Global Space shortcut must not start playback while search is focused.
+        click_search.keys_pressed.push(anakot_ui::KeyAction::Space);
+        crate::app::dispatch_global_shortcuts(&mut state, &mut click_search);
+        assert!(!state.is_playing);
+
+        state.settings_ui.search_edit = anakot_ui::TextEditState::new("zzz_no_match_zzz", false);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:search_empty_clear").is_some());
+
+        let clear_r = renderer.hits.rect_of("settings:search_empty_clear").unwrap();
+        let mut click_clear = InputState::new();
+        click_clear.mouse_pos = [clear_r.x + 12.0, clear_r.y + 12.0];
+        click_clear.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_clear, 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.search_edit.text.is_empty());
+
+        // Narrow viewport (600x500) collapses cleanly without panicking.
+        let narrow = ctx.create_offscreen_target(600, 500);
+        let mut narrow_r = StudioRenderer::new(&ctx, narrow.format);
+        narrow_r.render_frame(&ctx, &narrow.view, &mut state, &mut InputState::new(), 600.0, 500.0, 1.0);
+        assert!(narrow_r.hits.rect_of("modal:settings_card").is_some());
+        assert!(narrow_r.hits.rect_of("settings:cat:general").is_some());
+    }
+
+    #[test]
+    fn settings_hub_mode_focus_persists_and_blocks_clickthrough() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let mut state = EditorState::new_welcome(false);
+        state.open_settings();
+
+        let target = ctx.create_offscreen_target(1280, 800);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut input = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut input, 1280.0, 800.0, 1.0);
+
+        let search_r = renderer.hits.rect_of("settings:search").unwrap();
+        let mut click_search = InputState::new();
+        click_search.mouse_pos = [search_r.x + 16.0, search_r.y + 12.0];
+        click_search.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_search, 1280.0, 800.0, 1.0);
+        assert_eq!(
+            click_search.focused_field.as_deref(),
+            Some("settings:search"),
+            "Hub mode must propagate Settings search focus back to InputState"
+        );
+    }
+
+    struct ThemeResetGuard;
+    impl Drop for ThemeResetGuard {
+        fn drop(&mut self) {
+            anakot_ui::theme::reset_active_theme();
+        }
+    }
+
+    static THEME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn theme_interface_settings_live_update_and_reload_persistence() {
+        let _lock = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _reset = ThemeResetGuard;
+        anakot_ui::theme::reset_active_theme();
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(path.clone());
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::WindowStyle,
+                anakot_settings::PreferenceValue::Text("compact".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            anakot_ui::theme::active_theme().window_style,
+            anakot_settings::WindowStyle::Compact
+        );
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::ColorScheme,
+                anakot_settings::PreferenceValue::Text("light".into()),
+            )
+            .unwrap();
+        assert!(anakot_ui::theme::active_theme().is_light);
+
+        state
+            .set_preference_input(anakot_settings::PreferenceId::ThemeColor, "#2563eb")
+            .unwrap();
+        let th = anakot_ui::theme::active_theme();
+        assert!(anakot_ui::theme::contrast_ratio(th.text_on_accent, th.accent) >= 4.5);
+
+        // Reset global theme, reload store from disk, and verify reapply matches.
+        anakot_ui::theme::reset_active_theme();
+        assert!(!anakot_ui::theme::active_theme().is_light);
+
+        let mut reloaded = EditorState::new_demo(false);
+        reloaded.set_settings_store_path(path);
+        let th2 = anakot_ui::theme::active_theme();
+        assert!(th2.is_light);
+        assert_eq!(th2.window_style, anakot_settings::WindowStyle::Compact);
+        assert_eq!(th2.accent, th.accent);
+
+        // Resetting Appearance restores defaults without touching General toggles.
+        reloaded
+            .set_preference(
+                anakot_settings::PreferenceId::ShowGuides,
+                anakot_settings::PreferenceValue::Bool(true),
+            )
+            .unwrap();
+        reloaded.reset_settings_category(anakot_settings::PreferenceCategory::Appearance);
+        let th3 = anakot_ui::theme::active_theme();
+        assert!(!th3.is_light);
+        assert_eq!(th3.window_style, anakot_settings::WindowStyle::Studio);
+        assert!(reloaded.settings.show_guides);
+    }
+
+    #[test]
+    fn theme_snapshots_render_across_light_dark_window_styles_and_custom_accent() {
+        let _lock = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _reset = ThemeResetGuard;
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(960, 600);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut state = EditorState::new_demo(false);
+        state.open_settings_at(anakot_settings::PreferenceCategory::Appearance);
+
+        for (style, scheme, accent) in [
+            (
+                anakot_settings::WindowStyle::Studio,
+                anakot_settings::ColorScheme::Dark,
+                [0xcb, 0xa6, 0xf7],
+            ),
+            (
+                anakot_settings::WindowStyle::Studio,
+                anakot_settings::ColorScheme::Light,
+                [0xcb, 0xa6, 0xf7],
+            ),
+            (
+                anakot_settings::WindowStyle::Compact,
+                anakot_settings::ColorScheme::Dark,
+                [0xcb, 0xa6, 0xf7],
+            ),
+            (
+                anakot_settings::WindowStyle::Elevated,
+                anakot_settings::ColorScheme::Dark,
+                [0xfa, 0xb3, 0x87],
+            ),
+            (
+                anakot_settings::WindowStyle::Studio,
+                anakot_settings::ColorScheme::Light,
+                [0x25, 0x63, 0xeb],
+            ),
+        ] {
+            anakot_ui::theme::set_active_theme(anakot_ui::theme::ThemeSpec {
+                window_style: style,
+                color_scheme: scheme,
+                accent_rgb: accent,
+                system_is_light: None,
+                ..Default::default()
+            });
+            renderer.render_frame(
+                &ctx,
+                &target.view,
+                &mut state,
+                &mut InputState::new(),
+                960.0,
+                600.0,
+                1.0,
+            );
+            assert!(renderer.hits.rect_of("settings:theme_preset:0").is_some());
+        }
+
+        // Verify clear_color reflects uniform Latte Crust in Light mode vs Mocha Crust in Dark.
+        anakot_ui::theme::set_active_theme(anakot_ui::theme::ThemeSpec {
+            color_scheme: anakot_settings::ColorScheme::Light,
+            ..Default::default()
+        });
+        let light_cc = anakot_ui::theme::clear_color();
+        assert!((light_cc.r - (0xdc as f64 / 255.0)).abs() < 0.01);
+        anakot_ui::theme::reset_active_theme();
+        let dark_cc = anakot_ui::theme::clear_color();
+        assert!((dark_cc.r - (0x11 as f64 / 255.0)).abs() < 0.01);
+    }
+
+    // ---- Phase 5 runtime hook tests ----
+
+    #[test]
+    fn settings_hook_caption_font_size_and_background_caption_vs_video() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.manifest.tracks.push(anakot_core::Track {
+            id: "track-c1".into(),
+            kind: anakot_core::TrackKind::Caption,
+            name: "C1".into(),
+            muted: false,
+            hidden: false,
+            locked: false,
+            order: -1,
+            channel: Some(10),
+        });
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::CaptionFontSize,
+                anakot_settings::PreferenceValue::Int(72),
+            )
+            .unwrap();
+        state
+            .set_preference_input(
+                anakot_settings::PreferenceId::CaptionBackgroundColor,
+                "#223344dd",
+            )
+            .unwrap();
+
+        state.playhead_sec = 10.0;
+        let cap_id = quick_add::add_text_layer(&mut state, "track-c1").unwrap();
+        let cap = state.manifest.clips.iter().find(|c| c.id == cap_id).unwrap();
+        let cap_td = cap.text.as_ref().unwrap();
+        assert_eq!(cap_td.size, 72.0);
+        assert_eq!(cap_td.box_enabled, Some(true), "Caption tracks auto-enable box");
+        assert_eq!(cap_td.box_color.as_deref(), Some("#223344dd"));
+
+        state.playhead_sec = 12.0;
+        let vid_id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        let vid = state.manifest.clips.iter().find(|c| c.id == vid_id).unwrap();
+        let vid_td = vid.text.as_ref().unwrap();
+        assert_eq!(vid_td.size, 72.0);
+        assert_eq!(vid_td.box_enabled, Some(false), "Video text tracks keep box off");
+        assert_eq!(vid_td.box_color.as_deref(), Some("#223344dd"));
+    }
+
+    #[test]
+    fn settings_hook_text_font_family_quick_add_and_resolve_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.manifest.default_font_family = None;
+        state
+            .set_preference_input(anakot_settings::PreferenceId::TextFontFamily, "Inter")
+            .unwrap();
+        assert_eq!(state.resolved_default_font_family(), Some("Inter"));
+
+        state.playhead_sec = 10.0;
+        let id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        let clip = state.manifest.clips.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(clip.text.as_ref().unwrap().font_family.as_deref(), Some("Inter"));
+
+        // Manifest override still takes precedence over global setting fallback.
+        state.manifest.default_font_family = Some("JetBrains Mono".into());
+        assert_eq!(state.resolved_default_font_family(), Some("JetBrains Mono"));
+    }
+
+    #[test]
+    fn settings_hook_default_visual_duration_sec_across_layer_types() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::DefaultVisualDurationSec,
+                anakot_settings::PreferenceValue::Float(2.5),
+            )
+            .unwrap();
+
+        state.playhead_sec = 10.0;
+        let t_id = quick_add::add_text_layer(&mut state, "track-v2").unwrap();
+        state.playhead_sec = 14.0;
+        let s_id = quick_add::add_shape_layer(&mut state, "track-v2").unwrap();
+        state.playhead_sec = 18.0;
+        let p_id = quick_add::add_paint_layer(&mut state, "track-v2").unwrap();
+
+        for id in [t_id, s_id, p_id] {
+            let clip = state.manifest.clips.iter().find(|c| c.id == id).unwrap();
+            assert!((clip.duration - 2.5).abs() < 1e-4, "clip {id} duration should be 2.5s");
+        }
+    }
+
+    #[test]
+    fn settings_hook_timeline_snap_radius_px_alters_snapping() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.magnet_snap = true;
+        state.pixels_per_sec = 100.0;
+        state.playhead_sec = 5.0; // snap target at 5.0s
+
+        // At 100 px/s, 5.20s is 20px away from playhead 5.0s.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineSnapRadiusPx,
+                anakot_settings::PreferenceValue::Int(5),
+            )
+            .unwrap();
+        let tight = state.snap_time(5.20, &[]);
+        assert!(
+            (tight - 5.0).abs() > 0.05,
+            "5px radius must not snap 20px away (got {tight})"
+        );
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineSnapRadiusPx,
+                anakot_settings::PreferenceValue::Int(30),
+            )
+            .unwrap();
+        let wide = state.snap_time(5.20, &[]);
+        assert!(
+            (wide - 5.0).abs() < 1e-4,
+            "30px radius must snap 20px away (got {wide})"
+        );
+    }
+
+    #[test]
+    fn settings_hook_timeline_selection_follows_playhead_stack_gaps_and_drag_guard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineSelectionFollowsPlayhead,
+                anakot_settings::PreferenceValue::Bool(true),
+            )
+            .unwrap();
+
+        // Demo has clip-scene-1 on V2 (0..4.5s) above audio on A1/A2.
+        state.user_scrub_to(1.0);
+        assert_eq!(state.selected_clip_ids, vec!["clip-scene-1".to_string()]);
+
+        // Empty gap clears selection.
+        state.user_scrub_to(30.0);
+        assert!(state.selected_clip_ids.is_empty());
+
+        // Dragging prevents selection churn.
+        state.select_single_clip(Some("clip-scene-2".into()));
+        state.active_drag = Some(state::ActiveDrag::ScrubRuler);
+        state.playhead_sec = 1.0;
+        state.sync_selection_to_playhead();
+        assert_eq!(state.selected_clip_ids, vec!["clip-scene-2".to_string()]);
+        state.active_drag = None;
+    }
+
+    #[test]
+    fn settings_hook_timeline_scrub_stops_playback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+
+        // Default true: scrubbing pauses playback.
+        state.is_playing = true;
+        state.user_scrub_to(2.0);
+        assert!(!state.is_playing);
+
+        // Disabled: scrubbing keeps playback running.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineScrubStopsPlayback,
+                anakot_settings::PreferenceValue::Bool(false),
+            )
+            .unwrap();
+        state.is_playing = true;
+        state.user_scrub_to(3.0);
+        assert!(state.is_playing);
+    }
+
+    #[test]
+    fn settings_hook_timeline_playhead_follow_edge_page_center_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.pixels_per_sec = 100.0;
+        state.last_timeline_tracks_width = 400.0; // 4.0s visible window
+
+        // Off: scroll never changes.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelinePlayheadFollow,
+                anakot_settings::PreferenceValue::Text("off".into()),
+            )
+            .unwrap();
+        state.scroll_x_sec = 0.0;
+        state.ensure_time_visible(7.0);
+        assert!((state.scroll_x_sec - 0.0).abs() < 1e-6);
+
+        // Center: centers playhead inside the 4.0s window.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelinePlayheadFollow,
+                anakot_settings::PreferenceValue::Text("center".into()),
+            )
+            .unwrap();
+        state.ensure_time_visible(5.0);
+        assert!((state.scroll_x_sec - 3.0).abs() < 0.05);
+
+        // Page: stays put inside window, jumps ahead past end.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelinePlayheadFollow,
+                anakot_settings::PreferenceValue::Text("page".into()),
+            )
+            .unwrap();
+        state.scroll_x_sec = 0.0;
+        state.ensure_time_visible(3.2);
+        assert!((state.scroll_x_sec - 0.0).abs() < 1e-6);
+        state.ensure_time_visible(4.2);
+        assert!(state.scroll_x_sec > 3.5);
+
+        // Edge: nudges smoothly before reaching the right edge.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelinePlayheadFollow,
+                anakot_settings::PreferenceValue::Text("edge".into()),
+            )
+            .unwrap();
+        state.scroll_x_sec = 0.0;
+        state.ensure_time_visible(3.85);
+        assert!(state.scroll_x_sec > 0.1);
+    }
+
+    #[test]
+    fn settings_hook_timeline_scroll_speed_pct_scales_horizontal_wheel() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.pixels_per_sec = 120.0;
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let tracks = layout.timeline_tracks.unwrap();
+
+        let run_wheel = |state: &mut EditorState, renderer: &mut StudioRenderer| -> f64 {
+            state.scroll_x_sec = 0.0;
+            let mut inp = InputState::new();
+            inp.mouse_pos = [tracks.x + 80.0, tracks.y + 40.0];
+            inp.wheel_delta = [-2.0, 0.0];
+            renderer.render_frame(&ctx, &target.view, state, &mut inp, 1440.0, 900.0, 1.0);
+            state.scroll_x_sec
+        };
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineScrollSpeedPct,
+                anakot_settings::PreferenceValue::Int(100),
+            )
+            .unwrap();
+        let base_dx = run_wheel(&mut state, &mut renderer);
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::TimelineScrollSpeedPct,
+                anakot_settings::PreferenceValue::Int(200),
+            )
+            .unwrap();
+        let fast_dx = run_wheel(&mut state, &mut renderer);
+        assert!(base_dx > 0.1);
+        assert!((fast_dx - base_dx * 2.0).abs() < 0.05, "200% speed doubles scroll delta");
+    }
+
+    #[test]
+    fn settings_hook_default_audio_crossfade_sec_applies_to_audio_transitions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::DefaultAudioCrossfadeSec,
+                anakot_settings::PreferenceValue::Float(1.2),
+            )
+            .unwrap();
+
+        let audio_id = state
+            .manifest
+            .clips
+            .iter()
+            .find(|c| c.kind == anakot_core::TrackKind::Audio)
+            .expect("demo audio clip")
+            .id
+            .clone();
+        assert!(state.apply_default_audio_transition(
+            &audio_id,
+            anakot_core::TransitionPlacement::Intro,
+            anakot_core::TransitionKind::Fade,
+        ));
+        let updated = state.manifest.clips.iter().find(|c| c.id == audio_id).unwrap();
+        let tr = updated.intro_transition.as_ref().unwrap();
+        assert!((tr.duration - 1.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn settings_hook_preview_controls_visible_padding_and_shadow_size() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        let default_layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(default_layout.preview_rail.w > 0.0);
+        assert!(default_layout.transport_bar.h > 0.0);
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::PreviewControlsVisible,
+                anakot_settings::PreferenceValue::Bool(false),
+            )
+            .unwrap();
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::PreviewPaddingPx,
+                anakot_settings::PreferenceValue::Int(48),
+            )
+            .unwrap();
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::PreviewShadowSizePx,
+                anakot_settings::PreferenceValue::Int(0),
+            )
+            .unwrap();
+        assert_eq!(state.preview_shadow_size_px(), 0.0);
+
+        let hidden_layout =
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert_eq!(hidden_layout.preview_rail.w, 0.0);
+        assert_eq!(hidden_layout.transport_bar.h, 0.0);
+        assert!(hidden_layout.preview_tool_rail.w > 0.0);
+        assert!(renderer.hits.rect_of("transport:play_pause").is_none());
+    }
+
+    #[test]
+    fn settings_hook_text_selection_color_and_gpu_power_preference() {
+        let _lock = THEME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _reset = ThemeResetGuard;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+
+        state
+            .set_preference_input(
+                anakot_settings::PreferenceId::TextSelectionColor,
+                "#3399ff88",
+            )
+            .unwrap();
+        let spec = state.active_theme_spec();
+        assert_eq!(spec.text_selection_rgba, [0x33, 0x99, 0xff, 0x88]);
+        let sel = anakot_ui::theme::ThemePalette::from_spec(spec).text_selection_color;
+        assert!((sel[0] - 0x33 as f32 / 255.0).abs() < 1e-4);
+        assert!((sel[2] - 1.0).abs() < 1e-4);
+
+        for (key, expected) in [
+            ("high_performance", wgpu::PowerPreference::HighPerformance),
+            ("default", wgpu::PowerPreference::None),
+            ("low_power", wgpu::PowerPreference::LowPower),
+        ] {
+            state
+                .set_preference(
+                    anakot_settings::PreferenceId::GpuPowerPreference,
+                    anakot_settings::PreferenceValue::Text(key.into()),
+                )
+                .unwrap();
+            assert_eq!(state.gpu_wgpu_power_preference(), expected);
+        }
+    }
+
+    #[test]
+    fn settings_hook_invalid_numeric_and_color_inputs_clamp_or_revert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(path.clone());
+
+        // Out-of-range numeric values clamp cleanly.
+        state
+            .set_preference_input(anakot_settings::PreferenceId::CaptionFontSize, "9999")
+            .unwrap();
+        assert_eq!(state.caption_font_size(), 240.0);
+
+        // Non-numeric / invalid color inputs fail without corrupting stored values.
+        assert!(state
+            .set_preference_input(anakot_settings::PreferenceId::CaptionFontSize, "not_a_number")
+            .is_err());
+        assert_eq!(state.caption_font_size(), 240.0);
+
+        assert!(state
+            .set_preference_input(anakot_settings::PreferenceId::CaptionBackgroundColor, "nope")
+            .is_err());
+        assert_eq!(state.caption_background_color_hex(), "#11111bcc");
+
+        // Reload confirms persisted values contain no garbage.
+        let reopened = anakot_settings::SettingsStore::open(&path);
+        assert_eq!(
+            anakot_settings::PreferenceSource::int(&reopened, anakot_settings::PreferenceId::CaptionFontSize),
+            240
+        );
+        assert_eq!(
+            anakot_settings::PreferenceSource::text(&reopened, anakot_settings::PreferenceId::CaptionBackgroundColor),
+            "#11111bcc"
+        );
+    }
+
+    #[test]
+    fn integrations_gemini_byok_save_mask_env_reset_isolation_and_tts_deeplink() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("settings.json");
+        let secrets_path = tmp.path().join("secrets.json");
+
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(settings_path.clone());
+        state.tts_secrets_path_override = Some(secrets_path.clone());
+        state.tts_env_key_override = Some(None);
+        state.refresh_tts_api_key_status();
+        assert!(!state.tts_key_status.configured);
+
+        // Unconfigured Audio TTS card shows `Set API Key…` deep-link button.
+        state.select_single_clip(None);
+        state.idle_tab = state::InspectorIdleTab::Audio;
+        state.layout_cfg.show_inspector = true;
+        state.tts_card_collapsed = false;
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let set_btn = renderer
+            .hits
+            .rect_of("inspector:tts_set_api_key")
+            .expect("TTS card must show Set API Key… when unconfigured");
+
+        let mut click = InputState::new();
+        click.mouse_pos = [set_btn.x + 12.0, set_btn.y + 10.0];
+        click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
+        assert_eq!(
+            state.settings_ui.active_category,
+            anakot_settings::PreferenceCategory::Integrations
+        );
+        assert!(state.settings_ui.gemini_key_editing);
+        assert_eq!(
+            click.focused_field.as_deref(),
+            Some("settings:gemini_key_input"),
+            "deep-link must focus the masked Gemini API key input immediately"
+        );
+        assert!(state.settings_ui.pending_focus_field.is_none());
+
+        // Subsequent idle frame preserves focus on the masked key field.
+        click.mouse_pressed = false;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            click.focused_field.as_deref(),
+            Some("settings:gemini_key_input")
+        );
+
+        // Save key -> 0600 secrets.json, masked status, zero leakage into settings.json.
+        let secret = "AIzaSyTEST_BYOK_SECRET_9999";
+        state.save_tts_api_key(secret).unwrap();
+        assert!(state.tts_key_status.configured);
+        assert_eq!(state.tts_key_status.source, anakot_tts::TtsKeySource::SecretsFile);
+        assert_eq!(state.tts_key_status.masked_key.as_deref(), Some("AIza...9999"));
+        assert!(state.settings_ui.gemini_key_edit.text.is_empty());
+        assert!(!state.settings_ui.gemini_key_editing);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secrets_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let settings_raw = std::fs::read_to_string(&settings_path).unwrap_or_default();
+        assert!(!settings_raw.contains(secret), "plaintext secret leaked to settings.json");
+        assert!(
+            state.toast.as_ref().is_none_or(|(m, _)| !m.contains(secret)),
+            "plaintext secret leaked to toast"
+        );
+
+        // Resetting Integrations category must NEVER erase secrets.json.
+        state.reset_settings_category(anakot_settings::PreferenceCategory::Integrations);
+        state.refresh_tts_api_key_status();
+        assert!(state.tts_saved_key_present);
+        assert_eq!(state.tts_key_status.masked_key.as_deref(), Some("AIza...9999"));
+
+        // Env override takes precedence over saved key.
+        state.tts_env_key_override = Some(Some("AIzaSyENV_OVERRIDE_7777".into()));
+        state.refresh_tts_api_key_status();
+        assert_eq!(state.tts_key_status.source, anakot_tts::TtsKeySource::Env);
+        assert_eq!(state.tts_key_status.masked_key.as_deref(), Some("AIza...7777"));
+
+        // Clearing saved key clears file while keeping env precedence intact.
+        state.clear_tts_api_key().unwrap();
+        assert!(!state.tts_saved_key_present);
+    }
+
+    #[test]
+    fn integrations_ffmpeg_path_override_and_async_probe_polling() {
+        use std::sync::Mutex;
+        static FFMPEG_TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _lock = FFMPEG_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        struct ResetOverride;
+        impl Drop for ResetOverride {
+            fn drop(&mut self) {
+                anakot_media::waveform::set_ffmpeg_binary_override(None);
+            }
+        }
+        let _guard = ResetOverride;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_ffmpeg = tmp.path().join("ffmpeg");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &fake_ffmpeg,
+                "#!/bin/sh\necho 'ffmpeg version 7.1-test Copyright (c) FFmpeg'\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&fake_ffmpeg, "").unwrap();
+
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::FfmpegBinaryPath,
+                anakot_settings::PreferenceValue::Text(fake_ffmpeg.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+
+        // Poll async probe until completed (bounded ~1s).
+        for _ in 0..100 {
+            if !matches!(
+                state.settings_ui.ffmpeg_probe,
+                ui_settings::FfmpegProbeState::Checking
+            ) {
+                break;
+            }
+            let _ = state.tick(0.016);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        #[cfg(unix)]
+        match &state.settings_ui.ffmpeg_probe {
+            ui_settings::FfmpegProbeState::Available { version, .. } => {
+                assert!(version.contains("7.1-test"), "unexpected version: {version}");
+            }
+            other => panic!("expected Available probe result, got {other:?}"),
+        }
+
+        // Invalid path transitions probe to Unavailable.
+        let missing = tmp.path().join("nonexistent-ffmpeg");
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::FfmpegBinaryPath,
+                anakot_settings::PreferenceValue::Text(missing.to_string_lossy().into_owned()),
+            )
+            .unwrap();
+        for _ in 0..100 {
+            if !matches!(
+                state.settings_ui.ffmpeg_probe,
+                ui_settings::FfmpegProbeState::Checking
+            ) {
+                break;
+            }
+            let _ = state.tick(0.016);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(
+            state.settings_ui.ffmpeg_probe,
+            ui_settings::FfmpegProbeState::Unavailable(_)
+        ));
+
+        // Reset clears override back to blank auto-detect.
+        state.reset_preference(anakot_settings::PreferenceId::FfmpegBinaryPath);
+        assert_eq!(
+            anakot_settings::PreferenceSource::text(
+                &state.settings_store,
+                anakot_settings::PreferenceId::FfmpegBinaryPath
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn cache_settings_page_scan_two_step_confirm_and_busy_disable() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let tts_cache = proj.join(".cache").join("tts");
+        let project_json = proj.join("project.json");
+        std::fs::create_dir_all(&tts_cache).unwrap();
+        std::fs::write(tts_cache.join("vo.wav"), vec![7u8; 512]).unwrap();
+        std::fs::write(&project_json, r#"{"name":"keep"}"#).unwrap();
+
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.project_root = Some(proj.clone());
+        state.open_settings_at(anakot_settings::PreferenceCategory::Cache);
+        for _ in 0..100 {
+            if !state.settings_ui.cache.scanning {
+                break;
+            }
+            let _ = state.tick(0.016);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+
+        // Step 1: clicking Clear arms inline two-step confirm without deleting files yet.
+        let clear_r = renderer
+            .hits
+            .rect_of("settings:cache:clear:project_tts")
+            .expect("project_tts Clear button must be visible");
+        let mut click_clear = InputState::new();
+        click_clear.mouse_pos = [clear_r.x + 12.0, clear_r.y + 12.0];
+        click_clear.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_clear, 1440.0, 900.0, 1.0);
+        assert_eq!(
+            state.settings_ui.cache.pending_confirm,
+            Some(cache_manager::CacheConfirmTarget::Bucket(
+                cache_manager::CacheBucketKind::ProjectTts
+            ))
+        );
+        assert!(tts_cache.join("vo.wav").is_file(), "must not delete before confirm");
+
+        // Active export/TTS clears confirmation and disables destructive buttons.
+        state.export_loading = true;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.cache.pending_confirm.is_none());
+        let clear_disabled_r = renderer
+            .hits
+            .rect_of("settings:cache:clear:project_tts")
+            .unwrap();
+        let mut click_busy = InputState::new();
+        click_busy.mouse_pos = [clear_disabled_r.x + 12.0, clear_disabled_r.y + 12.0];
+        click_busy.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_busy, 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.cache.pending_confirm.is_none());
+        state.export_loading = false;
+
+        // Re-arm and click Cancel to abort cleanly.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let clear_r2 = renderer.hits.rect_of("settings:cache:clear:project_tts").unwrap();
+        let mut click_arm = InputState::new();
+        click_arm.mouse_pos = [clear_r2.x + 12.0, clear_r2.y + 12.0];
+        click_arm.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_arm, 1440.0, 900.0, 1.0);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let cancel_r = renderer.hits.rect_of("settings:cache:cancel").unwrap();
+        let mut click_cancel = InputState::new();
+        click_cancel.mouse_pos = [cancel_r.x + 12.0, cancel_r.y + 12.0];
+        click_cancel.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_cancel, 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.cache.pending_confirm.is_none());
+        assert!(tts_cache.join("vo.wav").is_file());
+        assert!(project_json.is_file());
+
+        // Safe clear removes cache file while keeping project.json intact.
+        let outcome = cache_manager::clear_buckets(
+            &cache_manager::default_bucket_specs(Some(&proj)),
+            Some(cache_manager::CacheBucketKind::ProjectTts),
+        );
+        assert!(outcome.error.is_none());
+        assert!(!tts_cache.join("vo.wav").exists());
+        assert!(project_json.is_file());
+    }
+
+    #[test]
+    fn shortcuts_registry_integrity_search_and_dispatch_parity() {
+        use std::collections::HashSet;
+        let mut ids = HashSet::new();
+        let mut seen_bindings = HashSet::new();
+        for def in shortcuts::SHORTCUTS {
+            assert!(!def.id.is_empty() && !def.keys_display.is_empty() && !def.description.is_empty());
+            assert!(ids.insert(def.id), "duplicate shortcut id {}", def.id);
+            for b in def.bindings {
+                if b.trigger == shortcuts::KeyTrigger::PointerHint {
+                    continue;
+                }
+                assert!(
+                    seen_bindings.insert((def.scope, *b)),
+                    "conflicting binding {:?} in scope {:?}",
+                    b,
+                    def.scope
+                );
+            }
+        }
+
+        // Tokenized search checks.
+        assert!(!shortcuts::search_shortcuts("ripple").is_empty());
+        assert!(shortcuts::search_shortcuts("ctrl+z")
+            .iter()
+            .any(|d| d.id == "edit.undo"));
+        assert!(shortcuts::search_shortcuts("zzz_no_such_shortcut").is_empty());
+
+        // Dispatch parity checks across Studio and Hub scopes.
+        let mut state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+        input.keys_pressed.push(anakot_ui::KeyAction::Space);
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert!(state.is_playing);
+        input.keys_pressed.push(anakot_ui::KeyAction::Space);
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert!(!state.is_playing);
+
+        // Focused text input suppresses global shortcuts.
+        input.focus("inspector:clip_name");
+        input.keys_pressed.push(anakot_ui::KeyAction::Space);
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert!(!state.is_playing);
+        input.blur();
+
+        // Ctrl+E toggles Export, Ctrl+, toggles Settings, Shift+? toggles Shortcuts.
+        input.modifiers.ctrl = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character("e".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert_eq!(state.active_modal(), state::ActiveModal::Export);
+        input.keys_pressed.push(anakot_ui::KeyAction::Character(",".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
+        input.modifiers.ctrl = false;
+        input.modifiers.shift = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character("?".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert_eq!(state.active_modal(), state::ActiveModal::Shortcuts);
+        input.modifiers.shift = false;
+        input.modifiers.ctrl = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character("f".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert!(state.shortcuts_ui.pending_focus_search);
+
+        // Headless Shortcuts modal renders search, empty state, clear, and Done button.
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        let mut modal_input = InputState::new();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut modal_input, 1440.0, 900.0, 1.0);
+        assert_eq!(modal_input.focused_field.as_deref(), Some("shortcuts:search"));
+        assert!(renderer.hits.rect_of("shortcuts:done").is_some());
+
+        state.shortcuts_ui.search_edit = anakot_ui::TextEditState::new("zzz_no_match", false);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("shortcuts:search_empty_clear").is_some());
+
+        let clear_r = renderer.hits.rect_of("shortcuts:search_empty_clear").unwrap();
+        let mut click_clear = InputState::new();
+        click_clear.mouse_pos = [clear_r.x + 12.0, clear_r.y + 12.0];
+        click_clear.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_clear, 1440.0, 900.0, 1.0);
+        assert!(state.shortcuts_ui.search_edit.text.is_empty());
+    }
+
+    #[test]
+    fn about_modal_menu_entry_and_gpu_info() {
+        const {
+            assert!(project_menu::MenuCapabilities::CURRENT.about);
+        }
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let mut state = EditorState::new_demo(false);
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        state.toggle_project_menu();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let about_row = renderer
+            .hits
+            .rect_of("header_menu:about")
+            .expect("About Anakot menu entry must be enabled");
+        let mut click_about = InputState::new();
+        click_about.mouse_pos = [about_row.x + 16.0, about_row.y + 10.0];
+        click_about.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_about, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::About);
+        assert!(
+            state
+                .gpu_adapter_summary
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            "GPU adapter info must be populated"
+        );
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("about:check_updates").is_some());
+        let close_r = renderer.hits.rect_of("about:close_btn").unwrap();
+        let mut click_close = InputState::new();
+        click_close.mouse_pos = [close_r.x + 12.0, close_r.y + 12.0];
+        click_close.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_close, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+    }
+
+    #[test]
+    fn project_lifecycle_dirty_tracking_and_confirm_unsaved_flows() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        // Fresh demo starts clean.
+        let mut state = EditorState::new_demo(false);
+        assert!(!state.is_dirty());
+
+        // Mutating demo marks dirty; undo returns clean.
+        state.add_track(anakot_core::TrackKind::Video);
+        assert!(state.is_dirty());
+        state.undo();
+        assert!(!state.is_dirty());
+
+        // Dirty demo close opens ConfirmUnsaved instead of exiting.
+        state.add_track(anakot_core::TrackKind::Audio);
+        assert!(state.is_dirty());
+        state.request_exit();
+        assert_eq!(state.active_modal(), state::ActiveModal::ConfirmUnsaved);
+        assert!(!state.exit_requested);
+
+        // Cancel keeps app open.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let cancel_r = renderer.hits.rect_of("confirm_unsaved:cancel").unwrap();
+        let mut click = InputState::new();
+        click.mouse_pos = [cancel_r.x + 12.0, cancel_r.y + 12.0];
+        click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+        assert!(!state.exit_requested);
+
+        // Save & Quit on demo delegates to SaveAs modal and exits after saving.
+        let tmp = tempfile::tempdir().unwrap();
+        state.request_exit();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let save_r = renderer.hits.rect_of("confirm_unsaved:save").unwrap();
+        let mut click_save = InputState::new();
+        click_save.mouse_pos = [save_r.x + 12.0, save_r.y + 12.0];
+        click_save.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_save, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::SaveAs);
+        assert_eq!(
+            state.pending_after_save_as,
+            Some(state::PendingUnsavedAction::CloseApp)
+        );
+
+        state.save_as_modal.name_edit.set_text("Saved On Quit");
+        state
+            .save_as_modal
+            .location_edit
+            .set_text(tmp.path().to_string_lossy().into_owned());
+        let saved_dir = state.submit_save_as_modal().unwrap();
+        assert!(saved_dir.join("project.json").is_file());
+        assert!(state.exit_requested);
+        assert!(!state.is_dirty());
+
+        // Discard & Quit exits immediately without writing to disk.
+        let mut dirty2 = EditorState::new_demo(false);
+        dirty2.add_track(anakot_core::TrackKind::Video);
+        dirty2.request_exit();
+        assert_eq!(dirty2.active_modal(), state::ActiveModal::ConfirmUnsaved);
+        dirty2.confirm_unsaved_discard();
+        assert!(dirty2.exit_requested);
+        assert!(dirty2.project_root.is_none());
+    }
+
+    #[test]
+    fn project_lifecycle_new_open_save_save_as_and_watcher_retargeting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_dir = tmp.path().join("external");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let ext_file = ext_dir.join("outside.mp4");
+        std::fs::write(&ext_file, b"external media").unwrap();
+
+        // New Project via modal creates folder, attaches watcher, starts clean.
+        let mut state = EditorState::new_demo(false);
+        state.open_new_project_modal();
+        state.hub.new_modal.name_edit.set_text("Project A");
+        state
+            .hub
+            .new_modal
+            .location_edit
+            .set_text(tmp.path().to_string_lossy().into_owned());
+        let dir_a = state.submit_new_project_modal().unwrap();
+        assert_eq!(state.project_root.as_deref(), Some(dir_a.as_path()));
+        assert!(dir_a.join("project.json").is_file());
+        assert!(dir_a.join("motion").is_dir());
+        assert!(dir_a.join("assets").is_dir());
+        assert!(!state.is_dirty());
+
+        // Add local asset, motion scene, and external absolute media reference.
+        std::fs::write(dir_a.join("assets/video/local.mp4"), b"local video").unwrap();
+        let demo = anakot_core::create_demo_project();
+        let scene = demo.motion_scenes.values().next().unwrap().clone();
+        anakot_project::write_motion_scene(&dir_a, "motion/hero.motion.json", &scene).unwrap();
+        state
+            .motion_scenes
+            .insert("motion/hero.motion.json".to_string(), scene);
+
+        let mut next = state.manifest.clone();
+        let mut c_local = anakot_core::Clip::new(
+            "c-local",
+            "track-v1",
+            anakot_core::TrackKind::Video,
+            "Local",
+            0.0,
+            2.0,
+        );
+        c_local.source_path = Some("assets/video/local.mp4".to_string());
+        let mut c_ext = anakot_core::Clip::new(
+            "c-ext",
+            "track-v1",
+            anakot_core::TrackKind::Video,
+            "External",
+            2.0,
+            2.0,
+        );
+        c_ext.source_path = Some(ext_file.to_string_lossy().into_owned());
+        next.clips.push(c_local);
+        next.clips.push(c_ext);
+        state.commit_manifest(next);
+        assert!(!state.is_dirty(), "auto-save keeps disk project clean");
+
+        // Save As copies motion + local assets, leaves external ref, retargets watcher.
+        let dir_b = tmp.path().join("Project B");
+        let saved_b = state.save_project_as_to(&dir_b, Some("Project B")).unwrap();
+        assert_eq!(state.project_root.as_deref(), Some(saved_b.as_path()));
+        assert_eq!(state.manifest.name, "Project B");
+        assert!(saved_b.join("project.json").is_file());
+        assert!(saved_b.join("motion/hero.motion.json").is_file());
+        assert!(saved_b.join("assets/video/local.mp4").is_file());
+        assert!(!saved_b.join("assets/video/outside.mp4").exists());
+        assert!(!state.is_dirty());
+
+        // External edit to old dir_a must NOT affect active state.
+        let mut old_manifest = anakot_project::open_project(&dir_a).unwrap();
+        old_manifest.name = "Old Folder Ignored".to_string();
+        anakot_project::write_project_file(
+            &dir_a,
+            &anakot_project::serialize_manifest(&old_manifest).unwrap(),
+        )
+        .unwrap();
+
+        // External edit to new dir_b MUST be picked up by retargeted watcher.
+        let mut new_manifest = anakot_project::open_project(&saved_b).unwrap();
+        new_manifest.name = "Externally Updated B".to_string();
+        anakot_project::write_project_file(
+            &saved_b,
+            &anakot_project::serialize_manifest(&new_manifest).unwrap(),
+        )
+        .unwrap();
+        let mut saw_update = false;
+        for _ in 0..80 {
+            let _ = state.poll_background_events();
+            if state.manifest.name == "Externally Updated B" {
+                saw_update = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            saw_update,
+            "watcher must retarget to Project B after Save As (got `{}`)",
+            state.manifest.name
+        );
+
+        // Open Project A back via typed-path fallback modal.
+        state.open_hub_path_modal();
+        state
+            .hub
+            .open_path_edit
+            .set_text(dir_a.to_string_lossy().into_owned());
+        state.submit_open_path_modal().unwrap();
+        assert_eq!(state.project_root.as_deref(), Some(dir_a.as_path()));
+
+        // Demo project Ctrl+S delegates to SaveAs; Ctrl+Shift+S opens SaveAs.
+        let mut demo_state = EditorState::new_demo(false);
+        let mut input = InputState::new();
+        input.modifiers.ctrl = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character("s".into()));
+        app::dispatch_global_shortcuts(&mut demo_state, &mut input);
+        assert_eq!(demo_state.active_modal(), state::ActiveModal::SaveAs);
+        demo_state.close_modal();
+        input.modifiers.shift = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character("s".into()));
+        app::dispatch_global_shortcuts(&mut demo_state, &mut input);
+        assert_eq!(demo_state.active_modal(), state::ActiveModal::SaveAs);
+    }
+
+    #[test]
+    fn missing_media_scan_locate_sibling_relink_and_remove_clip() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = crate::welcome::create_welcome_project(tmp.path(), "Missing Test").unwrap();
+        let recovery_dir = tmp.path().join("recovery");
+        std::fs::create_dir_all(&recovery_dir).unwrap();
+        let rec_a = recovery_dir.join("missing_a.mp4");
+        let rec_b = recovery_dir.join("missing_b.mp4");
+        std::fs::write(&rec_a, b"video a").unwrap();
+        std::fs::write(&rec_b, b"video b").unwrap();
+
+        let mut state = EditorState::open_folder(&proj_dir, false).unwrap();
+        // Clean project reports all media present.
+        state.open_find_missing_media();
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+        assert!(state
+            .toast
+            .as_ref()
+            .is_some_and(|(m, _)| m.contains("All project media files are present")));
+
+        // Add 4 missing clips (c1 & c2 exact same path, c3 sibling filename, c4 missing motion).
+        let mut next = state.manifest.clone();
+        for (id, src) in [
+            ("c1", "assets/video/missing_a.mp4"),
+            ("c2", "assets/video/missing_a.mp4"),
+            ("c3", "/old/folder/missing_b.mp4"),
+        ] {
+            let mut c = anakot_core::Clip::new(
+                id,
+                "track-v1",
+                anakot_core::TrackKind::Video,
+                id,
+                0.0,
+                2.0,
+            );
+            c.source_path = Some(src.to_string());
+            next.clips.push(c);
+        }
+        let mut c4 = anakot_core::Clip::new(
+            "c4",
+            "track-v2",
+            anakot_core::TrackKind::Video,
+            "Gone Motion",
+            2.0,
+            2.0,
+        );
+        c4.motion_scene = Some("motion/gone.motion.json".to_string());
+        next.clips.push(c4);
+        state.commit_manifest(next);
+
+        state.open_find_missing_media();
+        assert_eq!(state.active_modal(), state::ActiveModal::MissingMedia);
+        assert_eq!(state.missing_media_items.len(), 4);
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("missing_media:locate:c1").is_some());
+        assert!(renderer.hits.rect_of("missing_media:remove:c4").is_some());
+
+        // Relinking c1 also relinks exact-match c2 and sibling-filename c3.
+        let relinked = state.relink_missing_media("c1", &rec_a);
+        assert_eq!(relinked, 3);
+        assert_eq!(state.missing_media_items.len(), 1);
+        assert_eq!(state.missing_media_items[0].clip_id, "c4");
+        assert!(state.toast.as_ref().is_some_and(|(m, _)| m.contains('3')));
+
+        // Removing final missing clip c4 via UI button auto-closes the modal.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let rm_r = renderer.hits.rect_of("missing_media:remove:c4").unwrap();
+        let mut click_rm = InputState::new();
+        click_rm.mouse_pos = [rm_r.x + 12.0, rm_r.y + 12.0];
+        click_rm.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_rm, 1440.0, 900.0, 1.0);
+        assert!(state.missing_media_items.is_empty());
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+        assert!(!state.manifest.clips.iter().any(|c| c.id == "c4"));
+    }
+
+    #[test]
+    fn qa_interaction_matrix_pointer_keyboard_modals_and_shortcut_blocking() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        // 1. Project options menu -> keyboard submenu -> double Esc closes submenu then menu.
+        state.toggle_project_menu();
+        let mut nav = InputState::new();
+        nav.keys_pressed = vec![
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowDown,
+            anakot_ui::KeyAction::ArrowRight,
+        ];
+        app::dispatch_global_shortcuts(&mut state, &mut nav);
+        assert!(state.project_menu_ui.submenu_open);
+        nav.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        app::dispatch_global_shortcuts(&mut state, &mut nav);
+        assert!(state.show_header_menu && !state.project_menu_ui.submenu_open);
+        nav.keys_pressed.push(anakot_ui::KeyAction::Escape);
+        app::dispatch_global_shortcuts(&mut state, &mut nav);
+        assert!(!state.show_header_menu);
+
+        // 2. Settings (Ctrl+,) -> visit all 5 categories via rail clicks.
+        let mut input = InputState::new();
+        input.modifiers.ctrl = true;
+        input.keys_pressed.push(anakot_ui::KeyAction::Character(",".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut input);
+        assert_eq!(state.active_modal(), state::ActiveModal::Settings);
+        input.modifiers.ctrl = false;
+
+        for (cat_key, expected) in [
+            ("appearance", anakot_settings::PreferenceCategory::Appearance),
+            ("general", anakot_settings::PreferenceCategory::General),
+            ("performance", anakot_settings::PreferenceCategory::Performance),
+            ("cache", anakot_settings::PreferenceCategory::Cache),
+            ("integrations", anakot_settings::PreferenceCategory::Integrations),
+            ("trust", anakot_settings::PreferenceCategory::Trust),
+        ] {
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+            let r = renderer
+                .hits
+                .rect_of(&format!("settings:cat:{cat_key}"))
+                .unwrap_or_else(|| panic!("missing category rail button {cat_key}"));
+            let mut click = InputState::new();
+            click.mouse_pos = [r.x + 16.0, r.y + 12.0];
+            click.on_left_press();
+            renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+            assert_eq!(state.settings_ui.active_category, expected);
+        }
+
+        // Open Performance > GPU Preference choice popover & pick Power Saving (no global theme side effect).
+        state
+            .settings_ui
+            .select_category(anakot_settings::PreferenceCategory::Performance);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let gpu_trig = renderer
+            .hits
+            .rect_of("settings:pref:gpu_power_preference")
+            .expect("GPU Preference trigger must exist");
+        let mut click_gpu = InputState::new();
+        click_gpu.mouse_pos = [gpu_trig.x + 20.0, gpu_trig.y + 12.0];
+        click_gpu.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_gpu, 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.open_choice.is_some());
+
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let opt_r = renderer
+            .hits
+            .rect_of("settings:choice:gpu_power_preference:opt:2")
+            .expect("LowPower choice popover option must exist");
+        let mut click_opt = InputState::new();
+        click_opt.mouse_pos = [opt_r.x + 16.0, opt_r.y + 12.0];
+        click_opt.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_opt, 1440.0, 900.0, 1.0);
+        assert!(state.settings_ui.open_choice.is_none());
+        assert_eq!(
+            anakot_settings::PreferenceSource::choice::<anakot_settings::GpuPowerPreference>(
+                &state.settings_store,
+                anakot_settings::PreferenceId::GpuPowerPreference
+            ),
+            anakot_settings::GpuPowerPreference::LowPower
+        );
+
+        // Ctrl+F focuses Settings search; focused input blocks Space/V/C global shortcuts.
+        let mut search_in = InputState::new();
+        search_in.modifiers.ctrl = true;
+        search_in.keys_pressed.push(anakot_ui::KeyAction::Character("f".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut search_in);
+        search_in.modifiers.ctrl = false;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut search_in, 1440.0, 900.0, 1.0);
+        assert_eq!(search_in.focused_field.as_deref(), Some("settings:search"));
+
+        state.active_tool = anakot_core::TimelineTool::Pointer;
+        search_in.keys_pressed = vec![
+            anakot_ui::KeyAction::Space,
+            anakot_ui::KeyAction::Character("c".into()),
+            anakot_ui::KeyAction::Character("v".into()),
+        ];
+        app::dispatch_global_shortcuts(&mut state, &mut search_in);
+        assert!(!state.is_playing);
+        assert_eq!(state.active_tool, anakot_core::TimelineTool::Pointer);
+        state.settings_ui.search_edit = anakot_ui::TextEditState::new("gpu", false);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:pref:gpu_power_preference").is_some());
+        state.close_modal();
+
+        // 3. Shortcuts modal (?) -> Ctrl+F focus -> Space blocked -> Esc clears search then closes.
+        let mut sc_in = InputState::new();
+        sc_in.modifiers.shift = true;
+        sc_in.keys_pressed.push(anakot_ui::KeyAction::Character("?".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut sc_in);
+        assert_eq!(state.active_modal(), state::ActiveModal::Shortcuts);
+        sc_in.modifiers.shift = false;
+        sc_in.modifiers.ctrl = true;
+        sc_in.keys_pressed.push(anakot_ui::KeyAction::Character("f".into()));
+        app::dispatch_global_shortcuts(&mut state, &mut sc_in);
+        sc_in.modifiers.ctrl = false;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut sc_in, 1440.0, 900.0, 1.0);
+        assert_eq!(sc_in.focused_field.as_deref(), Some("shortcuts:search"));
+        sc_in.keys_pressed.push(anakot_ui::KeyAction::Space);
+        app::dispatch_global_shortcuts(&mut state, &mut sc_in);
+        assert!(!state.is_playing);
+        state.shortcuts_ui.search_edit.set_text("ripple");
+        state.handle_shortcuts_escape();
+        assert_eq!(state.active_modal(), state::ActiveModal::Shortcuts);
+        assert!(state.shortcuts_ui.search_edit.text.is_empty());
+        state.handle_shortcuts_escape();
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+
+        // 4. About modal renders GPU info and closes.
+        state.open_about_modal();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(state.gpu_adapter_summary.as_deref().is_some_and(|s| !s.is_empty()));
+        let about_close = renderer.hits.rect_of("about:close_btn").unwrap();
+        let mut click_about_close = InputState::new();
+        click_about_close.mouse_pos = [about_close.x + 12.0, about_close.y + 12.0];
+        click_about_close.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_about_close, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+
+        // 5. Missing Media modal rescan and close.
+        let mut next = state.manifest.clone();
+        let mut miss = anakot_core::Clip::new(
+            "qa-miss",
+            "track-v1",
+            anakot_core::TrackKind::Video,
+            "missing.mp4",
+            0.0,
+            2.0,
+        );
+        miss.source_path = Some("assets/video/qa-missing.mp4".to_string());
+        next.clips.push(miss);
+        state.commit_manifest(next);
+        state.open_find_missing_media();
+        assert_eq!(state.active_modal(), state::ActiveModal::MissingMedia);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("missing_media:rescan").is_some());
+        let mm_close = renderer.hits.rect_of("missing_media:close_btn").unwrap();
+        let mut click_mm_close = InputState::new();
+        click_mm_close.mouse_pos = [mm_close.x + 12.0, mm_close.y + 12.0];
+        click_mm_close.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_mm_close, 1440.0, 900.0, 1.0);
+        assert_eq!(state.active_modal(), state::ActiveModal::None);
+
+        // 6. ConfirmUnsaved cancel keeps open; discard exits.
+        state.request_exit();
+        assert_eq!(state.active_modal(), state::ActiveModal::ConfirmUnsaved);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let c_btn = renderer.hits.rect_of("confirm_unsaved:cancel").unwrap();
+        let mut click_c = InputState::new();
+        click_c.mouse_pos = [c_btn.x + 12.0, c_btn.y + 12.0];
+        click_c.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_c, 1440.0, 900.0, 1.0);
+        assert!(!state.exit_requested);
+        state.request_exit();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let d_btn = renderer.hits.rect_of("confirm_unsaved:discard").unwrap();
+        let mut click_d = InputState::new();
+        click_d.mouse_pos = [d_btn.x + 12.0, d_btn.y + 12.0];
+        click_d.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_d, 1440.0, 900.0, 1.0);
+        assert!(state.exit_requested);
+    }
+
+    #[test]
+    fn qa_resilience_corrupt_backup_readonly_toast_0600_cache_and_ffmpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Corrupt settings.json creates .bak backup, warns, and recovers defaults.
+        let corrupt_path = tmp.path().join("settings.json");
+        std::fs::write(&corrupt_path, b"{ broken json !!!").unwrap();
+        let mut corrupt_store = anakot_settings::SettingsStore::open(&corrupt_path);
+        let warns = corrupt_store.take_warnings();
+        assert!(warns
+            .iter()
+            .any(|w| matches!(w, anakot_settings::SettingsWarning::CorruptFile { .. })));
+        assert!(tmp.path().join("settings.json.bak").is_file());
+        assert_eq!(
+            anakot_settings::PreferenceSource::int(
+                &corrupt_store,
+                anakot_settings::PreferenceId::CaptionFontSize
+            ),
+            48
+        );
+
+        // 2. Read-only / unwritable config directory surfaces save error + toast.
+        let ro_dir = tmp.path().join("readonly-cfg");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        #[cfg(unix)]
+        struct RestorePerms(std::path::PathBuf);
+        #[cfg(unix)]
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        #[cfg(unix)]
+        let _restore = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            RestorePerms(ro_dir.clone())
+        };
+
+        let mut state = EditorState::new_demo(false);
+        let mut target_settings = ro_dir.join("settings.json");
+        // If running in an environment where 0o555 is still writable (e.g. root),
+        // use the directory path itself so atomic save deterministically fails.
+        let mut probe_store = anakot_settings::SettingsStore::open(&target_settings);
+        if probe_store.save().is_ok() {
+            let _ = std::fs::remove_file(&target_settings);
+            target_settings = ro_dir.clone();
+        }
+        state.set_settings_store_path(target_settings);
+        let _ = state.set_preference(
+            anakot_settings::PreferenceId::ShowGuides,
+            anakot_settings::PreferenceValue::Bool(true),
+        );
+        assert!(
+            state.settings_ui.save_status.starts_with("Save failed:"),
+            "expected Save failed status, got `{}`",
+            state.settings_ui.save_status
+        );
+        assert!(
+            state
+                .toast
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("Could not save settings")),
+            "expected save failure toast, got {:?}",
+            state.toast
+        );
+
+        // 3. secrets.json uses 0600 permissions and never leaks into settings.json.
+        let secrets_path = tmp.path().join("secrets.json");
+        let isolated_settings = tmp.path().join("isolated-settings.json");
+        state.set_settings_store_path(isolated_settings.clone());
+        state.tts_secrets_path_override = Some(secrets_path.clone());
+        state.tts_env_key_override = Some(None);
+        state.save_tts_api_key("AIzaSyQA_RESILIENCE_KEY_5555").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secrets_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let settings_text = std::fs::read_to_string(&isolated_settings).unwrap_or_default();
+        assert!(!settings_text.contains("AIzaSyQA_RESILIENCE_KEY_5555"));
+
+        // 4. Cache traversal rejection.
+        let allowed = tmp.path().join("cache-root");
+        std::fs::create_dir_all(&allowed).unwrap();
+        assert!(
+            cache_manager::validate_cache_target_within(&allowed.join(".."), &allowed).is_err()
+        );
+        assert!(cache_manager::validate_cache_target_within(tmp.path(), &allowed).is_err());
+
+        // 5. Invalid FFmpeg override path fails cleanly.
+        let bad_ffmpeg = tmp.path().join("does-not-exist-ffmpeg");
+        assert!(anakot_media::waveform::probe_ffmpeg_version(Some(&bad_ffmpeg)).is_err());
+    }
+
+    #[test]
+    fn phase9_code_theme_live_highlighting_and_persistence() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("settings.json");
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(settings_path.clone());
+        assert_eq!(state.code_theme(), anakot_settings::CodeTheme::CatppuccinMocha);
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::CodeTheme,
+                anakot_settings::PreferenceValue::Text("catppuccin_latte".into()),
+            )
+            .unwrap();
+        assert_eq!(state.code_theme(), anakot_settings::CodeTheme::CatppuccinLatte);
+
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::CodeTheme,
+                anakot_settings::PreferenceValue::Text("nord".into()),
+            )
+            .unwrap();
+        let reopened = anakot_settings::SettingsStore::open(&settings_path);
+        use anakot_settings::PreferenceSource;
+        assert_eq!(
+            reopened.choice::<anakot_settings::CodeTheme>(anakot_settings::PreferenceId::CodeTheme),
+            anakot_settings::CodeTheme::Nord
+        );
+
+        // Render Settings → Appearance (scrolled to CodeTheme) and AI streaming live preview.
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        state.open_settings_at(anakot_settings::PreferenceCategory::Appearance);
+        state.settings_ui.scroll_y = 260.0;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(
+            renderer.hits.rect_of("settings:pref:code_theme").is_some(),
+            "Code Theme preference row must be reachable on Appearance"
+        );
+        state.close_modal();
+
+        state.select_workspace_preset(anakot_ui::WorkspacePreset::Ai);
+        state.chat.seed_demo_streaming_state();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("chat:toggle_code_preview").is_some());
+    }
+
+    #[test]
+    fn phase9_project_trust_gates_ai_chat_and_mutating_mcp_commands() {
+        use anakot_mcp::bridge::LiveBridgeCommand;
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_path = tmp.path().join("settings.json");
+        let project_dir = tmp.path().join("untrusted_proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(settings_path.clone());
+        state.project_root = Some(project_dir.clone());
+        state.layout_cfg.show_ai_panel = true;
+
+        // Opt-in default: Project Trust starts disabled so existing workflows stay unlocked.
+        assert!(!state.require_project_trust());
+        assert!(state.is_active_project_trusted());
+
+        // Enable Project Trust: untrusted disk project blocks AI submit & mutating MCP.
+        state
+            .set_preference(
+                anakot_settings::PreferenceId::RequireProjectTrust,
+                anakot_settings::PreferenceValue::Bool(true),
+            )
+            .unwrap();
+        assert!(!state.is_active_project_trusted());
+
+        state.chat.composer.set_text("add a title card");
+        assert!(!state.submit_ai_composer());
+        assert!(state.handle_mcp_command(LiveBridgeCommand::Ping).ok);
+        assert!(state.handle_mcp_command(LiveBridgeCommand::GetStudioStatus).ok);
+        assert!(
+            !state
+                .handle_mcp_command(LiveBridgeCommand::CommitManifest {
+                    manifest: state.manifest.clone(),
+                    toast: None,
+                    pulse_clip_ids: Vec::new(),
+                    focus_time_sec: None,
+                    focus_label: None,
+                })
+                .ok
+        );
+        assert!(
+            !state
+                .handle_mcp_command(LiveBridgeCommand::ControlStudio(
+                    anakot_mcp::bridge::StudioControlAction::Undo,
+                ))
+                .ok
+        );
+        let sample_scene: anakot_core::MotionScene =
+            serde_json::from_value(serde_json::json!({ "duration": 5.0 })).unwrap();
+        assert!(
+            !state
+                .handle_mcp_command(LiveBridgeCommand::UpsertMotionScene {
+                    relative_path: "motion/test.json".into(),
+                    scene: sample_scene,
+                })
+                .ok
+        );
+
+        // Render Studio frame, confirm Trust banner appears, and click Trust Folder.
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        let trust_btn = renderer
+            .hits
+            .rect_of("chat:trust_project")
+            .expect("untrusted banner must show Trust Folder button");
+        let mut click = InputState::new();
+        click.mouse_pos = [trust_btn.x + 12.0, trust_btn.y + 10.0];
+        click.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click, 1440.0, 900.0, 1.0);
+
+        assert!(state.is_active_project_trusted());
+        assert_eq!(state.trusted_sources().len(), 1);
+        assert!(
+            state
+                .handle_mcp_command(LiveBridgeCommand::CommitManifest {
+                    manifest: state.manifest.clone(),
+                    toast: None,
+                    pulse_clip_ids: Vec::new(),
+                    focus_time_sec: None,
+                    focus_label: None,
+                })
+                .ok
+        );
+
+        // Persisted in settings.json.
+        let reopened = anakot_settings::SettingsStore::open(&settings_path);
+        assert!(reopened.is_path_trusted(&project_dir));
+
+        // Open Settings → Trust and remove the trusted folder via UI click.
+        state.open_settings_at(anakot_settings::PreferenceCategory::Trust);
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:pref:require_project_trust").is_some());
+        let rm_btn = renderer
+            .hits
+            .rect_of("settings:trust:remove:0")
+            .expect("trusted folder row must expose Remove button");
+        let mut click_rm = InputState::new();
+        click_rm.mouse_pos = [rm_btn.x + 12.0, rm_btn.y + 10.0];
+        click_rm.on_left_press();
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut click_rm, 1440.0, 900.0, 1.0);
+        assert!(!state.is_active_project_trusted());
+        assert!(state.trusted_sources().is_empty());
+    }
+
+    #[test]
+    fn phase9_cli_installer_card_renders_and_scrolls_on_integrations() {
+        let Ok(ctx) = GpuContext::new_headless() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = EditorState::new_demo(false);
+        state.set_settings_store_path(tmp.path().join("settings.json"));
+        state.open_settings_at(anakot_settings::PreferenceCategory::Integrations);
+        state.cli_install_status = cli_installer::CliInstallStatus::NotInstalled {
+            target_link: tmp.path().join("anakot"),
+        };
+
+        let target = ctx.create_offscreen_target(1440, 900);
+        let mut renderer = StudioRenderer::new(&ctx, target.format);
+
+        // Top of Integrations keeps MCP + FFmpeg visible without scrolling.
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:pref:mcp_enabled").is_some());
+        assert!(renderer.hits.rect_of("settings:open_mcp").is_some());
+        assert!(renderer.hits.rect_of("settings:pref:ffmpeg_binary_path").is_some());
+
+        // Scroll down to expose CLI installer action.
+        state.settings_ui.scroll_y = 200.0;
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:cli:install").is_some());
+
+        // Installed symlink exposes Remove action instead.
+        state.cli_install_status = cli_installer::CliInstallStatus::Installed {
+            link_path: tmp.path().join("anakot"),
+            target_exe: tmp.path().join("anakot-bin"),
+            on_path: true,
+            is_symlink: true,
+        };
+        renderer.render_frame(&ctx, &target.view, &mut state, &mut InputState::new(), 1440.0, 900.0, 1.0);
+        assert!(renderer.hits.rect_of("settings:cli:uninstall").is_some());
     }
 }

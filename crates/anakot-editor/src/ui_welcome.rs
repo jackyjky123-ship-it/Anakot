@@ -5,10 +5,7 @@
 use crate::state::EditorState;
 use crate::welcome;
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, BG_CANVAS, BG_CARD, BG_INPUT, BORDER_SUBTLE,
-    RADIUS_CARD, RADIUS_CONTROL, STATUS_ERR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon, InputState,
     TextAlign, TextRenderer, TextStyle,
@@ -25,7 +22,7 @@ pub fn render_welcome(
     brand_logo_uv: Option<[f32; 4]>,
     time_sec: f32,
 ) {
-    ui.push_rect(win, BG_CANVAS);
+    ui.push_rect(win, theme::active_theme().bg_canvas);
 
     // Subtle ambient brand glow shapes (kept within the window bounds).
     let glow = UiRect::new(
@@ -47,7 +44,7 @@ pub fn render_welcome(
         win.x + 52.0,
         win.y + win.h - 34.0,
         dot_r,
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
         [0.0; 4],
         0.0,
     );
@@ -70,13 +67,13 @@ pub fn render_welcome(
         ui,
         UiRect::new(brand_text_x, brand_text_y, 240.0, 18.0),
         "ANAKOT STUDIO",
-        TextStyle::ui_bold(14.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(14.5, theme::active_theme().text_primary),
     );
     text.draw_label(
         ui,
         UiRect::new(brand_text_x, brand_text_y + 19.0, 300.0, 14.0),
         "GPU-native AI video & motion editor",
-        TextStyle::ui(10.5, TEXT_SECONDARY),
+        TextStyle::ui(10.5, theme::active_theme().text_secondary),
     );
     let right_edge = win.x + win.w - pad_x;
     let gear_size = 28.0;
@@ -94,7 +91,7 @@ pub fn render_welcome(
         "welcome:settings",
         gear_rect,
         Icon::Settings,
-        if state.show_settings_modal {
+        if state.active_modal() == crate::state::ActiveModal::Settings {
             ButtonTone::Active
         } else {
             ButtonTone::Subtle
@@ -118,12 +115,12 @@ pub fn render_welcome(
             mcp_rect,
             "MCP",
             Some(Icon::Link),
-            if state.show_mcp_modal {
+            if state.active_modal() == crate::state::ActiveModal::Mcp {
                 ButtonTone::Active
             } else {
                 ButtonTone::Subtle
             },
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked
@@ -151,7 +148,7 @@ pub fn render_welcome(
             label,
             Some(Icon::Download),
             ButtonTone::Subtle,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             20,
         )
         .clicked
@@ -173,7 +170,7 @@ pub fn render_welcome(
                 18.0,
             ),
             &format!("v{} · Linux x86_64", env!("CARGO_PKG_VERSION")),
-            TextStyle::mono(10.5, TEXT_MUTED).with_align(TextAlign::Right),
+            TextStyle::mono(10.5, theme::active_theme().text_muted).with_align(TextAlign::Right),
         );
     }
     let divider_y = hdr_y + logo_size + 9.0;
@@ -181,7 +178,7 @@ pub fn render_welcome(
         [win.x + pad_x, divider_y],
         [win.x + win.w - pad_x, divider_y],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let content_top = divider_y + 20.0;
@@ -211,7 +208,7 @@ pub fn render_welcome(
         ui,
         UiRect::new(left_x, content_top, left_w, 78.0),
         "Create at the\nspeed of thought.",
-        TextStyle::ui_bold(if compact { 24.0 } else { 31.0 }, TEXT_PRIMARY)
+        TextStyle::ui_bold(if compact { 24.0 } else { 31.0 }, theme::active_theme().text_primary)
             .with_line_height(if compact { 29.0 } else { 37.0 }),
     );
     let sub_y = content_top + if compact { 74.0 } else { 88.0 };
@@ -224,7 +221,7 @@ pub fn render_welcome(
         ui,
         UiRect::new(left_x, sub_y, left_w, 56.0),
         sub_text,
-        TextStyle::ui(12.0, TEXT_SECONDARY),
+        TextStyle::ui(12.0, theme::active_theme().text_secondary),
     );
 
     let btn_w = left_w.min(if compact { 260.0 } else { 300.0 });
@@ -240,7 +237,7 @@ pub fn render_welcome(
         "New Project",
         Some(Icon::Plus),
         ButtonTone::Accent,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         20,
     )
     .clicked;
@@ -256,7 +253,7 @@ pub fn render_welcome(
         "Open Project Folder…",
         Some(Icon::Folder),
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         20,
     )
     .clicked;
@@ -272,22 +269,22 @@ pub fn render_welcome(
         ui.push_rounded_rect(
             err_r,
             theme::hex_alpha(0xf38ba8, 0.12),
-            RADIUS_CONTROL,
-            STATUS_ERR,
+            theme::active_theme().radius_control,
+            theme::active_theme().status_err,
             1.0,
         );
         text.draw_wrapped(
             ui,
             UiRect::new(err_r.x + 8.0, err_r.y + 5.0, err_r.w - 16.0, 26.0),
             err,
-            TextStyle::ui(10.5, STATUS_ERR),
+            TextStyle::ui(10.5, theme::active_theme().status_err),
         );
     } else if !compact {
         text.draw_wrapped(
             ui,
             UiRect::new(left_x, action_y, btn_w, 54.0),
             "Projects save as plain folders with project.json and motion scenes —\nfully editable by you and your AI agents.",
-            TextStyle::ui(10.5, TEXT_MUTED),
+            TextStyle::ui(10.5, theme::active_theme().text_muted),
         );
     }
 
@@ -297,7 +294,7 @@ pub fn render_welcome(
         ui,
         recent_hdr_r,
         "RECENT PROJECTS",
-        TextStyle::ui_bold(11.0, TEXT_SECONDARY),
+        TextStyle::ui_bold(11.0, theme::active_theme().text_secondary),
     );
     let count = state.welcome_recent.len();
     text.draw_label(
@@ -308,7 +305,7 @@ pub fn render_welcome(
         } else {
             format!("{count} saved")
         },
-        TextStyle::mono(10.0, TEXT_MUTED).with_align(TextAlign::Right),
+        TextStyle::mono(10.0, theme::active_theme().text_muted).with_align(TextAlign::Right),
     );
 
     let list_y = right_y + 32.0;
@@ -320,25 +317,25 @@ pub fn render_welcome(
 
     if state.welcome_recent.is_empty() {
         let empty_r = UiRect::new(right_x, list_y, right_w, 112.0);
-        ui.push_rounded_rect(empty_r, BG_CARD, RADIUS_CARD, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(empty_r, theme::active_theme().bg_card, theme::active_theme().radius_card, theme::active_theme().border_subtle, 1.0);
         draw_icon(
             ui,
             text,
             Icon::FolderPlus,
             UiRect::new(empty_r.x + 18.0, empty_r.y + 22.0, 22.0, 22.0),
-            TEXT_MUTED,
+            theme::active_theme().text_muted,
         );
         text.draw_label(
             ui,
             UiRect::new(empty_r.x + 52.0, empty_r.y + 18.0, empty_r.w - 68.0, 20.0),
             "No recent projects yet",
-            TextStyle::ui_bold(13.0, TEXT_PRIMARY),
+            TextStyle::ui_bold(13.0, theme::active_theme().text_primary),
         );
         text.draw_wrapped(
             ui,
             UiRect::new(empty_r.x + 52.0, empty_r.y + 42.0, empty_r.w - 68.0, 50.0),
             "Click New Project to create your first edit, or open an existing project folder.",
-            TextStyle::ui(11.0, TEXT_SECONDARY),
+            TextStyle::ui(11.0, theme::active_theme().text_secondary),
         );
     } else {
         let recent_snapshot = state.welcome_recent.clone();
@@ -355,16 +352,16 @@ pub fn render_welcome(
             let missing = !item.path.join("project.json").is_file();
             ui.push_rounded_rect(
                 row,
-                if hov { BG_INPUT } else { BG_CARD },
-                RADIUS_CARD,
-                if hov { ACCENT_MAUVE } else { BORDER_SUBTLE },
+                if hov { theme::active_theme().bg_input } else { theme::active_theme().bg_card },
+                theme::active_theme().radius_card,
+                if hov { theme::active_theme().accent } else { theme::active_theme().border_subtle },
                 if hov { 1.2 } else { 1.0 },
             );
             // Accent bar on hover
             if hov {
                 ui.push_rounded_rect(
                     UiRect::new(row.x, row.y + 10.0, 3.0, row.h - 20.0),
-                    ACCENT_LAVENDER,
+                    theme::active_theme().accent_hover,
                     1.5,
                     [0.0; 4],
                     0.0,
@@ -375,14 +372,14 @@ pub fn render_welcome(
                 ui,
                 name_r,
                 &item.name,
-                TextStyle::ui_bold(13.0, TEXT_PRIMARY),
+                TextStyle::ui_bold(13.0, theme::active_theme().text_primary),
             );
             let path_str = item.path.to_string_lossy();
             text.draw_label(
                 ui,
                 UiRect::new(row.x + 14.0, row.y + 29.0, row.w - 84.0, 16.0),
                 &path_str,
-                TextStyle::mono(10.0, TEXT_MUTED),
+                TextStyle::mono(10.0, theme::active_theme().text_muted),
             );
             if missing {
                 let badge_r = UiRect::new(row.x + row.w - 72.0, row.y + 9.0, 54.0, 18.0);
@@ -390,14 +387,14 @@ pub fn render_welcome(
                     badge_r,
                     theme::hex_alpha(0xf38ba8, 0.14),
                     9.0,
-                    STATUS_ERR,
+                    theme::active_theme().status_err,
                     1.0,
                 );
                 text.draw_label(
                     ui,
                     badge_r,
                     "Missing",
-                    TextStyle::ui_bold(9.0, STATUS_ERR).with_align(TextAlign::Center),
+                    TextStyle::ui_bold(9.0, theme::active_theme().status_err).with_align(TextAlign::Center),
                 );
             } else {
                 draw_icon(
@@ -405,7 +402,7 @@ pub fn render_welcome(
                     text,
                     Icon::ChevronRight,
                     UiRect::new(row.x + row.w - 34.0, row.y + 20.0, 15.0, 15.0),
-                    if hov { ACCENT_LAVENDER } else { TEXT_MUTED },
+                    if hov { theme::active_theme().accent_hover } else { theme::active_theme().text_muted },
                 );
             }
             if hov && input.mouse_pressed {
@@ -423,13 +420,13 @@ pub fn render_welcome(
         ui,
         UiRect::new(win.x + pad_x + 12.0, foot_y, 360.0, 16.0),
         "Studio ready · GPU stage · Native AI co-editor",
-        TextStyle::ui(10.0, TEXT_MUTED),
+        TextStyle::ui(10.0, theme::active_theme().text_muted),
     );
     text.draw_label(
         ui,
         UiRect::new(win.x + win.w - pad_x - 220.0, foot_y, 220.0, 16.0),
         "Projects directory: Anakot Projects",
-        TextStyle::mono(9.5, TEXT_MUTED).with_align(TextAlign::Right),
+        TextStyle::mono(9.5, theme::active_theme().text_muted).with_align(TextAlign::Right),
     );
 
     // Actions are processed after drawing so the UI is consistent for the frame.

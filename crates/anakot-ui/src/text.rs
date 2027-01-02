@@ -55,7 +55,7 @@ impl Default for TextStyle {
         Self {
             font_size: 13.0,
             line_height: 18.0,
-            color: crate::theme::TEXT_PRIMARY,
+            color: crate::theme::active_theme().text_primary,
             bold: false,
             monospace: false,
             align: TextAlign::Left,

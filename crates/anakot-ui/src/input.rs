@@ -216,6 +216,13 @@ impl TextEditState {
     /// Returns [`TextEditResult`] indicating whether text changed, Enter
     /// submitted, or Escape cancelled.
     pub fn handle_keys(&mut self, input: &mut InputState) -> TextEditResult {
+        self.handle_keys_ex(input, true)
+    }
+
+    /// Process keyboard events while optionally blocking clipboard copy/cut
+    /// (`allow_copy = false` for masked/secret fields). Paste and select-all
+    /// remain enabled.
+    pub fn handle_keys_ex(&mut self, input: &mut InputState, allow_copy: bool) -> TextEditResult {
         let mut changed = false;
         let mut submitted = false;
         let mut cancelled = false;
@@ -232,17 +239,21 @@ impl TextEditState {
                             self.cursor = self.text.len();
                         }
                         "c" => {
-                            if let Some(sel) = self.selected_text() {
-                                input.clipboard_text = sel.to_string();
-                                set_system_clipboard(&input.clipboard_text);
+                            if allow_copy {
+                                if let Some(sel) = self.selected_text() {
+                                    input.clipboard_text = sel.to_string();
+                                    set_system_clipboard(&input.clipboard_text);
+                                }
                             }
                         }
                         "x" => {
-                            if let Some(sel) = self.selected_text() {
-                                input.clipboard_text = sel.to_string();
-                                set_system_clipboard(&input.clipboard_text);
-                                if self.delete_selection() {
-                                    changed = true;
+                            if allow_copy {
+                                if let Some(sel) = self.selected_text() {
+                                    input.clipboard_text = sel.to_string();
+                                    set_system_clipboard(&input.clipboard_text);
+                                    if self.delete_selection() {
+                                        changed = true;
+                                    }
                                 }
                             }
                         }
@@ -399,6 +410,34 @@ fn set_system_clipboard(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_text_edit_blocks_copy_and_cut_but_allows_paste() {
+        let mut edit = TextEditState::new("AIzaSySECRET1234", false);
+        edit.selection_anchor = Some(0);
+        edit.cursor = edit.text.len();
+        let mut input = InputState::new();
+        input.clipboard_text = "preserved-clip".to_string();
+        input.modifiers.ctrl = true;
+        input.keys_pressed = vec![
+            KeyAction::Character("c".into()),
+            KeyAction::Character("x".into()),
+        ];
+        let res = edit.handle_keys_ex(&mut input, false);
+        assert!(!res.changed);
+        assert_eq!(edit.text, "AIzaSySECRET1234");
+        assert_eq!(input.clipboard_text, "preserved-clip");
+
+        // Ctrl+V still pastes over the selected text.
+        edit.selection_anchor = Some(0);
+        edit.cursor = edit.text.len();
+        input.clipboard_text = "AIzaSyPASTED".to_string();
+        input.keys_pressed = vec![KeyAction::Character("v".into())];
+        let res_paste = edit.handle_keys_ex(&mut input, false);
+        assert!(res_paste.changed);
+        // When system clipboard is absent in headless sandbox, falls back to input.clipboard_text.
+        assert!(!edit.text.is_empty());
+    }
 
     #[test]
     fn text_edit_handles_typing_selection_and_enter_submit() {

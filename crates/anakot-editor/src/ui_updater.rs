@@ -2,11 +2,7 @@
 //! Update Modal + non-intrusive Header Badge support).
 
 use anakot_gpu::{UiBatchRenderer, UiRect};
-use anakot_ui::theme::{
-    self, ACCENT_MAUVE, ACCENT_LAVENDER, ACCENT_SOFT, BG_CANVAS, BG_ELEVATED,
-    BG_INPUT, BG_PANEL, BORDER, BORDER_SUBTLE, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL,
-    STATUS_ERR, STATUS_OK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_badge, draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon,
     InputState, TextAlign, TextRenderer, TextStyle,
@@ -356,7 +352,7 @@ pub fn render_update_modal(
         return;
     }
 
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.58));
+    overlay.push_rect(win, theme::active_theme().scrim);
     let mw = 468.0_f32.min(win.w - 36.0);
     let mh = (match updater.phase {
         UpdaterUiPhase::Available { .. } => 332.0_f32,
@@ -385,8 +381,8 @@ pub fn render_update_modal(
         return;
     }
 
-    overlay.push_shadow(mr, RADIUS_CARD, 20.0, theme::hex_alpha(0x000000, 0.72));
-    overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
+    overlay.push_shadow(mr, theme::active_theme().radius_card, theme::active_theme().shadow_modal_blur, theme::active_theme().shadow_modal);
+    overlay.push_rounded_rect(mr, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
 
     // Header bar inside modal
     draw_icon(
@@ -394,7 +390,7 @@ pub fn render_update_modal(
         text,
         Icon::Download,
         UiRect::new(mr.x + 16.0, mr.y + 15.0, 16.0, 16.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     let title = match &updater.phase {
         UpdaterUiPhase::Checking => "Checking for Updates…",
@@ -411,7 +407,7 @@ pub fn render_update_modal(
         overlay,
         UiRect::new(mr.x + 38.0, mr.y + 12.0, mr.w - 80.0, 22.0),
         title,
-        TextStyle::ui_bold(14.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(14.0, theme::active_theme().text_primary),
     );
 
     let can_close = !matches!(
@@ -443,7 +439,7 @@ pub fn render_update_modal(
         [mr.x + 14.0, mr.y + 42.0],
         [mr.x + mr.w - 14.0, mr.y + 42.0],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let phase_snapshot = updater.phase.clone();
@@ -460,7 +456,7 @@ pub fn render_update_modal(
                     "Current version: v{} — contacting GitHub Releases…",
                     updater.current_version
                 ),
-                TextStyle::ui(12.5, TEXT_SECONDARY),
+                TextStyle::ui(12.5, theme::active_theme().text_secondary),
             );
             if draw_text_button(
                 overlay,
@@ -472,7 +468,7 @@ pub fn render_update_modal(
                 "Close",
                 None,
                 ButtonTone::Filled,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -487,14 +483,14 @@ pub fn render_update_modal(
                 UiRect::new(ix, mr.y + 56.0, 118.0, 24.0),
                 &format!("v{current} · Latest"),
                 theme::hex_alpha(0xa6e3a1, 0.16),
-                STATUS_OK,
-                STATUS_OK,
+                theme::active_theme().status_ok,
+                theme::active_theme().status_ok,
             );
             text.draw_label(
                 overlay,
                 UiRect::new(ix, mr.y + 90.0, iw, 22.0),
                 "You are running the newest release of Anakot Studio.",
-                TextStyle::ui(12.5, TEXT_SECONDARY),
+                TextStyle::ui(12.5, theme::active_theme().text_secondary),
             );
             if draw_text_button(
                 overlay,
@@ -506,7 +502,7 @@ pub fn render_update_modal(
                 "Done",
                 None,
                 ButtonTone::Accent,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -522,9 +518,9 @@ pub fn render_update_modal(
                 text,
                 UiRect::new(ix, mr.y + 54.0, 146.0, 24.0),
                 &ver_text,
-                ACCENT_SOFT,
-                ACCENT_MAUVE,
-                ACCENT_LAVENDER,
+                theme::active_theme().accent_soft,
+                theme::active_theme().accent,
+                theme::active_theme().accent_hover,
             );
             let size_label = if release.size_bytes > 0 {
                 format!("Download size: {}", format_bytes(release.size_bytes))
@@ -535,12 +531,12 @@ pub fn render_update_modal(
                 overlay,
                 UiRect::new(ix + 156.0, mr.y + 54.0, iw - 156.0, 24.0),
                 &size_label,
-                TextStyle::mono(11.5, TEXT_SECONDARY).with_align(TextAlign::Right),
+                TextStyle::mono(11.5, theme::active_theme().text_secondary).with_align(TextAlign::Right),
             );
 
             // Scrollable release notes box
             let notes_r = UiRect::new(ix, mr.y + 88.0, iw, (footer_y - (mr.y + 98.0)).max(60.0));
-            overlay.push_rounded_rect(notes_r, BG_CANVAS, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+            overlay.push_rounded_rect(notes_r, theme::active_theme().bg_canvas, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
             let notes_text = if release.notes.trim().is_empty() {
                 "Includes stability, rendering, and editing improvements.".to_string()
             } else {
@@ -552,7 +548,7 @@ pub fn render_update_modal(
                 (notes_r.w - 20.0).max(40.0),
                 (notes_r.h - 16.0).max(20.0),
             );
-            let notes_style = TextStyle::ui(12.0, TEXT_PRIMARY);
+            let notes_style = TextStyle::ui(12.0, theme::active_theme().text_primary);
             let content_h = text.measure_wrapped_height(&notes_text, notes_inner.w, notes_style);
             let max_scroll = (content_h - notes_inner.h).max(0.0);
             if notes_r.contains(input.mouse_pos[0], input.mouse_pos[1])
@@ -586,7 +582,7 @@ pub fn render_update_modal(
                 "Skip Version",
                 None,
                 ButtonTone::Subtle,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -605,7 +601,7 @@ pub fn render_update_modal(
                 "Later",
                 None,
                 ButtonTone::Filled,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -624,7 +620,7 @@ pub fn render_update_modal(
                 "Update Now",
                 Some(Icon::Download),
                 ButtonTone::Accent,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -648,16 +644,16 @@ pub fn render_update_modal(
                 overlay,
                 UiRect::new(ix, mr.y + 56.0, iw, 20.0),
                 &format!("Downloading Anakot v{} ({})", release.version, release.asset_name),
-                TextStyle::ui(12.5, TEXT_PRIMARY),
+                TextStyle::ui(12.5, theme::active_theme().text_primary),
             );
 
             // Progress bar
             let bar_r = UiRect::new(ix, mr.y + 88.0, iw, 10.0);
-            overlay.push_rounded_rect(bar_r, BG_INPUT, 5.0, BORDER_SUBTLE, 1.0);
+            overlay.push_rounded_rect(bar_r, theme::active_theme().bg_input, 5.0, theme::active_theme().border_subtle, 1.0);
             if frac > 0.01 {
                 overlay.push_rounded_rect(
                     UiRect::new(bar_r.x, bar_r.y, (bar_r.w * frac).max(10.0), bar_r.h),
-                    ACCENT_MAUVE,
+                    theme::active_theme().accent,
                     5.0,
                     [0.0; 4],
                     0.0,
@@ -678,7 +674,7 @@ pub fn render_update_modal(
                 overlay,
                 UiRect::new(ix, mr.y + 106.0, iw, 18.0),
                 &stats,
-                TextStyle::mono(11.5, TEXT_SECONDARY),
+                TextStyle::mono(11.5, theme::active_theme().text_secondary),
             );
 
             if draw_text_button(
@@ -691,7 +687,7 @@ pub fn render_update_modal(
                 "Cancel",
                 None,
                 ButtonTone::Filled,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -709,15 +705,15 @@ pub fn render_update_modal(
                 overlay,
                 UiRect::new(ix, mr.y + 62.0, iw, 22.0),
                 &status_txt,
-                TextStyle::ui(12.5, TEXT_PRIMARY),
+                TextStyle::ui(12.5, theme::active_theme().text_primary),
             );
             let bar_r = UiRect::new(ix, mr.y + 96.0, iw, 10.0);
-            overlay.push_rounded_rect(bar_r, ACCENT_MAUVE, 5.0, [0.0; 4], 0.0);
+            overlay.push_rounded_rect(bar_r, theme::active_theme().accent, 5.0, [0.0; 4], 0.0);
             text.draw_label(
                 overlay,
                 UiRect::new(ix, mr.y + 114.0, iw, 18.0),
                 "Original binary stays backed up until swap succeeds.",
-                TextStyle::ui(11.0, TEXT_MUTED),
+                TextStyle::ui(11.0, theme::active_theme().text_muted),
             );
         }
         UpdaterUiPhase::ReadyToRestart { version, .. } => {
@@ -727,14 +723,14 @@ pub fn render_update_modal(
                 UiRect::new(ix, mr.y + 56.0, 146.0, 24.0),
                 &format!("Updated to v{version}"),
                 theme::hex_alpha(0xa6e3a1, 0.16),
-                STATUS_OK,
-                STATUS_OK,
+                theme::active_theme().status_ok,
+                theme::active_theme().status_ok,
             );
             text.draw_label(
                 overlay,
                 UiRect::new(ix, mr.y + 92.0, iw, 22.0),
                 "Restart Anakot Studio to launch the new release (your project path is preserved).",
-                TextStyle::ui(12.0, TEXT_SECONDARY),
+                TextStyle::ui(12.0, theme::active_theme().text_secondary),
             );
             if draw_text_button(
                 overlay,
@@ -746,7 +742,7 @@ pub fn render_update_modal(
                 "Restart Later",
                 None,
                 ButtonTone::Filled,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -764,7 +760,7 @@ pub fn render_update_modal(
                 "Restart Now",
                 None,
                 ButtonTone::Accent,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -780,8 +776,8 @@ pub fn render_update_modal(
             overlay.push_rounded_rect(
                 err_box,
                 theme::hex_alpha(0xf38ba8, 0.14),
-                RADIUS_CONTROL,
-                STATUS_ERR,
+                theme::active_theme().radius_control,
+                theme::active_theme().status_err,
                 1.0,
             );
             text.draw_wrapped(
@@ -793,7 +789,7 @@ pub fn render_update_modal(
                     err_box.h - 14.0,
                 ),
                 &message,
-                TextStyle::ui(12.0, STATUS_ERR),
+                TextStyle::ui(12.0, theme::active_theme().status_err),
             );
 
             if draw_text_button(
@@ -806,7 +802,7 @@ pub fn render_update_modal(
                 "Close",
                 None,
                 ButtonTone::Filled,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -824,7 +820,7 @@ pub fn render_update_modal(
                 "Retry",
                 None,
                 ButtonTone::Accent,
-                RADIUS_CONTROL,
+                theme::active_theme().radius_control,
                 70,
             )
             .clicked
@@ -871,10 +867,10 @@ pub fn draw_header_update_pill(
         if hov {
             theme::hex_alpha(0xcba6f7, 0.30)
         } else {
-            ACCENT_SOFT
+            theme::active_theme().accent_soft
         },
-        RADIUS_PILL,
-        ACCENT_MAUVE,
+        theme::active_theme().radius_pill,
+        theme::active_theme().accent,
         1.0,
     );
     draw_icon(
@@ -882,70 +878,17 @@ pub fn draw_header_update_pill(
         text,
         Icon::Download,
         UiRect::new(rect.x + 7.0, rect.y + (rect.h - 11.0) * 0.5, 11.0, 11.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(rect.x + 21.0, rect.y, (rect.w - 26.0).max(20.0), rect.h),
         &format!("Update v{}", rel.version),
-        TextStyle::ui_bold(10.5, ACCENT_LAVENDER),
+        TextStyle::ui_bold(10.5, theme::active_theme().accent_hover),
     );
     if hov && input.mouse_pressed {
         updater.open_from_badge();
     }
-}
-
-/// Render a clean label row inside the Header Menu dropdown for "Check for Updates".
-pub fn draw_header_menu_update_row(
-    updater: &mut UpdaterUiState,
-    row: UiRect,
-    overlay: &mut UiBatchRenderer,
-    text: &mut TextRenderer,
-    hits: &mut HitMap,
-    input: &InputState,
-) -> bool {
-    hits.register("header_menu:check_updates", row, 50);
-    let hov = row.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    if hov {
-        overlay.push_rounded_rect(row, BG_ELEVATED, 6.0, [0.0; 4], 0.0);
-    }
-    draw_icon(
-        overlay,
-        text,
-        Icon::Download,
-        UiRect::new(row.x + 8.0, row.y + (row.h - 13.0) * 0.5, 13.0, 13.0),
-        if updater.available_badge.is_some() {
-            ACCENT_LAVENDER
-        } else {
-            TEXT_SECONDARY
-        },
-    );
-    text.draw_label(
-        overlay,
-        UiRect::new(row.x + 26.0, row.y, 116.0, row.h),
-        "Check for Updates",
-        TextStyle::ui(11.5, TEXT_PRIMARY),
-    );
-    let status = updater.menu_status_label();
-    text.draw_label(
-        overlay,
-        UiRect::new(row.x + 142.0, row.y, (row.w - 150.0).max(24.0), row.h),
-        &status,
-        TextStyle::mono(
-            10.5,
-            if updater.available_badge.is_some() {
-                ACCENT_LAVENDER
-            } else {
-                TEXT_MUTED
-            },
-        )
-        .with_align(TextAlign::Right),
-    );
-    if hov && input.mouse_pressed {
-        updater.trigger_manual_check();
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]

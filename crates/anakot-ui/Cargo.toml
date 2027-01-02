@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anakot-gpu = { workspace = true }
+anakot-settings = { workspace = true }
 arboard = { workspace = true }
 cosmic-text = { workspace = true }
 serde = { workspace = true }

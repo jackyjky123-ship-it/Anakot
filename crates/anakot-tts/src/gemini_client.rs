@@ -804,4 +804,39 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
     }
+
+    #[test]
+    fn integrations_api_key_status_env_precedence_clear_and_0600_permissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = secrets_file_path_in(tmp.path());
+
+        let empty = api_key_status_from(None, &path);
+        assert!(!empty.configured);
+        assert_eq!(empty.source, TtsKeySource::None);
+        assert!(empty.masked_key.is_none());
+
+        let saved = save_api_key_to_path(&path, "AIzaSyFAKE_KEY_9876").unwrap();
+        assert!(saved.configured);
+        assert_eq!(saved.source, TtsKeySource::SecretsFile);
+        assert_eq!(saved.masked_key.as_deref(), Some("AIza...9876"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Environment variable takes precedence over saved secrets.json key.
+        let env_wins = api_key_status_from(Some("AIzaSyENV_KEY_4321"), &path);
+        assert!(env_wins.configured);
+        assert_eq!(env_wins.source, TtsKeySource::Env);
+        assert_eq!(env_wins.masked_key.as_deref(), Some("AIza...4321"));
+
+        // Clearing saved key removes it from status when env is unset.
+        let cleared = save_api_key_to_path(&path, "").unwrap();
+        assert!(!cleared.configured);
+        assert_eq!(cleared.source, TtsKeySource::None);
+        assert!(cleared.masked_key.is_none());
+        assert!(!api_key_status_from(None, &path).configured);
+    }
 }

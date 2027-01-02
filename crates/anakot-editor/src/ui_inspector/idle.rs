@@ -42,7 +42,7 @@ pub(super) fn render_project_tab(
         ui,
         UiRect::new(x, y, label_w - 6.0, row_h),
         "FPS",
-        TextStyle::ui(12.0, TEXT_SECONDARY),
+        TextStyle::ui(12.0, theme::active_theme().text_secondary),
     );
     let fps_rect = UiRect::new(x + label_w, y, (w - label_w).max(60.0), row_h);
     hits.register("inspector:fps_dropdown", fps_rect, 6);
@@ -50,15 +50,15 @@ pub(super) fn render_project_tab(
     ui.push_rounded_rect(
         fps_rect,
         if fps_hov || state.show_fps_dropdown {
-            BG_INPUT_HOVER
+            theme::active_theme().bg_input_hover
         } else {
-            BG_INPUT
+            theme::active_theme().bg_input
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         if state.show_fps_dropdown {
-            ACCENT_MAUVE
+            theme::active_theme().accent
         } else {
-            BORDER_SUBTLE
+            theme::active_theme().border_subtle
         },
         1.0,
     );
@@ -66,14 +66,14 @@ pub(super) fn render_project_tab(
         ui,
         UiRect::new(fps_rect.x + 10.0, fps_rect.y, fps_rect.w - 30.0, fps_rect.h),
         &format!("{}", state.manifest.fps.round() as i32),
-        TextStyle::ui_bold(12.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.5, theme::active_theme().text_primary),
     );
     draw_icon(
         ui,
         text,
         Icon::ChevronDown,
         UiRect::new(fps_rect.x + fps_rect.w - 22.0, fps_rect.y + 8.0, 14.0, 14.0),
-        TEXT_SECONDARY,
+        theme::active_theme().text_secondary,
     );
     if fps_hov && input.mouse_pressed {
         state.show_fps_dropdown = !state.show_fps_dropdown;
@@ -124,7 +124,7 @@ pub(super) fn render_project_tab(
         ui,
         UiRect::new(x, y, w, 18.0),
         "Canvas Presets",
-        TextStyle::ui(11.0, TEXT_MUTED),
+        TextStyle::ui(11.0, theme::active_theme().text_muted),
     );
     y += 22.0;
 
@@ -151,7 +151,7 @@ pub(super) fn render_project_tab(
             } else {
                 ButtonTone::Filled
             },
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
@@ -213,18 +213,18 @@ pub(super) fn render_info_tab(
 
     for (label, value) in rows {
         let row_r = UiRect::new(x, y, w, 26.0);
-        ui.push_rounded_rect(row_r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(row_r, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(row_r.x + 8.0, row_r.y, 92.0, row_r.h),
             label,
-            TextStyle::ui(11.5, TEXT_MUTED),
+            TextStyle::ui(11.5, theme::active_theme().text_muted),
         );
         text.draw_label(
             ui,
             UiRect::new(row_r.x + 102.0, row_r.y, (row_r.w - 110.0).max(20.0), row_r.h),
             &value,
-            TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+            TextStyle::mono(11.5, theme::active_theme().text_primary).with_align(TextAlign::Right),
         );
         y += 30.0;
     }
@@ -241,26 +241,26 @@ pub(super) fn render_performance_tab(
 ) -> f32 {
     // Top live telemetry card (FPS + Frame Time ms + budget bar)
     let card_r = UiRect::new(x, y, w, 74.0);
-    ui.push_rounded_rect(card_r, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(card_r, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
     draw_icon(
         ui,
         text,
         Icon::Activity,
         UiRect::new(card_r.x + 10.0, card_r.y + 10.0, 15.0, 15.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         ui,
         UiRect::new(card_r.x + 30.0, card_r.y + 8.0, card_r.w - 108.0, 18.0),
         "Live GPU Studio Telemetry",
-        TextStyle::ui_bold(11.5, TEXT_PRIMARY),
+        TextStyle::ui_bold(11.5, theme::active_theme().text_primary),
     );
     let fps_col = if state.live_fps >= 50.0 {
-        STATUS_OK
+        theme::active_theme().status_ok
     } else if state.live_fps >= 28.0 {
-        STATUS_WARN
+        theme::active_theme().status_warn
     } else {
-        STATUS_ERR
+        theme::active_theme().status_err
     };
     draw_badge(
         ui,
@@ -279,10 +279,10 @@ pub(super) fn render_performance_tab(
             "Frame time: {:.2} ms  (budget 16.67 ms @ 60Hz)",
             state.frame_time_ms
         ),
-        TextStyle::mono(10.5, TEXT_SECONDARY),
+        TextStyle::mono(10.5, theme::active_theme().text_secondary),
     );
     let bar_r = UiRect::new(card_r.x + 10.0, card_r.y + 54.0, card_r.w - 20.0, 8.0);
-    ui.push_rounded_rect(bar_r, BG_INPUT, 4.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(bar_r, theme::active_theme().bg_input, 4.0, theme::active_theme().border_subtle, 1.0);
     let budget_frac = (state.frame_time_ms / 16.67).clamp(0.05, 1.0);
     ui.push_rounded_rect(
         UiRect::new(bar_r.x, bar_r.y, (bar_r.w * budget_frac).max(6.0), bar_r.h),
@@ -324,18 +324,18 @@ pub(super) fn render_performance_tab(
     ];
     for (k, v) in metrics {
         let r = UiRect::new(x, y, w, 25.0);
-        ui.push_rounded_rect(r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+        ui.push_rounded_rect(r, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
         text.draw_label(
             ui,
             UiRect::new(r.x + 8.0, r.y, 108.0, r.h),
             k,
-            TextStyle::ui(11.0, TEXT_MUTED),
+            TextStyle::ui(11.0, theme::active_theme().text_muted),
         );
         text.draw_label(
             ui,
             UiRect::new(r.x + 116.0, r.y, (r.w - 124.0).max(20.0), r.h),
             &v,
-            TextStyle::mono(11.0, TEXT_PRIMARY).with_align(TextAlign::Right),
+            TextStyle::mono(11.0, theme::active_theme().text_primary).with_align(TextAlign::Right),
         );
         y += 29.0;
     }

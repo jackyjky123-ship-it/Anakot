@@ -4,11 +4,7 @@
 use crate::state::EditorState;
 use anakot_gpu::{UiBatchRenderer, UiRect};
 use anakot_mcp::clients::{ClientConfigStatus, McpClientApp};
-use anakot_ui::theme::{
-    self, ACCENT_LAVENDER, ACCENT_MAUVE, BG_CANVAS, BG_CARD, BG_INPUT, BG_PANEL, BORDER,
-    BORDER_SUBTLE, RADIUS_CARD, RADIUS_CONTROL, STATUS_ERR, STATUS_OK, STATUS_WARN, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use anakot_ui::theme;
 use anakot_ui::{
     draw_icon, draw_icon_button, draw_text_button, ButtonTone, HitMap, Icon, InputState,
     TextAlign, TextRenderer, TextStyle,
@@ -40,14 +36,14 @@ fn draw_bridge_toggle_row(
 ) -> bool {
     hits.register("mcp:toggle_bridge", rect, 66);
     let hov = rect.contains(input.mouse_pos[0], input.mouse_pos[1]);
-    overlay.push_rounded_rect(rect, BG_CANVAS, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+    overlay.push_rounded_rect(rect, theme::active_theme().bg_canvas, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
 
     let title_w = (rect.w - 72.0).max(80.0);
     text.draw_label(
         overlay,
         UiRect::new(rect.x + 12.0, rect.y + 8.0, title_w, 16.0),
         "MCP Live Bridge",
-        TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
     );
     let status_line = match (enabled, port) {
         (true, Some(p)) if call_count > 0 => {
@@ -65,13 +61,13 @@ fn draw_bridge_toggle_row(
         overlay,
         UiRect::new(rect.x + 12.0, rect.y + 26.0, title_w, 14.0),
         &status_line,
-        TextStyle::ui(10.0, if enabled && port.is_some() { STATUS_OK } else { TEXT_MUTED }),
+        TextStyle::ui(10.0, if enabled && port.is_some() { theme::active_theme().status_ok } else { theme::active_theme().text_muted }),
     );
     text.draw_label(
         overlay,
         UiRect::new(rect.x + 12.0, rect.y + 42.0, title_w, 13.0),
         "Use your preferred desktop AI app instead of the built-in chat panel.",
-        TextStyle::ui(9.5, TEXT_SECONDARY),
+        TextStyle::ui(9.5, theme::active_theme().text_secondary),
     );
 
     let sw_w = 38.0;
@@ -84,11 +80,11 @@ fn draw_bridge_toggle_row(
     );
     let (fill, border) = if enabled {
         (
-            if hov { ACCENT_LAVENDER } else { ACCENT_MAUVE },
-            ACCENT_LAVENDER,
+            if hov { theme::active_theme().accent_hover } else { theme::active_theme().accent },
+            theme::active_theme().accent_hover,
         )
     } else {
-        (BG_INPUT, if hov { BORDER } else { BORDER_SUBTLE })
+        (theme::active_theme().bg_input, if hov { theme::active_theme().border } else { theme::active_theme().border_subtle })
     };
     overlay.push_rounded_rect(sw_r, fill, sw_h * 0.5, border, 1.0);
     let knob_x = if enabled {
@@ -100,7 +96,7 @@ fn draw_bridge_toggle_row(
         knob_x,
         sw_r.y + sw_h * 0.5,
         6.5,
-        if enabled { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if enabled { theme::active_theme().text_primary } else { theme::active_theme().text_secondary },
         [0.0; 4],
         0.0,
     );
@@ -117,7 +113,7 @@ pub fn render_mcp_modal(
     hits: &mut HitMap,
     input: &InputState,
 ) {
-    if !state.show_mcp_modal {
+    if state.active_modal() != crate::state::ActiveModal::Mcp {
         return;
     }
 
@@ -125,7 +121,7 @@ pub fn render_mcp_modal(
         state.refresh_mcp_clients();
     }
 
-    overlay.push_rect(win, theme::hex_alpha(0x000000, 0.58));
+    overlay.push_rect(win, theme::active_theme().scrim);
     let mw = 560.0_f32.min(win.w - 28.0);
     let mh = 510.0_f32.min(win.h - 24.0);
     let mr = UiRect::new((win.w - mw) * 0.5, (win.h - mh) * 0.5, mw, mh);
@@ -133,12 +129,12 @@ pub fn render_mcp_modal(
     hits.register("modal:mcp_card", mr, 58);
 
     if input.mouse_pressed && !mr.contains(input.mouse_pos[0], input.mouse_pos[1]) {
-        state.show_mcp_modal = false;
+        state.close_modal();
         return;
     }
 
-    overlay.push_shadow(mr, RADIUS_CARD, 20.0, theme::hex_alpha(0x000000, 0.72));
-    overlay.push_rounded_rect(mr, BG_PANEL, RADIUS_CARD, BORDER, 1.0);
+    overlay.push_shadow(mr, theme::active_theme().radius_card, theme::active_theme().shadow_modal_blur, theme::active_theme().shadow_modal);
+    overlay.push_rounded_rect(mr, theme::active_theme().bg_panel, theme::active_theme().radius_card, theme::active_theme().border, 1.0);
 
     // Header
     draw_icon(
@@ -146,13 +142,13 @@ pub fn render_mcp_modal(
         text,
         Icon::Link,
         UiRect::new(mr.x + 16.0, mr.y + 14.0, 16.0, 16.0),
-        ACCENT_LAVENDER,
+        theme::active_theme().accent_hover,
     );
     text.draw_label(
         overlay,
         UiRect::new(mr.x + 38.0, mr.y + 11.0, mr.w - 84.0, 22.0),
         "External AI Apps (MCP)",
-        TextStyle::ui_bold(14.0, TEXT_PRIMARY),
+        TextStyle::ui_bold(14.0, theme::active_theme().text_primary),
     );
     if draw_icon_button(
         overlay,
@@ -167,14 +163,14 @@ pub fn render_mcp_modal(
     )
     .clicked
     {
-        state.show_mcp_modal = false;
+        state.close_modal();
         return;
     }
     overlay.push_line(
         [mr.x + 14.0, mr.y + 42.0],
         [mr.x + mr.w - 14.0, mr.y + 42.0],
         1.0,
-        BORDER_SUBTLE,
+        theme::active_theme().border_subtle,
     );
 
     let ix = mr.x + 14.0;
@@ -201,7 +197,7 @@ pub fn render_mcp_modal(
         overlay,
         UiRect::new(ix + 2.0, list_hdr_y, iw - 100.0, 14.0),
         "DESKTOP AI PROVIDERS",
-        TextStyle::ui_bold(10.0, TEXT_SECONDARY),
+        TextStyle::ui_bold(10.0, theme::active_theme().text_secondary),
     );
     if draw_text_button(
         overlay,
@@ -231,13 +227,13 @@ pub fn render_mcp_modal(
     let row_gap = 6.0;
     for (idx, report) in reports.iter().enumerate() {
         let rr = UiRect::new(ix, row_y, iw, row_h);
-        overlay.push_rounded_rect(rr, BG_CARD, RADIUS_CONTROL, BORDER_SUBTLE, 1.0);
+        overlay.push_rounded_rect(rr, theme::active_theme().bg_card, theme::active_theme().radius_control, theme::active_theme().border_subtle, 1.0);
 
         let (dot_col, status_col) = match &report.status {
-            ClientConfigStatus::Connected => (STATUS_OK, STATUS_OK),
-            ClientConfigStatus::OutdatedPath(_) => (STATUS_WARN, STATUS_WARN),
-            ClientConfigStatus::ConfigError(_) => (STATUS_ERR, STATUS_ERR),
-            ClientConfigStatus::NotConfigured => (TEXT_MUTED, TEXT_MUTED),
+            ClientConfigStatus::Connected => (theme::active_theme().status_ok, theme::active_theme().status_ok),
+            ClientConfigStatus::OutdatedPath(_) => (theme::active_theme().status_warn, theme::active_theme().status_warn),
+            ClientConfigStatus::ConfigError(_) => (theme::active_theme().status_err, theme::active_theme().status_err),
+            ClientConfigStatus::NotConfigured => (theme::active_theme().text_muted, theme::active_theme().text_muted),
         };
         overlay.push_circle(rr.x + 14.0, rr.y + 18.0, 3.8, dot_col, [0.0; 4], 0.0);
 
@@ -249,7 +245,7 @@ pub fn render_mcp_modal(
             overlay,
             UiRect::new(rr.x + 25.0, rr.y + 8.0, (text_w * 0.62).max(60.0), 17.0),
             &report.display_name,
-            TextStyle::ui_bold(12.0, TEXT_PRIMARY),
+            TextStyle::ui_bold(12.0, theme::active_theme().text_primary),
         );
         text.draw_label(
             overlay,
@@ -268,7 +264,7 @@ pub fn render_mcp_modal(
             overlay,
             UiRect::new(rr.x + 25.0, rr.y + 28.0, text_w, 16.0),
             &path_str,
-            TextStyle::mono(9.5, TEXT_MUTED),
+            TextStyle::mono(9.5, theme::active_theme().text_muted),
         );
 
         let copy_r = UiRect::new(
@@ -369,14 +365,14 @@ pub fn render_mcp_modal(
                 br,
                 theme::hex_alpha(0xcba6f7, 0.12),
                 6.0,
-                ACCENT_MAUVE,
+                theme::active_theme().accent,
                 1.0,
             );
             text.draw_label(
                 overlay,
                 UiRect::new(br.x + 10.0, br.y, br.w - 20.0, br.h),
                 msg,
-                TextStyle::ui(10.0, ACCENT_LAVENDER),
+                TextStyle::ui(10.0, theme::active_theme().accent_hover),
             );
         }
     }
@@ -392,7 +388,7 @@ pub fn render_mcp_modal(
         "Copy \"anakot --mcp\"",
         Some(Icon::Copy),
         ButtonTone::Filled,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         70,
     )
     .clicked
@@ -405,7 +401,7 @@ pub fn render_mcp_modal(
         overlay,
         UiRect::new(ix + 186.0, footer_y, hint_w, 30.0),
         "Restart AI app after connecting",
-        TextStyle::ui(9.5, TEXT_MUTED).with_align(TextAlign::Center),
+        TextStyle::ui(9.5, theme::active_theme().text_muted).with_align(TextAlign::Center),
     );
 
     if draw_text_button(
@@ -418,12 +414,12 @@ pub fn render_mcp_modal(
         "Done",
         None,
         ButtonTone::Accent,
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         70,
     )
     .clicked
     {
-        state.show_mcp_modal = false;
+        state.close_modal();
         return;
     }
 

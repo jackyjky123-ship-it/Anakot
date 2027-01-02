@@ -32,7 +32,7 @@ pub(super) fn render_track_inspector(
         } else {
             ButtonTone::Active
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -62,7 +62,7 @@ pub(super) fn render_track_inspector(
         } else {
             ButtonTone::Filled
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -90,7 +90,7 @@ pub(super) fn render_track_inspector(
         } else {
             ButtonTone::Filled
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -124,7 +124,7 @@ pub(super) fn render_track_inspector(
         } else {
             ButtonTone::Filled
         },
-        RADIUS_CONTROL,
+        theme::active_theme().radius_control,
         6,
     )
     .clicked
@@ -145,18 +145,18 @@ pub(super) fn render_track_inspector(
         .filter(|c| c.track_id == track.id)
         .count();
     let info_r = UiRect::new(x, y, w, 26.0);
-    ui.push_rounded_rect(info_r, BG_CARD, 6.0, BORDER_SUBTLE, 1.0);
+    ui.push_rounded_rect(info_r, theme::active_theme().bg_card, 6.0, theme::active_theme().border_subtle, 1.0);
     text.draw_label(
         ui,
         UiRect::new(info_r.x + 8.0, info_r.y, 100.0, info_r.h),
         "Clips on Track",
-        TextStyle::ui(11.0, TEXT_MUTED),
+        TextStyle::ui(11.0, theme::active_theme().text_muted),
     );
     text.draw_label(
         ui,
         UiRect::new(info_r.x + 108.0, info_r.y, (info_r.w - 116.0).max(20.0), info_r.h),
         &format!("{clip_count}"),
-        TextStyle::mono(11.5, TEXT_PRIMARY).with_align(TextAlign::Right),
+        TextStyle::mono(11.5, theme::active_theme().text_primary).with_align(TextAlign::Right),
     );
     y += 38.0;
 
@@ -164,7 +164,7 @@ pub(super) fn render_track_inspector(
         ui,
         UiRect::new(x, y, w, 18.0),
         "Add Track",
-        TextStyle::ui_bold(11.5, TEXT_SECONDARY),
+        TextStyle::ui_bold(11.5, theme::active_theme().text_secondary),
     );
     y += 22.0;
 
@@ -187,7 +187,7 @@ pub(super) fn render_track_inspector(
             label,
             None,
             ButtonTone::Filled,
-            RADIUS_CONTROL,
+            theme::active_theme().radius_control,
             6,
         )
         .clicked
